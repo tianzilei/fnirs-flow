@@ -113,7 +113,16 @@ export function AppShell() {
   const activeNav = getActiveNav();
   const moreActive = moreNavItems.some((item) => item.id === activeNav);
   const isSuccessNotice = error
-    ? ['Fork created', 'Flow saved', 'Execution cancelled'].includes(error.message)
+    ? [
+        'Fork created',
+        'Flow saved',
+        'Execution cancelled',
+        'Validation passed',
+        'Validation completed',
+        'Compile complete',
+        'Dataset discovered',
+        'Example flow loaded',
+      ].includes(error.message)
     : false;
 
   const handleNavClick = (navId: NavId) => {
@@ -136,15 +145,17 @@ export function AppShell() {
 
   return (
     <div className="app shell">
-      <div className="mobile-unsupported" role="alert">
-        <div>
-          <span className="mobile-unsupported-kicker">Desktop required</span>
-          <h1>Open fnirs-flow on a larger screen</h1>
-          <p>
-            The workflow canvas, checklist, validation, and results tables require a desktop-width workspace.
-          </p>
+      {!desktopViewport && (
+        <div className="mobile-unsupported" role="alert">
+          <div>
+            <span className="mobile-unsupported-kicker">Desktop required</span>
+            <h1>Open fnirs-flow on a larger screen</h1>
+            <p>
+              The workflow canvas, checklist, validation, and results tables require a desktop-width workspace.
+            </p>
+          </div>
         </div>
-      </div>
+      )}
       {desktopViewport && (
         <>
           <aside className="app-rail">
@@ -162,7 +173,7 @@ export function AppShell() {
                     onClick={() => !disabled && handleNavClick(item.id)}
                     disabled={disabled}
                     title={item.label}
-                    aria-label={item.label}
+                    aria-label={`Navigate to ${item.label}`}
                     aria-current={activeNav === item.id ? 'page' : undefined}
                   >
                     <Icon size={18} />
@@ -174,7 +185,7 @@ export function AppShell() {
                   className={moreActive || moreOpen ? 'active' : ''}
                   onClick={() => setMoreOpen((open) => !open)}
                   title="More"
-                  aria-label="More navigation"
+                  aria-label="Open more navigation"
                   aria-expanded={moreOpen}
                 >
                   <MoreHorizontal size={18} />
@@ -224,11 +235,11 @@ export function AppShell() {
                       <Save size={16} />
                       <span>Save</span>
                     </button>
-                    <button className="ghost-button" onClick={validate} disabled={loading} title="Validate flow">
+                    <button className="ghost-button" onClick={validate} disabled={loading} title="Validate flow" aria-label="Validate flow">
                       {loading ? <Loader2 size={16} className="spin" /> : <FileCheck2 size={16} />}
                       <span>Validate</span>
                     </button>
-                    <button className="ghost-button" onClick={compile} disabled={loading || readOnly} title={readOnly ? 'Fork the imported package before compiling' : 'Compile flow'}>
+                    <button className="ghost-button" onClick={compile} disabled={loading || readOnly} title={readOnly ? 'Fork the imported package before compiling' : 'Compile flow'} aria-label="Compile flow">
                       <Save size={16} />
                       <span>Compile</span>
                     </button>
