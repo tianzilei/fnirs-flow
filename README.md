@@ -2,7 +2,7 @@
 
 GUI-enabled fNIRS analysis toolbox + reproducibility framework。用 Flow 编排预处理、验证、执行和复现，基于 MNE-NIRS 执行后端。
 
-**v1.2.0** | 1126 source-tree tests passing | Python 3.10+
+**v1.2.0** | 1068 source-tree tests passing | Python 3.10+
 
 ---
 
@@ -134,10 +134,10 @@ python cli.py export outputs/demo --outdir outputs/demo --profile reviewer_packa
 
 示例 AI draft：`configs/ai_draft_task_glm.json`（task GLM 分析方案，含 `ai_generation` 元数据和 `requires_user_confirmation` 待确认项）。
 
-配套入口：
-- 生成规范：`ai_flow_generation_guide.md`
-- 示例 Flow：`configs/ai_draft_task_glm.json`
-- 公共 API 说明：`docs/specs/fnirs_flow_public_api.md`
+配套文档：
+- Generation guide：`ai_flow_generation_guide.md`
+- Example Flow：`configs/ai_draft_task_glm.json`
+- Public API spec：`docs/specs/fnirs_flow_public_api.md`
 
 ---
 
@@ -184,7 +184,8 @@ React + Vite，通过 `src/api/client.ts` 调用后端 API。
 
 ### 测试 — `tests/`
 
-71 个测试模块；最新 release convergence 记录为 1126 passed、1 skipped。测试覆盖核心链路：
+61 个测试模块；公开发布树当前为 958 passed、5 skipped。私有工作树包含本地
+样例数据时，额外执行 1 项数据发现测试。测试覆盖核心链路：
 
 | 测试文件 | 覆盖范围 |
 |---|---|
@@ -247,29 +248,23 @@ pytest -k "mne"           # 按关键词
 
 | 文件 | 用途 |
 |---|---|
-| `analyze_ds007738_qc_sensitivity.py` | ds007738 QC 敏感性分析 |
-| `audit_ds007738_outputs.py` | ds007738 输出审计 |
-| `benchmark_performance.py` | 性能基准脚本 |
-| `build_ds007738_exclusion_manifests.py` | ds007738 exclusion manifest 构建 |
-| `compare_ds007738_golden_rerun.py` | ds007738 golden rerun 对比 |
-| `run_ds007738_full_analysis.py` | ds007738 全流程分析入口 |
+| `analyze_ds007738_qc_sensitivity.py` | ds007738 QC sensitivity analysis |
+| `audit_ds007738_outputs.py` | ds007738 output audit |
+| `benchmark_performance.py` | Performance benchmark script |
+| `build_ds007738_exclusion_manifests.py` | ds007738 exclusion manifest builder |
+| `compare_ds007738_golden_rerun.py` | ds007738 golden rerun comparison |
+| `run_ds007738_full_analysis.py` | ds007738 full-pipeline analysis entry point |
 | `sync_public_release.py` | 公开版本同步 |
 
 ### 文档 — `docs/`
 
 | 文件 | 用途 |
 |---|---|
-| `README.md` | public 文档索引 |
-| `specs/fnirs_flow_public_api.md` | 公共 API 与 package 概念 |
-| `specs/package_profile_spec.md` | submission/reviewer/reproducibility profile |
-| `specs/mvp_task_glm_acceptance_checklist.md` | task-GLM MVP 验收清单 |
-
-### 发布说明
-
-| 文件 | 用途 |
-|---|---|
-| `PUBLIC_RELEASE.md` | public 发布树范围与排除策略 |
-| `PUBLIC_RELEASE_MANIFEST.json` | 生成的文件清单、大小和 SHA-256 |
+| `README.md` | Public documentation index |
+| `specs/fnirs_flow_public_api.md` | Public API and package concepts |
+| `specs/method_atom_parameter_ui_contract.md` | MethodAtom parameter UI metadata contract |
+| `specs/package_profile_spec.md` | Submission, reviewer, and reproducibility profiles |
+| `specs/mvp_task_glm_acceptance_checklist.md` | Task-GLM MVP acceptance checklist |
 
 ### 根目录文件
 
@@ -281,7 +276,8 @@ pytest -k "mne"           # 按关键词
 | `ai_flow_generation_guide.md` | 生成式 AI flow 生成规范（prompt 上下文） |
 | `CHANGELOG.md` | 版本变更记录 |
 | `README.md` | 本文件 |
-| `PUBLIC_RELEASE.md` | public 发布树说明 |
+| `PUBLIC_RELEASE.md` | Public release tree scope and exclusion strategy |
+| `PUBLIC_RELEASE_MANIFEST.json` | Generated file list, sizes, and SHA-256 hashes |
 
 ---
 
@@ -317,7 +313,7 @@ flow.json
 | `AtomPort` | MethodAtom 的输入/输出端口 |
 | `FlowGraph` | 由 FlowAtom + edge 组成的分析流程图 |
 | `ExecutionPlan` | FlowGraph 编译后的可执行计划 |
-| `Evidence Store` | 文献证据驱动的 MethodAtom 与参数候选索引；原始抽取工作表不包含在 public release 中 |
+| `Evidence Store` | 文献提取证据的结构化存储 |
 | `Scenario` | 研究场景路由器（task/resting_state/real_world/hyperscanning/machine_learning） |
 | `Adapter` | 连接前后 MethodAtom 的输入输出转换器 |
 | `Cedalion Adapter` | Cedalion 可选后端 adapter，支持 DOT、信号分解、合成数据等独有功能 |
@@ -327,14 +323,14 @@ flow.json
 
 ## Public Release Scope
 
-本仓库发布的是 code-oriented public release tree，包含源码、WebUI、测试、schema、demo config 和公开 specs。以下内容不包含在 public repo 中：
+This repository is a code-oriented public release tree. It includes source code,
+the WebUI, tests, schemas, demo configs, public specs, release notes, licenses,
+and generated release metadata.
 
-- manuscript drafts and submission working files
-- literature extraction worktables and full-text processing outputs
-- sample datasets and generated analysis outputs
-- reference repository checkouts and local platform metadata
-
-发布清单见 `PUBLIC_RELEASE_MANIFEST.json`。
+It intentionally excludes non-release research worktables, local datasets,
+generated analysis artifacts, reference checkouts, caches, platform metadata,
+and submission working files. See `PUBLIC_RELEASE_MANIFEST.json` for the exact
+published file list.
 
 ---
 
