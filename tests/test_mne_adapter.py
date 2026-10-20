@@ -75,7 +75,9 @@ class TestMneNirsAdapter:
 
         raw = MagicMock()
         raw.info = {"sfreq": 10.0}
-        raw.get_data.return_value = np.ones((2, 100), dtype=float)
+        time = np.arange(1000) / raw.info["sfreq"]
+        signal = 100 + np.sin(2 * np.pi * 0.1 * time) + 0.01 * np.sin(2 * np.pi * 0.8 * time)
+        raw.get_data.return_value = np.tile(signal, (2, 1))
         # Lazy-loading tests deliberately remove backend modules from
         # sys.modules. Resolve the current class so patch targets and method
         # globals belong to the same module instance.

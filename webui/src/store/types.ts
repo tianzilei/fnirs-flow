@@ -62,6 +62,8 @@ export interface StoreState {
   projects: Project[];
   project: Project | null;
   flow: Record<string, unknown>;
+  flowVersion: string | null;
+  flowConflict: boolean;
   validation: ValidationResult | null;
   compileResult: CompileResult | null;
   discoverResult: DiscoverResult | null;
@@ -93,6 +95,7 @@ export interface StoreState {
   selectProject: (project: Project) => Promise<void>;
   setFlow: (flow: Record<string, unknown>) => void;
   saveFlow: () => Promise<void>;
+  reloadFlow: () => Promise<void>;
   validate: () => Promise<void>;
   compile: () => Promise<void>;
   discover: (datasetId: string, dataPath?: string) => Promise<DiscoverResult>;

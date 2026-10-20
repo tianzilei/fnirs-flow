@@ -13,6 +13,13 @@ from fnirs_flow.api.app import app
 from fnirs_flow.api.projects import ProjectStore
 
 
+def _put_flow(client, url, **kwargs):
+    """Ordinary test saves carry the version read by that editor."""
+    current = client.get(url)
+    headers = {"If-Match": current.headers["etag"]} if "etag" in current.headers else {}
+    return client.put(url, headers=headers, **kwargs)
+
+
 @pytest.fixture(autouse=True)
 def setup_store(tmp_path):
     """Use a temporary store for each test."""
@@ -30,7 +37,7 @@ def _create_and_compile_flow(client, tmp_path):
 
     proj = client.post("/api/projects", json={"name": "Export Test"}).json()
     pid = proj["id"]
-    client.put(f"/api/projects/{pid}/flow", json={"flow": flow})
+    _put_flow(client, f"/api/projects/{pid}/flow", json={"flow": flow})
     client.post(f"/api/projects/{pid}/compile")
     return pid
 
@@ -136,7 +143,7 @@ def test_export_rejects_snapshot_or_attempt_that_does_not_match_compiled_flow(tm
     demo_path = Path(__file__).parent.parent / "configs" / "demo_task_flow.json"
     updated_flow = json.loads(demo_path.read_text(encoding="utf-8"))
     updated_flow["description"] = "Updated flow for export consistency test"
-    client.put(f"/api/projects/{pid}/flow", json={"flow": updated_flow})
+    _put_flow(client, f"/api/projects/{pid}/flow", json={"flow": updated_flow})
     client.post(f"/api/projects/{pid}/compile")
     current_snapshot = client.post(f"/api/projects/{pid}/snapshots").json()
 
@@ -285,7 +292,7 @@ def test_imported_project_is_read_only_and_fork_owns_package(tmp_path):
     assert imported.status_code == 200
     assert client.get(f"/api/projects/{target_id}/flow").json()["flow_id"]
     assert (
-        client.put(
+        _put_flow(client,
             f"/api/projects/{target_id}/flow",
             json={"flow": {"flow_id": "forbidden"}},
         ).status_code

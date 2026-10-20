@@ -79,6 +79,7 @@ class PackageRequirement(BaseModel):
     distribution: str
     import_name: str
     version_specifier: str
+    python_requires: str = ""
     source: str
     integrity: str | None = None
     optional_for: set[str] = Field(default_factory=set)
@@ -163,7 +164,9 @@ class DependencyPlan(BaseModel):
 
     def is_satisfied(self) -> bool:
         """Check if all requirements are satisfied."""
-        return all(r.status == RequirementStatus.SATISFIED for r in self.requirements)
+        return self.status != PlanStatus.BLOCKED and all(
+            r.status == RequirementStatus.SATISFIED for r in self.requirements
+        )
 
     def blocked_requirements(self) -> list[ResolvedRequirement]:
         """Return requirements that are not satisfied."""
@@ -199,6 +202,8 @@ class DependencyPlan(BaseModel):
             No download or installation was started.
             Resolve the dependency plan and approve installation, or replace this atom implementation.
         """
+        if self.status == PlanStatus.BLOCKED:
+            return "\n".join(self.warnings) or "Dependency plan is blocked."
         if self.is_satisfied():
             return ""
 

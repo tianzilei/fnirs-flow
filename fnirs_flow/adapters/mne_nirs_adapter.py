@@ -790,9 +790,9 @@ class MneNirsAdapter:
         )
         return result
 
-    def to_haemoglobin(self, raw: Any, ppf: float = 6.0) -> Any:
+    def to_haemoglobin(self, raw: Any, ppf: Any = 6.0, sd_distances: Any = None) -> Any:
         """Convert OD to haemoglobin concentration."""
-        result = beer_lambert_law(raw, ppf=ppf)
+        result = beer_lambert_law(raw, ppf=ppf, sd_distances=sd_distances)
         self._provenance.log(
             step_id="beer_lambert_law",
             parameters={"ppf": ppf},

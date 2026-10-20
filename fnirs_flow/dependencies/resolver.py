@@ -16,6 +16,7 @@ import importlib.util
 import sys
 from typing import Any
 
+from fnirs_flow.adapters.backend_compatibility import backend_conflict
 from fnirs_flow.dependencies.models import (
     DependencyPlan,
     EnvironmentAction,
@@ -69,16 +70,19 @@ class DependencyResolver:
         atoms_list = execution_atoms(dag)
         requirements_by_profile: dict[str, list[PackageRequirement]] = {}
         affected_atoms: dict[str, list[str]] = {}  # profile_id -> [atom_ids]
+        backend_ids: set[str] = set()
 
         for atom in atoms_list:
             atom_id = atom.get("atom_id", "")
             backend_id = atom.get("backend_id")
+            declared_profile = atom.get("dependency_profile_id")
 
-            if not backend_id:
+            if not backend_id and not declared_profile:
                 continue
 
             # Find the dependency profile for this backend
-            profile = self._profiles.get_by_backend(backend_id)
+            profile = (self._profiles.get(declared_profile) if declared_profile
+                       else self._profiles.get_by_backend(str(backend_id or "")))
             if profile is None:
                 plan.warnings.append(
                     f"No dependency profile found for backend '{backend_id}' "
@@ -87,6 +91,7 @@ class DependencyResolver:
                 continue
 
             # Track affected atoms
+            backend_ids.add(profile.backend_id)
             if profile.profile_id not in affected_atoms:
                 affected_atoms[profile.profile_id] = []
                 requirements_by_profile[profile.profile_id] = []
@@ -106,6 +111,8 @@ class DependencyResolver:
             # Deduplicate packages
             seen_distributions: set[str] = set()
             for package in packages:
+                if package.python_requires and not self._check_python_version(package.python_requires):
+                    continue
                 if package.distribution in seen_distributions:
                     continue
                 seen_distributions.add(package.distribution)
@@ -141,6 +148,13 @@ class DependencyResolver:
         plan.requires_user_approval = requires_approval
         plan.network_required = network_required
         plan.status = PlanStatus.SATISFIED if all_satisfied else PlanStatus.APPROVAL_REQUIRED
+        conflict = backend_conflict(backend_ids)
+        if conflict:
+            plan.status = PlanStatus.BLOCKED
+            plan.requires_user_approval = False
+            plan.network_required = False
+            plan.environment_actions = []
+            plan.warnings.append(conflict)
         return plan
 
     def _resolve_package(

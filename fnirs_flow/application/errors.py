@@ -7,6 +7,15 @@ class ProjectTransactionError(Exception):
     """Raised when a project transaction operation fails."""
 
 
+class FlowVersionConflictError(ProjectTransactionError):
+    """A saved Flow changed after the editor read it."""
+
+    def __init__(self, current_version: str, requested_version: str) -> None:
+        self.current_version = current_version
+        self.requested_version = requested_version
+        super().__init__("The Flow changed in another editor. Your draft has not been saved.")
+
+
 class ProjectRevisionConflictError(ProjectTransactionError):
     """Raised when base_revision does not match the current revision.
 

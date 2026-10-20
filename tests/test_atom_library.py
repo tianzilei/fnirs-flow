@@ -131,12 +131,13 @@ class TestLiteratureDerivedMethodAtoms:
         assert template is not None
         assert template.operation == "localization_projection_import"
         assert template.default_execution_scope == "group"
-        assert template.default_readiness_status == ReadinessStatus.READY
+        assert template.default_readiness_status == ReadinessStatus.NOT_CONFIGURED
+        assert template.default_config["path"] == ""
         assert template.output_ports[0].port_schema == "ProjectedMNIChannels"
         atom = library.create_atom("localization_projection_import", atom_id="loc")
         assert atom is not None
         assert atom.execution_scope == "group"
-        assert atom.readiness_status == ReadinessStatus.READY
+        assert atom.readiness_status == ReadinessStatus.NOT_CONFIGURED
 
     def test_nirs_spm_surface_projection_atom_is_executable(self):
         library = create_builtin_library()

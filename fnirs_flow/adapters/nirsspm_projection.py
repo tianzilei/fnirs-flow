@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from fnirs_flow.acquisition.reference_data import resolve_nirsspm_reference_dir
+
 DEFAULT_REFERENCE_DIR = Path("References") / "NIRS_SPM_v4_r1"
 DEFAULT_STAGE = "head_surface_mni_to_cortical_surface_mni"
 
@@ -25,6 +27,7 @@ def run_nirsspm_surface_projection_csv(
     label_column: str = "",
     head_coordinate_columns: dict[str, str] | None = None,
     reference_coordinate_columns: dict[str, str] | None = None,
+    coordinate_stage: str = "mni_head",
 ) -> dict[str, Any]:
     """Run a Python rewrite of NIRS-SPM ``projection_CS.m`` on CSV coordinates.
 
@@ -39,6 +42,11 @@ def run_nirsspm_surface_projection_csv(
     rows = _read_csv_rows(source)
     if not rows:
         raise ValueError(f"NIRS-SPM projection input CSV has no data rows: {source}")
+    if coordinate_stage != "mni_head" or any(
+        row.get("coordinate_stage", "mni_head") not in {"", "mni_head"}
+        or row.get("projection_stage") == DEFAULT_STAGE for row in rows
+    ):
+        raise ValueError("NIRS_SPM_DOUBLE_PROJECTION: only declared MNI head coordinates can be projected")
 
     headers = set(rows[0].keys())
     label_col = _select_first_existing(headers, [label_column] if label_column else [
@@ -107,6 +115,7 @@ def run_nirsspm_surface_projection_csv(
             "projected_mni_z": float(projected_xyz[2]),
             "projection_algorithm": "NIRS-SPM_v4_r1_projection_CS_python_rewrite",
             "projection_stage": DEFAULT_STAGE,
+            "coordinate_stage": "mni_cortex",
             "source_file_size": source_stat.st_size,
         }
         if ref_cols is not None:
@@ -262,7 +271,7 @@ def projection_bs(surface_xyz: Any, point: Any) -> Any:
     if denominator == 0:
         foot_points = np.repeat(point_array[None, :], xyz_top.shape[0], axis=0)
     else:
-        t_values = ((xyz_top - point_array) @ point_vector) / denominator
+        t_values = np.einsum("ij,j->i", xyz_top - point_array, point_vector, optimize=False) / denominator
         foot_points = point_array + t_values[:, None] * point_vector
     rod_distances = np.sqrt(np.sum((xyz_top - foot_points) ** 2, axis=1))
 
@@ -288,14 +297,7 @@ def back_projection(surface_edge_xyz: Any, point: Any) -> Any:
 
 
 def _resolve_reference_dir(reference_dir: str | Path) -> Path:
-    path = Path(reference_dir)
-    if path.exists():
-        return path
-    repo_root = Path(__file__).resolve().parents[2]
-    candidate = repo_root / path
-    if candidate.exists():
-        return candidate
-    return path
+    return resolve_nirsspm_reference_dir(reference_dir)
 
 
 def _require_numpy() -> Any:

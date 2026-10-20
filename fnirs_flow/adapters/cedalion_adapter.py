@@ -89,9 +89,7 @@ class CedalionAdapter:
         if not self._capabilities["installed"]:
             raise ImportError("Cedalion is not installed")
         if not self._capabilities["compatible"]:
-            import warnings
-
-            warnings.warn(f"Cedalion version {self._capabilities['version']} may not be fully compatible")
+            raise RuntimeError("Incompatible Cedalion environment: " + "; ".join(self._capabilities["limitations"]))
 
     def _entity_prefix(self) -> str:
         prefix = f"sub-{self._subject}" if self._subject else "sub-unknown"
@@ -346,14 +344,16 @@ class CedalionAdapter:
         return create_head_model(segmentation_dir, mask_files, landmarks_file, **kwargs)
 
     def run_forward_model(
-        self, head_model: Any, geo3d: Any, geo3d_dir: Any, n_photons: int = 1000000, method: str = "MCX", **kwargs
+        self, head_model: Any, geo3d: Any, measurement_list: Any, n_photons: int = 1000000,
+        method: str = "MCX", *, fluence_path: str, **kwargs
     ) -> Any:
         """Run forward model simulation for light transport."""
-        return run_forward_model(head_model, geo3d, geo3d_dir, n_photons, method, **kwargs)
+        return run_forward_model(head_model, geo3d, measurement_list, n_photons, method,
+                                 fluence_path=fluence_path, **kwargs)
 
     def reconstruct_image(
         self,
-        forward_model: Any,
+        sensitivity: Any,
         od_data: Any,
         method: str = "Tikhonov",
         alpha_meas: float = 0.001,
@@ -361,7 +361,7 @@ class CedalionAdapter:
         **kwargs,
     ) -> Any:
         """Perform DOT image reconstruction."""
-        return reconstruct_image(forward_model, od_data, method, alpha_meas, alpha_spatial, **kwargs)
+        return reconstruct_image(sensitivity, od_data, method, alpha_meas, alpha_spatial, **kwargs)
 
     def spoc_decomposition(
         self, fnirs_data: Any, target_signal: Any, n_components: int = 5, method: str = "spoc", **kwargs
@@ -374,7 +374,7 @@ class CedalionAdapter:
         return ica_decomposition(fnirs_data, method, n_components, **kwargs)
 
     def multimodal_decomposition(
-        self, fnirs_data: Any, auxiliary_data: Any, method: str = "MSPoC", n_components: int = 5, **kwargs
+        self, fnirs_data: Any, auxiliary_data: Any, method: str = "MSPoC", n_components: int | None = None, **kwargs
     ) -> Any:
         """Perform multimodal signal decomposition."""
         return multimodal_decomposition(fnirs_data, auxiliary_data, method, n_components, **kwargs)
@@ -413,18 +413,18 @@ class CedalionAdapter:
         """Apply spline interpolation motion correction."""
         return motion_correction_spline(ts, t_inc_ch, p)
 
-    def create_glm_basis_function(
-        self, basis_type: str = "gamma", n_basis: int = 3, temporal_extent_s: float = 32.0, **kwargs
-    ) -> Any:
+    def create_glm_basis_function(self, basis_type: str = "gamma", **kwargs) -> Any:
         """Create temporal basis functions for GLM."""
-        return create_glm_basis_function(basis_type, n_basis, temporal_extent_s, **kwargs)
+        return create_glm_basis_function(basis_type, **kwargs)
 
-    def create_glm_design_matrix(self, stimulus_df: Any, basis_functions: Any, drift_order: int = 3, **kwargs) -> Any:
+    def create_glm_design_matrix(
+        self, stimulus_df: Any, basis_functions: Any, drift_order: int | None = 3, *, timeseries: Any, **kwargs
+    ) -> Any:
         """Create GLM design matrix."""
-        return create_glm_design_matrix(stimulus_df, basis_functions, drift_order, **kwargs)
+        return create_glm_design_matrix(stimulus_df, basis_functions, drift_order, timeseries=timeseries, **kwargs)
 
     def fit_glm(
-        self, design_matrix: Any, data: Any, method: str = "OLS", confidence_level: float = 0.95, **kwargs
+        self, design_matrix: Any, data: Any, method: str = "OLS", confidence_level: float | None = None, **kwargs
     ) -> Any:
         """Fit GLM model to data."""
         return fit_glm(design_matrix, data, method, confidence_level, **kwargs)

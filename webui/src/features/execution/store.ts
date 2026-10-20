@@ -1,5 +1,6 @@
 import type { StoreGet, StoreSet, StoreState } from '../../store/types';
 import * as api from '../../api/client';
+import { projectRequestScope } from '../project/requestScope';
 
 
 export const selectRuns = (state: StoreState) => state.runs;
@@ -32,8 +33,9 @@ export function clearActiveAttempt(): void {
   localStorage.removeItem(ACTIVE_ATTEMPT_KEY);
 }
 
-export function subscribeExecutionProgress(projectId: string, set: StoreSet): () => void {
+export function subscribeExecutionProgress(projectId: string, set: StoreSet, isCurrent = () => true): () => void {
   return api.subscribeProgress(projectId, (event) => {
+    if (!isCurrent()) return;
     set((state) => ({
       progressEvents: [...state.progressEvents.slice(-50), event],
     }));
@@ -66,38 +68,46 @@ export async function restoreExecutionAttempt(
 }
 
 export function createExecutionActions(set: StoreSet, get: StoreGet) {
+  const scope = projectRequestScope(get);
   return {
-    subscribeExecutionProgress: (projectId: string): (() => void) =>
-      subscribeExecutionProgress(projectId, set),
+    subscribeExecutionProgress: (projectId: string): (() => void) => {
+      const request = scope.begin('progress', false, projectId);
+      return subscribeExecutionProgress(projectId, set, request.isCurrent);
+    },
 
     dryRun: async (): Promise<void> => {
       const { project } = get();
       if (!project) return;
+      const request = scope.begin('execution');
       set({ loading: true, error: null });
       try {
         const data = await api.dryRun(project.id);
-        set({ runs: data.planned_runs || [], dryRunResult: data, executeInfo: null, loading: false });
+        if (request.isCurrent()) set({ runs: data.planned_runs || [], dryRunResult: data, executeInfo: null, loading: false });
       } catch (error: unknown) {
-        set({ error: { message: 'Dry-run failed', detail: api.formatApiError(error) }, loading: false });
+        if (request.isCurrent()) set({ error: { message: 'Dry-run failed', detail: api.formatApiError(error) }, loading: false });
       }
     },
 
     execute: async (): Promise<void> => {
       const { project } = get();
       if (!project) return;
+      const request = scope.begin('execution');
       set({ loading: true, error: null });
       try {
         let job = await api.executeProject(project.id);
+        if (!request.isCurrent()) return;
         rememberActiveAttempt(project.id, job.attempt_id);
         set({ currentAttempt: job });
         while (!['completed', 'failed', 'cancelled'].includes(job.status)) {
           await new Promise((resolve) => setTimeout(resolve, 250));
+          if (!request.isCurrent()) return;
           job = await api.getExecutionAttempt(project.id, job.attempt_id);
+          if (!request.isCurrent()) return;
           set({ currentAttempt: job });
         }
         if (job.status === 'cancelled') {
           clearActiveAttempt();
-          set({ error: { message: 'Execution cancelled' }, loading: false });
+          if (request.isCurrent()) set({ error: { message: 'Execution cancelled' }, loading: false });
           return;
         }
         if (job.status !== 'completed' || !job.result) {
@@ -106,6 +116,7 @@ export function createExecutionActions(set: StoreSet, get: StoreGet) {
         const data = job.result;
         clearActiveAttempt();
         const readiness = await api.getProjectStatus(project.id);
+        if (!request.isCurrent()) return;
         set({
           runs: data.runs || [],
           executeInfo: {
@@ -118,19 +129,21 @@ export function createExecutionActions(set: StoreSet, get: StoreGet) {
           loading: false,
         });
       } catch (error: unknown) {
-        set({ error: { message: 'Execution failed', detail: api.formatApiError(error) }, loading: false });
+        if (request.isCurrent()) set({ error: { message: 'Execution failed', detail: api.formatApiError(error) }, loading: false });
       }
     },
 
     cancelExecution: async (): Promise<void> => {
       const { project, currentAttempt } = get();
       if (!project || !currentAttempt) return;
+      const request = scope.begin('cancel', false);
       try {
         const job = await api.cancelExecutionAttempt(project.id, currentAttempt.attempt_id);
+        if (!request.isCurrent() || get().currentAttempt?.attempt_id !== currentAttempt.attempt_id) return;
         if (['completed', 'failed', 'cancelled'].includes(job.status)) clearActiveAttempt();
         set({ currentAttempt: job, loading: false });
       } catch (error: unknown) {
-        set({ error: { message: 'Cancellation failed', detail: api.formatApiError(error) } });
+        if (request.isCurrent()) set({ error: { message: 'Cancellation failed', detail: api.formatApiError(error) } });
       }
     },
   };

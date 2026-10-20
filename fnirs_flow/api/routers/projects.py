@@ -8,7 +8,7 @@ import string
 from pathlib import Path
 from typing import Any, cast
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from starlette.concurrency import run_in_threadpool
 
 from fnirs_flow.api.error_responses import api_error
@@ -130,31 +130,48 @@ async def get_project_status_endpoint(project_id: str) -> Any:
     return result
 
 
-@router.get("/api/projects/{project_id}/flow")
-async def get_flow(project_id: str) -> dict[str, Any]:
-    flow = _store().get_flow(project_id)
-    if flow is None:
+@router.get("/api/projects/{project_id}/flow", responses={200: {"headers": {
+    "ETag": {"description": "Flow version to send in If-Match when saving", "schema": {"type": "string"}},
+}}})
+async def get_flow(project_id: str, response: Response) -> dict[str, Any]:
+    state = _store().get_flow_state(project_id)
+    if state is None:
         raise api_error(404, "PROJECT_NOT_FOUND", "Project not found", "flow", recoverable=False,
                         suggested_action="Select an existing project")
+    flow, version = state
+    response.headers["ETag"] = f'"{version}"'
+    response.headers["Cache-Control"] = "no-store"
     return cast(dict[str, Any], flow)
 
 
-@router.put("/api/projects/{project_id}/flow")
-async def update_flow(project_id: str, data: FlowUpdate) -> dict[str, str]:
+@router.put("/api/projects/{project_id}/flow", description=(
+    "Save the complete Flow using the ETag from GET /flow in If-Match. "
+    "A missing condition returns 428; a changed Flow returns 409 and preserves the saved version."
+))
+async def update_flow(
+    project_id: str, data: FlowUpdate, response: Response, if_match: str | None = Header(default=None)
+) -> dict[str, str]:
     try:
         assert_project_editable(_store(), project_id)
     except ProjectReadOnlyError as exc:
         raise api_error(409, "PROJECT_READ_ONLY", str(exc), "flow", recoverable=True,
                         suggested_action="Fork the imported project before editing") from exc
+    if _store().get_flow(project_id) is None:
+        raise api_error(404, "PROJECT_NOT_FOUND", "Project not found", "flow", recoverable=False,
+                        suggested_action="Select an existing project")
+    if not if_match or len(if_match) < 3 or not (if_match.startswith('"') and if_match.endswith('"')):
+        raise api_error(428, "FLOW_VERSION_REQUIRED", "Read the Flow before saving it", "flow", recoverable=True,
+                        suggested_action="Keep your draft and reload the saved Flow in another view")
     try:
-        updated = _store().update_flow(project_id, data.flow, debounce=data.debounce)
+        version = await run_in_threadpool(_store().save_flow_versioned, project_id, data.flow, if_match[1:-1])
     except ProjectBundleError as exc:
         raise api_error(422, "FLOW_PATH_INVALID", str(exc), "flow", recoverable=True,
                         suggested_action="Use a project-relative path under the project's data folder") from exc
-    if not updated:
+    if version is None:
         raise api_error(404, "PROJECT_NOT_FOUND", "Project not found", "flow", recoverable=False,
                         suggested_action="Select an existing project")
-    return {"status": "updated"}
+    response.headers["ETag"] = f'"{version}"'
+    return {"status": "updated", "flow_version": version}
 
 
 @router.post("/api/projects/{project_id}/validate", response_model=ValidationResult)

@@ -143,7 +143,9 @@ class TestNodeLibrary:
         atom = lib.create_atom("optical_density")
         assert atom is not None
         assert atom.type == "optical_density"
-        assert len(atom.ports) == 2
+        assert {(p.name, p.direction) for p in atom.ports} == {
+            ("raw_data", "in"), ("geometry", "in"), ("od_data", "out")}
+        assert next(p for p in atom.ports if p.name == "geometry").required is False
 
     def test_create_atom_unknown_returns_none(self):
         lib = NodeLibrary()

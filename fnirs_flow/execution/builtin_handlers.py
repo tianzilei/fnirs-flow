@@ -43,10 +43,16 @@ class BuiltinOperationHandler(OperationHandler):
 
     @staticmethod
     def _execute_optical_density(context: OperationContext) -> Any:
+        from fnirs_flow.acquisition.signals import OpticalSignal, to_mne
+        source = context.parameters.get("_inputs", {}).get("raw_data", context.raw)
+        if isinstance(source, OpticalSignal):
+            if "cedalion" in getattr(context.adapter, "versions", {}):
+                raise ValueError("ACQUISITION_BACKEND_UNSUPPORTED: this optical adapter requires MNE")
+            source = to_mne(source, context.parameters.get("_inputs", {}).get("geometry"))
         kwargs: dict[str, Any] = {}
         if "cedalion" in getattr(context.adapter, "versions", {}):
             kwargs["nonpositive_policy"] = context.parameters.get("nonpositive_policy", "nan")
-        return context.adapter.to_optical_density(context.raw, **kwargs)
+        return context.adapter.to_optical_density(source, **kwargs)
 
     def _execute_compute_qc(self, context: OperationContext) -> Any:
         params = context.parameters
@@ -153,6 +159,29 @@ class BuiltinOperationHandler(OperationHandler):
 
     @staticmethod
     def _execute_beer_lambert_law(context: OperationContext) -> Any:
+        inputs = context.parameters.get("_inputs", {})
+        acquisition = getattr(context.raw, "_fnirs_flow_acquisition", None)
+        if acquisition is not None:
+            from fnirs_flow.acquisition.mbll import geometry_distances
+
+            geometry = inputs.get("geometry") or acquisition.get("geometry")
+            factors = inputs.get("pathlength")
+            if geometry is None or factors is None:
+                raise ValueError("EXPLICIT_OPTICAL_MODEL_REQUIRED: bind geometry and pathlength inputs")
+            distances = geometry_distances(context.raw, acquisition, geometry)
+            mapping = {row["name"]: row for row in acquisition["mapping"]}
+            if factors.get("model") == "scholkmann_wolf_frontal" and (distances <= .025).any():
+                raise ValueError("DPF_MODEL_DISTANCE: this model requires source-detector separation above 25 mm")
+            by_wave = dict(zip(factors["wavelengths_nm"], factors["values"], strict=True))
+            waves = sorted({row["wavelength"] for row in mapping.values()})
+            if set(by_wave) != set(waves):
+                raise ValueError("MBLL_PATH_FACTOR_WAVELENGTH_MISMATCH")
+            result = context.adapter.to_haemoglobin(
+                context.raw, ppf=tuple(by_wave[wave] for wave in waves),
+                sd_distances=distances)
+            result._fnirs_flow_acquisition = {
+                **getattr(result, "_fnirs_flow_acquisition", acquisition), "geometry": geometry, "pathlength": factors}
+            return result
         # Lightweight test/dry-run adapters may intentionally expose no
         # backend methods. Preserve the declarative numeric fallback there;
         # real MNE/Cedalion adapters always take the native path below.

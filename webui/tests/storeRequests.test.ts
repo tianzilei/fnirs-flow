@@ -1,0 +1,149 @@
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import type { StoreGet, StoreSet, StoreState } from '../src/store/types.ts';
+
+// Resolve the same TypeScript feature modules used by the application, replacing
+// only their HTTP boundary. Each Node test file has its own module context.
+let api: Record<string, (...args: any[]) => any> = {};
+(globalThis as any).__storeRequestApi = () => api;
+const apiNames = ['getFlowState', 'getProjectStatus', 'getImportStatus', 'getCompileResult', 'getDiscoverResult',
+  'listExecutionAttempts', 'getExecutionAttempt', 'updateFlow', 'validateFlow', 'compileFlow', 'discoverData',
+  'executeProject', 'dryRun', 'cancelExecutionAttempt', 'subscribeProgress', 'formatApiError', 'isFlowVersionConflict'];
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.endsWith('/api/client')) return { url: 'store-test:api', shortCircuit: true };
+    if (specifier.startsWith('.') && context.parentURL?.startsWith('file:')) {
+      const candidate = new URL(`${specifier}.ts`, context.parentURL);
+      if (existsSync(fileURLToPath(candidate))) return next(candidate.href, context);
+    }
+    return next(specifier, context);
+  },
+  load(url, context, next) {
+    if (url === 'store-test:api') return { format: 'module', shortCircuit: true,
+      source: apiNames.map((name) => `export const ${name} = (...args) => globalThis.__storeRequestApi()['${name}'](...args);`).join('\n') };
+    return next(url, context);
+  },
+});
+
+const { createProjectActions } = await import('../src/features/project/store.ts');
+const { createFlowActions } = await import('../src/features/flow/store.ts');
+const { createDataActions } = await import('../src/features/data/store.ts');
+const { createExecutionActions } = await import('../src/features/execution/store.ts');
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+
+function setup() {
+  api = {
+    getFlowState: async (id) => ({ flow: { name: id, flow_atoms: [] }, version: `v-${id}` }),
+    getImportStatus: async () => ({}), getProjectStatus: async (id) => ({ project_id: id }),
+    listExecutionAttempts: async () => [], updateFlow: async () => 'saved-version',
+    formatApiError: (error) => String(error), isFlowVersionConflict: (error) => error?.code === 'FLOW_VERSION_CONFLICT',
+  };
+  let state = { project: { id: 'A' }, flow: { name: 'draft A', flow_atoms: [] }, flowVersion: 'v-A',
+    flowConflict: false, readiness: null, currentAttempt: null, loading: false, error: null, runs: [] } as unknown as StoreState;
+  const get: StoreGet = () => state;
+  const set: StoreSet = (partial) => { state = { ...state, ...(typeof partial === 'function' ? partial(state) : partial) }; };
+  state = { ...state, ...createProjectActions(set, get), ...createFlowActions(set, get),
+    ...createDataActions(set, get), ...createExecutionActions(set, get) };
+  const select = async (id: string) => state.selectProject({ id } as any);
+  return { get, set, select };
+}
+
+for (const operation of ['discover', 'validate', 'execute'] as const) {
+  for (const revisit of [false, true]) {
+    test(`${operation} cannot overwrite another project${revisit ? ' after A→B→A' : ''}`, async () => {
+      const store = setup();
+      const pending = deferred<any>();
+      const entered = deferred<void>();
+      api.discoverData = api.validateFlow = api.executeProject = () => { entered.resolve(); return pending.promise; };
+      const operationPromise = operation === 'discover' ? store.get().discover('dataset-A') : store.get()[operation]();
+      await entered.promise;
+      await store.select('B');
+      if (revisit) await store.select('A');
+      const before = { ...store.get() };
+      pending.resolve(operation === 'discover' ? { files: 1, runs: 1 } : operation === 'validate'
+        ? { is_valid: true, errors: [], warnings: [] }
+        : { status: 'completed', attempt_id: 'old-A', result: { runs: [{ run_id: 'old-A' }] } });
+      await operationPromise;
+      assert.equal(store.get().validation, before.validation);
+      assert.equal(store.get().discoverResult, before.discoverResult);
+      assert.equal(store.get().currentAttempt, before.currentAttempt);
+      assert.equal(store.get().readiness, before.readiness);
+    });
+  }
+}
+
+test('newer discovery wins when responses arrive in reverse order', async () => {
+  const store = setup();
+  const first = deferred<any>();
+  api.discoverData = (id, dataset) => dataset === 'old' ? first.promise : Promise.resolve({ dataset_id: 'new', files: 2, runs: 2 });
+  const old = store.get().discover('old');
+  await store.get().discover('new');
+  first.resolve({ dataset_id: 'old', files: 1, runs: 1 });
+  await old;
+  assert.equal((store.get().discoverResult as any).dataset_id, 'new');
+});
+
+test('editing the draft invalidates a pending validation', async () => {
+  const store = setup();
+  const pending = deferred<any>();
+  const entered = deferred<void>();
+  api.validateFlow = () => { entered.resolve(); return pending.promise; };
+  const promise = store.get().validate();
+  await entered.promise;
+  store.get().setFlow({ name: 'edited', flow_atoms: [] });
+  pending.resolve({ is_valid: true, errors: [], warnings: [] });
+  await promise;
+  assert.equal(store.get().validation, null);
+  assert.equal(store.get().loading, false);
+});
+
+test('save conflicts preserve the draft and its base until explicit reload', async () => {
+  const store = setup();
+  api.updateFlow = async () => { throw { code: 'FLOW_VERSION_CONFLICT' }; };
+  await store.get().saveFlow();
+  assert.equal(store.get().flow.name, 'draft A');
+  assert.equal(store.get().flowVersion, 'v-A');
+  assert.equal(store.get().flowConflict, true);
+  await store.get().reloadFlow();
+  assert.equal(store.get().flow.name, 'A');
+  assert.equal(store.get().flowConflict, false);
+});
+
+test('a save acknowledgement advances the base without erasing later local edits', async () => {
+  const store = setup();
+  const pending = deferred<string>();
+  api.updateFlow = () => pending.promise;
+  const promise = store.get().saveFlow();
+  store.get().setFlow({ name: 'later draft', flow_atoms: [] });
+  pending.resolve('saved-A');
+  await promise;
+  assert.equal(store.get().flow.name, 'later draft');
+  assert.equal(store.get().flowVersion, 'saved-A');
+});
+
+test('late failures and progress messages cannot pollute the new project', async () => {
+  const store = setup();
+  const pending = deferred<any>();
+  const entered = deferred<void>();
+  let callback!: (event: any) => void;
+  api.subscribeProgress = (_id, listener) => { callback = listener; return () => {}; };
+  store.get().subscribeExecutionProgress('A');
+  api.validateFlow = () => { entered.resolve(); return pending.promise; };
+  const promise = store.get().validate();
+  await entered.promise;
+  await store.select('B');
+  pending.reject(new Error('old failure'));
+  callback({ project_id: 'A' });
+  await promise;
+  assert.equal(store.get().error, null);
+  assert.deepEqual(store.get().progressEvents, []);
+});

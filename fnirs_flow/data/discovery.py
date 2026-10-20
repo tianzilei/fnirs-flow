@@ -146,6 +146,10 @@ def _discover_local_bids_nirs(
             role = "metadata"
             if f.suffix.lower() == ".snirf":
                 role = "raw_snirf"
+            elif f.suffix.lower() == ".omm":
+                role = "raw_omm"
+            elif f.suffix.lower() in {".ext", ".pat", ".inf"}:
+                role = "vendor_sidecar"
             elif f.name.endswith("_events.tsv"):
                 role = "events"
             elif f.name.endswith("_channels.tsv"):
@@ -188,7 +192,9 @@ def _discover_local_bids_nirs(
                 )
             )
 
-        for f in sorted(p for p in local_root.rglob("*_nirs.snirf") if is_visible_data_file(p, root=local_root)):
+        run_sources = sorted(p for p in local_root.rglob("*") if is_visible_data_file(p, root=local_root)
+                             and (p.name.endswith("_nirs.snirf") or p.suffix.lower() == ".omm"))
+        for f in run_sources:
             rel_path = str(f.relative_to(local_root))
             entities = _parse_bids_entities(f)
             # Find matching events TSV for this run
@@ -208,6 +214,7 @@ def _discover_local_bids_nirs(
                     break
             subject_runs.append(
                 SubjectSessionRun(
+                    source_file_role="raw_omm" if f.suffix.lower() == ".omm" else "raw_snirf",
                     subject=entities.get("sub", ""),
                     session=entities.get("ses", ""),
                     run=entities.get("run", ""),
@@ -217,7 +224,6 @@ def _discover_local_bids_nirs(
                     relative_path=rel_path,
                     size_bytes=f.stat().st_size,
                     modified_at=datetime.fromtimestamp(f.stat().st_mtime, timezone.utc).isoformat(),
-                    source_file_role="raw_snirf",
                     events_path=events_path,
                     events_uri=(
                         str(

@@ -32,6 +32,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from fnirs_flow.infrastructure.filesystem import remove_macos_metadata_paths
+
 logger = logging.getLogger(__name__)
 
 
@@ -311,11 +313,17 @@ class EnvironmentManager:
         for path in [env_path, quarantine_path]:
             if path.exists():
                 try:
+                    remove_macos_metadata_paths(path)
                     shutil.rmtree(path)
                     removed = True
                     logger.info("Removed environment: %s", path)
                 except OSError as e:
-                    logger.error("Failed to remove environment %s: %s", path, e)
+                    if not path.exists():
+                        # Some external filesystems report an already removed
+                        # directory as missing after deleting its metadata.
+                        removed = True
+                    else:
+                        logger.error("Failed to remove environment %s: %s", path, e)
 
         if removed:
             self._environments.pop(env_id, None)

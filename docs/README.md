@@ -1,6 +1,6 @@
 # Documentation Index
 
-> Last updated: 2026-09-02
+> Last updated: 2026-10-20
 
 This page indexes the public documentation shipped with the release tree.
 Private research notes, literature worktables, generated outputs, caches, and
@@ -13,7 +13,8 @@ platform metadata are excluded from the public release.
 | `README.md` | Project entry point and quick start |
 | `CHANGELOG.md` | Release history and verification evidence |
 | `PUBLIC_SYNC_SPEC.md` | Public-tree sync policy and audit checklist |
-| `PUBLIC_SYNC_SPEC.md` | Public release scope, sync policy, and exclusions |
+| `PUBLIC_RELEASE.md` | Generated public release scope and exclusions |
+| `PUBLIC_RELEASE_MANIFEST.json` | Public file inventory and SHA-256 hashes |
 | `ai_flow_generation_guide.md` | Prompt contract for AI-generated candidate flows |
 | `docs/specs/fnirs_flow_public_api.md` | Public API and package concepts |
 | `docs/specs/method_atom_parameter_ui_contract.md` | Parameter UI metadata contract |
@@ -25,6 +26,9 @@ platform metadata are excluded from the public release.
 
 - Flow/MethodAtom models, graph validation, compiler, execution, exporters, registry, security, and data helpers
 - MNE-NIRS execution path with optional Cedalion-backed adapters
+- Separate MNE and Cedalion dependency profiles with mixed-profile conflict checks
+- Versioned Flow saves with ETag conflict detection and project-scoped WebUI requests
+- Optical acquisition, SNIRF export, geometry, spatial registration, and anatomical labeling
 - Homer3 and AnalyzIR import/export adapters
 - Package export/import/rerun with portable URI relinking
 - Generic vendor-processed Hb discovery, design, first-level, contrast, derivative, and acceptance workflow
@@ -46,17 +50,19 @@ The public tree is validated with the synchronization tests and the release
 commands listed below. Detailed development status reports are intentionally
 kept outside this code-oriented release tree.
 
-Repository CI checks are defined in `.github/workflows/ci.yml`; maintainers
-also run the local commands below before creating a release.
+The public repository does not ship hosted CI/CD workflows. Maintainers run
+the local commands below before publishing release artifacts.
 
-The 2026-08-31 release audit passed the clean public Python suite with 1,429
-tests and 13 environment/real-data skips. The final development suite passed
-1,449 tests with 3 skips. All 26 WebUI unit tests, Ruff, core and MNE mypy,
-the production WebUI build, package and license checks, and Python/npm
-dependency audits passed.
-The Playwright Chromium/Firefox/WebKit matrix passed 36 tests with one opt-in
-real-data scenario skipped. Public-sync dry-run, English-only, generic-naming,
-and forbidden-path gates also passed.
+The 2026-10-20 public source sync passed 1,539 Python tests with 7 skips on
+Python 3.12.14, MNE 1.12.1, and NumPy 2.5.4. The skips require optional
+Cedalion/PyTorch installations or external reference/sample data. All 37 WebUI
+unit tests, 13 Chromium end-to-end tests, Ruff, core/MNE type checks, WebUI
+build, package-content checks, and isolated wheel checks passed. The installed
+Python environment and locked npm dependencies reported no known vulnerabilities.
+
+Firefox/WebKit, other Python versions, and the separate Cedalion environment
+were not validated in this sync. See `CHANGELOG.md` for the scope and reasons.
+Earlier release counts describe their recorded revisions.
 
 The primary local reproduction commands are:
 
@@ -66,6 +72,8 @@ python -m pytest tests/test_processed_hb_flow_gate.py tests/test_processed_hb_de
 python -m ruff check cli.py fnirs_flow tests scripts tools
 npm --prefix webui run test:unit
 npm --prefix webui run build
+npm --prefix webui exec playwright install chromium firefox webkit
+npm --prefix webui run test:e2e
 ```
 
 ## Public Release Contents
@@ -73,12 +81,14 @@ npm --prefix webui run build
 | Path | Contents |
 |---|---|
 | `fnirs_flow/` | Python package, API, adapters, compiler, execution, exporters, registry, security, validation, and data helpers |
-| `webui/` | React + Vite WebUI source, package metadata, and Playwright specs |
+| `webui/` | React + Vite WebUI source, package metadata, local test runner, and Playwright specs |
 | `configs/` | Demo and evidence-backed FlowGraph configurations |
 | `schemas/` | Public JSON schemas |
 | `scripts/` | Public runtime, benchmark, audit, and release-sync scripts |
 | `tests/` | Public test suite |
 | `config/` | Tooling configuration |
+| `generated/openapi.json` | OpenAPI contract used by generated WebUI types |
+| `tools/` | Selected schema, benchmark, package, license, and version checks |
 | `LICENSE` / `THIRD_PARTY_NOTICES.md` / `PUBLIC_SYNC_SPEC.md` | Release metadata, notices, and synchronization policy |
 
 ## Commands

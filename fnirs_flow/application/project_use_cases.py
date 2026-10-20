@@ -550,12 +550,52 @@ class ProjectStore:
             if project_id not in self._projects:
                 return False
             self._projects[project_id]["flow"] = normalized_flow
+            self._projects[project_id]["flow_version"] = uuid.uuid4().hex
             self._projects[project_id]["state"] = {}
             if debounce:
                 self._debounced_persist(project_id, reason="flow_saved")
             else:
                 self._persist(project_id, reason="flow_saved")
             return True
+
+    def get_flow_state(self, project_id: str) -> tuple[dict[str, Any], str] | None:
+        """Read a Flow and its editor token from the same committed metadata."""
+        from copy import deepcopy
+        from zipfile import ZipFile
+
+        if not self.ensure_project_loaded(project_id):
+            return None
+        with self._lock:
+            # The canonical bundle is replaced atomically. Its open file stays
+            # readable while another worker swaps the disposable workspace.
+            with ZipFile(self._bundles.bundle_path(project_id)) as bundle:
+                metadata = json.loads(bundle.read("project.json"))
+            return deepcopy(metadata.get("flow", {})), str(metadata.get("flow_version", "legacy"))
+
+    def save_flow_versioned(self, project_id: str, flow: dict[str, Any], expected_version: str) -> str | None:
+        """Compare and persist under the project cross-process write lock."""
+        from fnirs_flow.application.errors import FlowVersionConflictError
+        from fnirs_flow.infrastructure.transaction import ProjectTransaction
+
+        if project_id not in self._projects:
+            return None
+        self.cancel_debounce(project_id)
+        with ProjectTransaction(self, project_id, reason="flow_saved") as tx:
+            with self._lock:
+                metadata = json.loads((tx.staging_dir / "project.json").read_text(encoding="utf-8"))
+                current_version = str(metadata.get("flow_version", "legacy"))
+                if expected_version != current_version:
+                    raise FlowVersionConflictError(current_version, expected_version)
+                previous = self._projects[project_id]
+                self._projects[project_id] = metadata
+                try:
+                    self.update_flow(project_id, flow)
+                    manifest = tx.commit()
+                    self._projects[project_id]["revision"] = int(manifest["revision"])
+                except Exception:
+                    self._projects[project_id] = previous
+                    raise
+                return str(self._projects[project_id]["flow_version"])
 
     def update_state(self, project_id: str, **values: Any) -> None:
         """Persist workflow state while keeping disk artifacts authoritative."""
@@ -596,6 +636,7 @@ class ProjectStore:
             if draft is None:
                 return None
             self._projects[project_id]["flow"] = draft
+            self._projects[project_id]["flow_version"] = uuid.uuid4().hex
             self._projects[project_id]["pending_draft"] = None
             self._projects[project_id]["state"] = {}
             self._persist(project_id, reason="draft_confirmed")
@@ -685,6 +726,7 @@ class ProjectStore:
             meta_path = tx.staging_dir / "project.json"
             if meta_path.exists():
                 self._projects[project_id] = json.loads(meta_path.read_text(encoding="utf-8"))
+                self._projects[project_id]["flow_version"] = uuid.uuid4().hex
             tx.commit()
 
         return self.get(project_id)
@@ -846,6 +888,7 @@ class ProjectStore:
         # Update the working copy
         with self._lock:
             self._projects[project_id]["flow"] = flow
+            self._projects[project_id]["flow_version"] = uuid.uuid4().hex
             self._projects[project_id]["state"] = {}
         self._persist(project_id, reason="design_checkout")
         return flow

@@ -11,6 +11,8 @@ export const useStore = create<StoreState>((set, get) => ({
   projects: [],
   project: null,
   flow: {},
+  flowVersion: null,
+  flowConflict: false,
   validation: null,
   compileResult: null,
   discoverResult: null,

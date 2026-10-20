@@ -87,7 +87,10 @@ export function apiPath(route: Route): string {
 }
 
 export function json(route: Route, body: unknown, status = 200) {
-  return route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+  const flowSave = apiPath(route).endsWith('/flow') && route.request().method() === 'PUT' && status === 200;
+  const payload = flowSave ? { ...(body as Record<string, unknown>), flow_version: 'mock-flow-version' } : body;
+  return route.fulfill({ status, contentType: 'application/json', headers: { ETag: '"mock-flow-version"' },
+    body: JSON.stringify(payload) });
 }
 
 export function eventStream(route: Route) {

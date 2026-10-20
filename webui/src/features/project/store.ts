@@ -4,16 +4,14 @@ import type { StoreGet, StoreSet, StoreState } from '../../store/types';
 import { restoreExecutionAttempt } from '../execution/store';
 import { normalizeFlowPayload } from '../flow/normalization';
 import { selectProjectStatus } from './projectStatus';
+import { projectRequestScope } from './requestScope';
 
 export const selectProject = (state: StoreState) => state.project;
 export const selectProjects = (state: StoreState) => state.projects;
 export const selectReadiness = (state: StoreState) => state.readiness;
 
 export function createProjectActions(set: StoreSet, get: StoreGet) {
-  // Project selection performs several independent requests. Keep a generation
-  // token so a slow response for the previous project cannot replace state for
-  // the project the user selected most recently.
-  let selectionGeneration = 0;
+  const scope = projectRequestScope(get);
 
   return {
     projectStatus: () => selectProjectStatus(get()),
@@ -27,13 +25,14 @@ export function createProjectActions(set: StoreSet, get: StoreGet) {
     },
 
     createProject: async (name: string, description: string, dataRoot = ''): Promise<Project> => {
-      const generation = ++selectionGeneration;
+      const isCurrentSelection = scope.select();
       set({ loading: true, error: null });
       try {
         const project = await api.createProject(name, description, dataRoot);
-        if (generation === selectionGeneration) {
+        if (isCurrentSelection()) {
           set((state) => ({
-            projects: [...state.projects, project], project, flow: {}, validation: null, compileResult: null,
+            projects: [...state.projects, project], project, flow: {}, flowVersion: 'legacy', flowConflict: false,
+            validation: null, compileResult: null, dryRunResult: null,
             discoverResult: null, participantTableResult: null, runs: [], executeInfo: null, currentAttempt: null,
             importStatus: null, readiness: null, progressEvents: [], exportResult: null, snapshot: null, loading: false,
           }));
@@ -46,7 +45,7 @@ export function createProjectActions(set: StoreSet, get: StoreGet) {
         }
         return project;
       } catch (error: unknown) {
-        if (generation === selectionGeneration) {
+        if (isCurrentSelection()) {
           set({ error: { message: 'Failed to create project', detail: api.formatApiError(error) }, loading: false });
         }
         throw error;
@@ -54,17 +53,19 @@ export function createProjectActions(set: StoreSet, get: StoreGet) {
     },
 
     selectProject: async (project: Project): Promise<void> => {
-      const generation = ++selectionGeneration;
-      const isCurrentSelection = () => generation === selectionGeneration;
+      const selectionCurrent = scope.select();
       set({
-        project, validation: null, compileResult: null, discoverResult: null, participantTableResult: null,
+        project, flow: {}, flowVersion: null, flowConflict: false, loading: true, dryRunResult: null,
+        validation: null, compileResult: null, discoverResult: null, participantTableResult: null,
         runs: [], executeInfo: null, currentAttempt: null, importStatus: null, readiness: null,
         progressEvents: [], exportResult: null, snapshot: null, error: null,
       });
+      const loadRequest = scope.begin('project-load');
+      const isCurrentSelection = () => selectionCurrent() && loadRequest.isCurrent();
       try {
-        const flow = normalizeFlowPayload(await api.getFlow(project.id));
+        const { flow, version } = await api.getFlowState(project.id);
         if (!isCurrentSelection()) return;
-        set({ flow });
+        set({ flow: normalizeFlowPayload(flow), flowVersion: version });
       } catch {
         if (!isCurrentSelection()) return;
         set({ flow: {} });
@@ -106,16 +107,18 @@ export function createProjectActions(set: StoreSet, get: StoreGet) {
       try {
         await restoreExecutionAttempt(project.id, set, isCurrentSelection);
       } catch { /* older servers may not expose attempts */ }
+      if (isCurrentSelection()) set({ loading: false });
     },
 
     refreshStatus: async (): Promise<void> => {
       const { project } = get();
       if (!project) return;
+      const request = scope.begin('status');
       try {
         const readiness = await api.getProjectStatus(project.id);
-        if (get().project?.id === project.id) set({ readiness });
+        if (request.isCurrent()) set({ readiness });
       } catch {
-        if (get().project?.id === project.id) set({ readiness: null });
+        if (request.isCurrent()) set({ readiness: null });
       }
     },
 

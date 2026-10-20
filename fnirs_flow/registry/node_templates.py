@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fnirs_flow.flow.atoms import AtomPort, BackendBinding, MethodAtomCategory
+from fnirs_flow.registry.acquisition_templates import ACQUISITION_TEMPLATES
 from fnirs_flow.registry.node_library import MethodAtomTemplate, discover_method_atom_templates
 
 COMMON_PARAMETER_OPTIONS = {
@@ -332,16 +333,16 @@ LOCALIZATION_PROJECTION_IMPORT = MethodAtomTemplate(
     category=MethodAtomCategory.DATA,
     atom_type="localization_projection_import",
     operation="localization_projection_import",
-    description="Import a prepared localization/projection CSV as standardized MNI channel coordinates",
+    description="Import prepared CSV, registration JSON, or native NIRS-SPM MAT coordinates with stage and identity",
     default_config={
-        "path": (
-            "Sample/privatedata/positioning/usable_projection_csv/"
-            "Protocol02_QYZ_optimized_10-20MNI_projection_coordinates.csv"
-        ),
-        "coordinate_set_id": "Protocol02_QYZ_optimized_10-20MNI",
+        "path": "",
+        "coordinate_set_id": "",
         "execution_scope": "group",
-        "readiness_status": "ready",
+        "readiness_status": "not_configured",
         "accuracy_caveat": "not_claimed_to_reproduce_nirsspm_accuracy",
+        "coordinate_stage": "unknown",
+        "template_id": "",
+        "channel_mapping_path": "",
         "method_note": "Imports prepared projection coordinates; does not implement NIRS-SPM/NFRI projection.",
     },
     ports=[
@@ -363,11 +364,10 @@ NIRS_SPM_SURFACE_PROJECTION = MethodAtomTemplate(
         "to cortical MNI coordinates using bundled NIRS-SPM surface references"
     ),
     default_config={
-        "path": (
-            "Sample/privatedata/positioning/usable_projection_csv/G1_shouzhen_ch01_ch42_projection_coordinates.csv"
-        ),
+        "path": "",
         "reference_dir": "References/NIRS_SPM_v4_r1",
-        "coordinate_set_id": "G1_shouzhen_ch01_ch42",
+        "coordinate_stage": "mni_head",
+        "coordinate_set_id": "",
         "head_coordinate_columns": {
             "x": "projected_head_x",
             "y": "projected_head_y",
@@ -679,6 +679,7 @@ OPTICAL_DENSITY = MethodAtomTemplate(
     default_config={},
     ports=[
         AtomPort(name="raw_data", direction="in", schema="RawData"),
+        AtomPort(name="geometry", direction="in", schema="ProbeGeometry", required=False),
         AtomPort(name="od_data", direction="out", schema="OpticalDensityData"),
     ],
     evidence_refs=["evidence-mne-od"],
@@ -936,6 +937,8 @@ BEER_LAMBERT = MethodAtomTemplate(
     default_config={"ppf": 6.0},
     ports=[
         AtomPort(name="od_data", direction="in", schema="OpticalDensityData"),
+        AtomPort(name="geometry", direction="in", schema="ProbeGeometry", required=False),
+        AtomPort(name="pathlength", direction="in", schema="PathlengthFactors", required=False),
         AtomPort(name="haemoglobin", direction="out", schema="HaemoglobinData"),
     ],
     evidence_refs=["evidence-mne-mbll"],
@@ -2321,4 +2324,5 @@ ALL_NODE_TEMPLATES.extend(
 # Rebuild the legacy exported list from declarations so newly declared templates
 # are registered without also editing a second, error-prone manual list.
 ALL_NODE_TEMPLATES[:] = discover_method_atom_templates(globals())
+ALL_NODE_TEMPLATES.extend(ACQUISITION_TEMPLATES)
 attach_common_parameter_options(ALL_NODE_TEMPLATES)

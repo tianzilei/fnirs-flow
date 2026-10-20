@@ -55,7 +55,7 @@ class ProjectStatus(BaseModel):
 
 class FlowUpdate(BaseModel):
     flow: dict[str, Any] = Field(..., description="Complete flow dict")
-    debounce: bool = Field(False, description="Use debounced persist for rapid edits")
+    debounce: bool = Field(False, description="Legacy hint; conditional HTTP saves always persist atomically")
 
     @field_validator("flow")
     @classmethod

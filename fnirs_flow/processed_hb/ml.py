@@ -105,8 +105,8 @@ def _fit_transform(
                     count = min(maximum, max(1, count))
             components = vt[:count].T
             mode = "pca"
-        tr_parts.append(tr_block @ components)
-        te_parts.append(te_block @ components)
+        tr_parts.append(_matrix_product(tr_block, components))
+        te_parts.append(_matrix_product(te_block, components))
         blocks.append(
             {
                 "modality": group,
@@ -164,8 +164,10 @@ def _apply_transform(X: np.ndarray, params: Mapping[str, Any]) -> np.ndarray:
     if blocks:
         values = np.column_stack(
             [
-                values[:, np.asarray(block["input_indices"], dtype=int)]
-                @ np.asarray(block["components"], dtype=float)
+                _matrix_product(
+                    values[:, np.asarray(block["input_indices"], dtype=int)],
+                    np.asarray(block["components"], dtype=float),
+                )
                 for block in blocks
             ]
         )
@@ -177,6 +179,11 @@ def _apply_transform(X: np.ndarray, params: Mapping[str, Any]) -> np.ndarray:
 
 def _group_hash(values: Sequence[Any] | np.ndarray) -> str:
     return hashlib.sha256(json.dumps(sorted(map(str, values)), separators=(",", ":")).encode()).hexdigest()
+
+
+def _matrix_product(left: np.ndarray, right: np.ndarray) -> np.ndarray:
+    """Contract finite design matrices without platform BLAS warning flags."""
+    return np.asarray(np.einsum("ij,j...->i...", left, right, optimize=False))
 
 
 def _ridge_fit(X: np.ndarray, Y: np.ndarray, alpha: float) -> np.ndarray:
@@ -192,7 +199,7 @@ def _ridge_fit(X: np.ndarray, Y: np.ndarray, alpha: float) -> np.ndarray:
         yy = Y[valid, j]
         penalty = float(alpha) * np.eye(X.shape[1])
         penalty[0, 0] = 0.0  # never penalize the intercept
-        out.append(np.linalg.solve(xx.T @ xx + penalty, xx.T @ yy))
+        out.append(np.linalg.solve(_matrix_product(xx.T, xx) + penalty, _matrix_product(xx.T, yy)))
     return np.column_stack(out)
 
 
@@ -276,7 +283,7 @@ def nested_grouped_regression(
                 beta = _ridge_fit(
                     np.column_stack([np.ones(len(Xt)), Xt]), np.where(mask[tr], y[tr], np.nan), float(alpha)
                 )
-                pv = np.column_stack([np.ones(len(Xv)), Xv]) @ beta
+                pv = _matrix_product(np.column_stack([np.ones(len(Xv)), Xv]), beta)
                 valid = mask[val]
                 mae = float(np.mean(np.abs(pv[valid] - y[val][valid]))) if np.any(valid) else float("inf")
                 fold_scores[str(alpha_value)] = mae
@@ -313,7 +320,7 @@ def nested_grouped_regression(
             target_mask=mask,
         )
         beta = _ridge_fit(np.column_stack([np.ones(len(Xt)), Xt]), np.where(mask[train], y[train], np.nan), alpha)
-        pred[test] = np.column_stack([np.ones(len(Xv)), Xv]) @ beta
+        pred[test] = _matrix_product(np.column_stack([np.ones(len(Xv)), Xv]), beta)
         folds.append(
             FoldRecord(
                 tuple(map(str, [held])),

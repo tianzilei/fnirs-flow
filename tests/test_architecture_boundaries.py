@@ -27,7 +27,9 @@ ALLOWED_INTERNAL_DEPENDENCIES: dict[str, set[str]] = {
     "compiler": {"dependencies", "execution", "flow", "infrastructure", "validation"},
     # Processed-Hb orchestration consumes the dedicated scientific-analysis
     # kernel; execution remains the owner of I/O and task fan-out.
-        "execution": {"adapters", "analysis", "data", "infrastructure", "processed_hb", "registry", "settings"},
+    "execution": {"acquisition", "adapters", "analysis", "data", "infrastructure", "processed_hb",
+                  "registry", "settings"},
+    "acquisition": {"adapters"},
     "exporters": {"execution", "infrastructure", "validation"},
 }
 

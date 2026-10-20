@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import os
 import subprocess
@@ -74,6 +75,7 @@ def test_public_ci_tools_are_in_copy_plan(tmp_path):
     copied = {item.source.relative_to(root).as_posix() for item in plan}
 
     assert set(module.PUBLIC_TOOL_FILES) <= copied
+    assert "webui/scripts/run-playwright.mjs" in copied
     assert not any(any(part.startswith("._") for part in Path(path).parts) for path in copied)
     assert any(path.startswith("fnirs_flow/resources/webui/dist/") for path in copied)
     assert "docs/processed_hb_analysis.md" not in copied
@@ -165,3 +167,21 @@ def test_manifest_uses_public_project_name(tmp_path):
 
     assert manifest["source_root_name"] == "fnirs-flow"
     assert manifest["target_root_name"] == "fnirs-flow"
+
+
+def test_mixed_line_endings_match_public_git_manifest(tmp_path):
+    module = _load_sync_module()
+    source_root = tmp_path / "source"
+    source_root.mkdir()
+    source = source_root / "README.md"
+    source.write_bytes(b"First line\r\nSecond line\n")
+    target_root = tmp_path / "public"
+    target = target_root / "README.md"
+    plan = [module.CopyItem(source, target)]
+
+    module.copy_items(plan, dry_run=False)
+    content = target.read_bytes()
+    assert content == b"First line\nSecond line\n"
+    entry = module.build_manifest(source_root, target_root, plan)["files"][0]
+    assert entry["bytes"] == len(content)
+    assert entry["sha256"] == hashlib.sha256(content).hexdigest()

@@ -19,7 +19,8 @@ Included content:
 - Public source directories: `config/`, `configs/`, `fnirs_flow/`, `schemas/`,
   and `tests/`
 - WebUI release source: selected `webui/` package metadata, Vite/TypeScript
-  configuration, `webui/src/`, `webui/tests/`, and `webui/e2e/`
+  configuration, `webui/src/`, `webui/tests/`, `webui/e2e/`, and the explicit
+  `webui/scripts/run-playwright.mjs` runner used by `npm run test:e2e`
 - Prebuilt WebUI runtime assets under `fnirs_flow/resources/webui/dist/`, which
   are required for wheel packaging and API static serving
 - Public documentation: `docs/README.md`,
@@ -101,6 +102,8 @@ python scripts/sync_public_release.py --target /path/to/public/fnirs-flow --clea
 
 Use `--dry-run` first on every sync. Use `--clean` for the actual sync so stale
 files are removed while `.git/`, `.github/`, and `.gitattributes` remain intact.
+Selected text is normalized to LF line endings before copying and hashing so
+the manifest remains valid after Git applies the public repository's attributes.
 
 Use `--init-git` only when creating a new public target directory. Do not use
 `--no-manifest` for a normal public release because the manifest is part of the

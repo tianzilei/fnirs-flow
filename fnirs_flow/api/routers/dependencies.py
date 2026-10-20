@@ -58,7 +58,7 @@ async def get_dependency_plan(plan_id: str) -> dict[str, Any]:
 
 async def _record_approval(plan_id: str) -> dict[str, Any]:
     from fnirs_flow.api.transaction import ProjectTransaction
-    from fnirs_flow.dependencies.models import ApprovalRecord, DependencyPlan, InstallPolicy
+    from fnirs_flow.dependencies.models import ApprovalRecord, DependencyPlan, InstallPolicy, PlanStatus
     from fnirs_flow.dependencies.policies import get_policy_manager
 
     found = _find_plan(plan_id)
@@ -66,6 +66,8 @@ async def _record_approval(plan_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="Plan not found")
     plan_data, project_id = found
     plan = DependencyPlan.model_validate(plan_data)
+    if plan.status == PlanStatus.BLOCKED:
+        raise HTTPException(status_code=409, detail=plan.format_user_error())
     plan_key = f"{plan.plan_id}:{plan.revision}"
     get_policy_manager().approve_plan(plan_key)
     approval = ApprovalRecord(

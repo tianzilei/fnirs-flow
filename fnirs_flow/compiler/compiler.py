@@ -20,6 +20,7 @@ from fnirs_flow.compiler.manifests import (
     write_reproducibility_manifest,
     write_risk_register,
 )
+from fnirs_flow.dependencies.models import PlanStatus
 from fnirs_flow.dependencies.resolver import resolve_dependencies
 from fnirs_flow.execution.operations import create_default_registry
 from fnirs_flow.flow.empty_markers import normalize_empty_markers
@@ -345,7 +346,8 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
     execution_dag = ExecutionDag(
         flow_id=flow.flow_id,
         atoms=dag_nodes,
-        edges=[{"source": e.source, "target": e.target} for e in flow.edges],
+        edges=[{"source": e.source, "target": e.target,
+                "source_handle": e.source_handle, "target_handle": e.target_handle} for e in flow.edges],
         execution_layers=layers,
     )
 
@@ -399,6 +401,12 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
         "exports": {},
     }
 
+    # Reject incompatible backend combinations before publishing compiled files.
+    dag_dict = execution_dag.model_dump()
+    dep_plan = resolve_dependencies(dag_dict, flow_id=flow.flow_id)
+    if dep_plan.status == PlanStatus.BLOCKED:
+        raise ValueError(dep_plan.format_user_error())
+
     # Write outputs to compiled/ subdirectory
     (compiled_dir / "flow.json").write_text(
         json.dumps(flow.model_dump(mode="json", exclude_none=True), indent=2),
@@ -422,9 +430,7 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
             encoding="utf-8",
         )
 
-    # Resolve dependencies (read-only, no imports, no network)
-    dag_dict = execution_dag.model_dump()
-    dep_plan = resolve_dependencies(dag_dict, flow_id=flow.flow_id)
+    # Persist the read-only dependency resolution above.
     (compiled_dir / "dependency_plan.json").write_text(
         json.dumps(dep_plan.model_dump(), indent=2, default=str),
         encoding="utf-8",

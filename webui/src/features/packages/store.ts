@@ -1,32 +1,37 @@
 import * as api from '../../api/client';
 import type { StoreGet, StoreSet, StoreState } from '../../store/types';
+import { projectRequestScope } from '../project/requestScope';
 
 export const selectImportStatus = (state: StoreState) => state.importStatus;
 export const selectExportResult = (state: StoreState) => state.exportResult;
 
 export function createPackageActions(set: StoreSet, get: StoreGet) {
+  const scope = projectRequestScope(get);
   return {
     exportPackage: async (options?: api.ExportOptions) => {
       const { project } = get();
       if (!project) throw new Error('No project selected');
+      const request = scope.begin('packages');
       set({ loading: true, error: null });
       try {
         const result = await api.exportPackage(project.id, options);
-        set({ exportResult: result, loading: false });
+        if (request.isCurrent()) set({ exportResult: result, loading: false });
         return result;
       } catch (error: unknown) {
-        set({ error: { message: 'Export failed', detail: api.formatApiError(error) }, loading: false });
+        if (request.isCurrent()) set({ error: { message: 'Export failed', detail: api.formatApiError(error) }, loading: false });
         throw error;
       }
     },
 
     importPackage: async (projectId: string, packagePath: string): Promise<void> => {
+      const request = scope.begin('packages', false, projectId);
       set({ loading: true, error: null });
       try {
         await api.importPackage(projectId, packagePath);
-        set({ importStatus: await api.getImportStatus(projectId), loading: false });
+        const importStatus = await api.getImportStatus(projectId);
+        if (request.isCurrent()) set({ importStatus, loading: false });
       } catch (error: unknown) {
-        set({ error: { message: 'Import failed', detail: api.formatApiError(error) }, loading: false });
+        if (request.isCurrent()) set({ error: { message: 'Import failed', detail: api.formatApiError(error) }, loading: false });
         throw error;
       }
     },
@@ -34,15 +39,16 @@ export function createPackageActions(set: StoreSet, get: StoreGet) {
     fork: async () => {
       const { project } = get();
       if (!project) return null;
+      const request = scope.begin('packages');
       set({ loading: true, error: null });
       try {
         const result = await api.forkProject(project.id, `${project.name}_editable`);
         const newProject = await api.getProject(String(result.fork_project_id));
-        set((state) => ({ projects: [...state.projects, newProject], loading: false,
+        if (request.isCurrent()) set((state) => ({ projects: [...state.projects, newProject], loading: false,
           error: { message: 'Fork created', detail: `New project: ${result.fork_project_id}` } }));
         return newProject;
       } catch (error: unknown) {
-        set({ error: { message: 'Fork failed', detail: api.formatApiError(error) }, loading: false });
+        if (request.isCurrent()) set({ error: { message: 'Fork failed', detail: api.formatApiError(error) }, loading: false });
         return null;
       }
     },
@@ -50,6 +56,7 @@ export function createPackageActions(set: StoreSet, get: StoreGet) {
     trustAtom: async (atomId: string): Promise<void> => {
       const { project } = get();
       if (!project) return;
+      const request = scope.begin('packages');
       set({ loading: true, error: null });
       try {
         await api.trustAtom(project.id, atomId);
@@ -57,9 +64,9 @@ export function createPackageActions(set: StoreSet, get: StoreGet) {
           api.getImportStatus(project.id),
           api.getProjectStatus(project.id),
         ]);
-        set({ importStatus, readiness, loading: false });
+        if (request.isCurrent()) set({ importStatus, readiness, loading: false });
       } catch (error: unknown) {
-        set({ error: { message: 'Trust failed', detail: api.formatApiError(error) }, loading: false });
+        if (request.isCurrent()) set({ error: { message: 'Trust failed', detail: api.formatApiError(error) }, loading: false });
       }
     },
   };

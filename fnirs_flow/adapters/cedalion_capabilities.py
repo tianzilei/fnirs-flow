@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import importlib
+import importlib.metadata
 import logging
+import re
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -35,25 +38,17 @@ def detect_cedalion() -> dict[str, Any]:
         version_str: str = str(getattr(cedalion, "__version__", "unknown"))
         result["version"] = version_str
 
-        # Check version compatibility
-        if version_str and version_str != "unknown":
-            # Parse version - expected format: YYYY.M.D or similar
-            try:
-                parts = version_str.split(".")
-                if len(parts) >= 2:
-                    release = int(parts[0])
-                    month = int(parts[1]) if len(parts) > 1 else 0
-
-                    # Cedalion uses YY.M.PATCH calendar versions (for example 26.5.1).
-                    if release > 26 or (release == 26 and month >= 5):
-                        result["compatible"] = True
-                    else:
-                        limitations.append(f"Version {version_str} may not be fully compatible")
-            except (ValueError, IndexError):
-                limitations.append(f"Cannot parse version: {version_str}")
+        result["compatible"] = bool(re.fullmatch(r"26\.5\.1(?:\+[\w.]+)?", version_str))
+        if not result["compatible"]:
+            limitations.append(f"Validated Cedalion release is 26.5.1; found {version_str}")
+        for distribution, expected in (("mne", "1.9."), ("numpy", "2.2.")):
+            installed = importlib.metadata.version(distribution)
+            if not installed.startswith(expected):
+                result["compatible"] = False
+                limitations.append(f"Cedalion 26.5.1 requires {distribution} {expected}x; found {installed}")
 
         # Check supported operations
-        result["supported_operations"] = _detect_supported_operations()
+        result["supported_operations"] = _detect_supported_operations(limitations)
 
     except ImportError:
         limitations.append("Cedalion not installed")
@@ -63,65 +58,44 @@ def detect_cedalion() -> dict[str, Any]:
     return result
 
 
-def _detect_supported_operations() -> list[str]:
-    """Detect which operations Cedalion supports."""
-    import importlib.util
-
+def _detect_supported_operations(limitations: list[str] | None = None) -> list[str]:
+    """Check actual callables in the execution process, including optional imports."""
+    targets = {
+        "snirf_read": ("io", "read_snirf"),
+        "int2od": ("nirs.cw", "int2od"),
+        "od2conc": ("nirs.cw", "od2conc"),
+        "extinction_coefficients": ("nirs.common", "get_extinction_coefficients"),
+        "channel_distances": ("nirs.common", "channel_distances"),
+        "glm": ("models.glm", "fit"),
+        "glm_basis_functions": ("models.glm.basis_functions", "Gamma"),
+        "glm_design_matrix": ("models.glm.design_matrix", "hrf_regressors"),
+        "glm_fit_with_uncertainty": ("models.glm", "fit"),
+        "dot": ("dot.head_model", "TwoSurfaceHeadModel"),
+        "dot_head_model": ("dot.head_model", "TwoSurfaceHeadModel"),
+        "dot_forward_model": ("dot.forward_model", "ForwardModel"),
+        "dot_image_recon": ("dot.image_recon", "ImageRecon"),
+        "dot_tissue_properties": ("dot.tissue_properties", "get_tissue_properties"),
+        "spoc_decomposition": ("sigdecomp.unimodal.spoc", "SPoC"),
+        "ica_signal_decomposition": ("sigdecomp.unimodal.ica_ebm", "ICA_EBM"),
+        "multimodal_signal_decomposition": ("sigdecomp.multimodal.mspoc", "mSPoC"),
+        "synthetic_hrf_generation": ("sim.synthetic_hrf", "build_spatial_activation"),
+        "synthetic_artifact_generation": ("sim.synthetic_artifact", "add_artifacts"),
+        "epoch_feature_extraction": ("mlutils.features", "epoch_features"),
+        "psp_quality_metric": ("sigproc.quality", "psp"),
+        "motion_correction_spline": ("sigproc.motion", "spline"),
+        "photogrammetry_coregistration": ("geometry.photogrammetry.processors", "ColoredStickerProcessor"),
+    }
     operations = []
-
-    # Check for SNIRF reading
-    if importlib.util.find_spec("cedalion.io") is not None:
-        operations.append("snirf_read")
-
-    # Check for intensity to OD conversion
-    if importlib.util.find_spec("cedalion.nirs.cw") is not None:
-        operations.append("int2od")
-        operations.append("od2conc")
-        operations.append("extinction_coefficients")
-        operations.append("channel_distances")
-
-    # Check for GLM
-    if importlib.util.find_spec("cedalion.models.glm") is not None:
-        operations.append("glm")
-        operations.append("glm_basis_functions")
-        operations.append("glm_design_matrix")
-        operations.append("glm_fit_with_uncertainty")
-
-    # Check for DOT
-    if importlib.util.find_spec("cedalion.dot") is not None:
-        operations.append("dot")
-        operations.append("dot_head_model")
-        operations.append("dot_forward_model")
-        operations.append("dot_image_recon")
-        operations.append("dot_tissue_properties")
-
-    # Check for signal decomposition
-    if importlib.util.find_spec("cedalion.sigdecomp") is not None:
-        operations.append("spoc_decomposition")
-        operations.append("ica_signal_decomposition")
-        operations.append("multimodal_signal_decomposition")
-
-    # Check for synthetic data
-    if importlib.util.find_spec("cedalion.sim") is not None:
-        operations.append("synthetic_hrf_generation")
-        operations.append("synthetic_artifact_generation")
-
-    # Check for ML utilities
-    if importlib.util.find_spec("cedalion.mlutils") is not None:
-        operations.append("epoch_feature_extraction")
-
-    # Check for quality control
-    if importlib.util.find_spec("cedalion.sigproc.quality") is not None:
-        operations.append("psp_quality_metric")
-
-    # Check for motion correction
-    if importlib.util.find_spec("cedalion.sigproc.motion") is not None:
-        operations.append("motion_correction_spline")
-
-    # Check for geometry
-    if importlib.util.find_spec("cedalion.geometry") is not None:
-        operations.append("photogrammetry_coregistration")
-
+    for operation, (module_path, symbol) in targets.items():
+        try:
+            module = importlib.import_module(f"cedalion.{module_path}")
+            if callable(getattr(module, symbol, None)):
+                operations.append(operation)
+            elif limitations is not None:
+                limitations.append(f"Missing callable cedalion.{module_path}.{symbol}")
+        except Exception as exc:
+            if limitations is not None:
+                limitations.append(f"{operation} unavailable: {exc}")
     return operations
 
 

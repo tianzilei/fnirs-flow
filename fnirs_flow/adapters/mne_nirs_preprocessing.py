@@ -38,7 +38,12 @@ def optical_density(raw: Any) -> Any:
     try:
         from mne.preprocessing.nirs import optical_density as _od
 
-        return _od(raw)
+        result = _od(raw)
+        if hasattr(result, "_fnirs_flow_acquisition"):
+            acquisition = result._fnirs_flow_acquisition
+            acquisition["stage"] = "optical_density"
+            acquisition["metadata"]["history"] = [*acquisition["metadata"].get("history", []), "optical_density"]
+        return result
     except ImportError:
         raise ImportError("MNE-Python is required. Install with: pip install fnirs-flow[mne]") from None
 
@@ -83,7 +88,7 @@ def temporal_derivative_distribution_repair(raw: Any) -> Any:
         raise ImportError("MNE-Python is required. Install with: pip install fnirs-flow[mne]") from None
 
 
-def beer_lambert_law(raw: Any, ppf: float = 6.0) -> Any:
+def beer_lambert_law(raw: Any, ppf: Any = 6.0, sd_distances: Any = None) -> Any:
     """Convert optical density to haemoglobin concentration.
 
     Args:
@@ -96,6 +101,9 @@ def beer_lambert_law(raw: Any, ppf: float = 6.0) -> Any:
     try:
         from mne.preprocessing.nirs import beer_lambert_law as _bll
 
+        if sd_distances is not None:
+            from fnirs_flow.acquisition.mbll import explicit_distance_mbll
+            return explicit_distance_mbll(raw, ppf, sd_distances)
         return _bll(raw, ppf=ppf)
     except ImportError:
         raise ImportError("MNE-Python is required. Install with: pip install fnirs-flow[mne]") from None
@@ -174,7 +182,12 @@ def filter_raw(
         data = sosfiltfilt(sos, raw.get_data(), axis=-1)
         import mne
 
+        source = raw
         raw = mne.io.RawArray(data, raw.info, first_samp=raw.first_samp, verbose=False)
+        raw.set_annotations(source.annotations.copy())
+        if hasattr(source, "_fnirs_flow_acquisition"):
+            from copy import deepcopy
+            raw._fnirs_flow_acquisition = deepcopy(source._fnirs_flow_acquisition)
     elif method == "fir":
         raw.filter(l_freq=l_freq, h_freq=h_freq, **kwargs)
     else:

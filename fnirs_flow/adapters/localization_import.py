@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import re
 from collections import Counter
 from datetime import datetime, timezone
@@ -46,6 +47,9 @@ def import_projection_coordinate_csv(
     include_match_statuses: list[str] | None = None,
     accuracy_caveat: str = DEFAULT_ACCURACY_CAVEAT,
     method_id: str = "localization_projection_import",
+    coordinate_stage: str = "unknown",
+    template_id: str = "",
+    channel_mapping_path: str | Path = "",
 ) -> dict[str, Any]:
     """Validate and standardize a prepared MNI projection coordinate CSV.
 
@@ -55,10 +59,13 @@ def import_projection_coordinate_csv(
     source = _resolve_source_path(source_path, base_dir)
     if not source.exists():
         raise FileNotFoundError(f"Projection coordinate CSV not found: {source}")
-    if source.suffix.lower() != ".csv":
-        raise ValueError(f"Projection coordinate input must be a CSV file: {source}")
-
-    rows = _read_csv_rows(source)
+    if channel_mapping_path:
+        channel_mapping_path = _resolve_source_path(channel_mapping_path, base_dir)
+    rows, source_metadata = _read_coordinate_source(source, coordinate_stage, template_id, channel_mapping_path)
+    coordinate_stage = source_metadata.get("stage", coordinate_stage)
+    template_id = source_metadata.get("template_id", template_id)
+    if coordinate_stage not in {"unknown", "mni_head", "mni_cortex"}:
+        raise ValueError("LOCALIZATION_COORDINATE_STAGE_INVALID")
     if not rows:
         raise ValueError(f"Projection coordinate CSV has no data rows: {source}")
 
@@ -107,6 +114,10 @@ def import_projection_coordinate_csv(
                 "match_status": str(row.get("match_status", "")).strip(),
                 "accuracy_caveat": str(row.get("accuracy_caveat", "")).strip() or accuracy_caveat,
                 "source_file_size": source_stat.st_size,
+                "coordinate_stage": row.get("coordinate_stage") or coordinate_stage,
+                "template_id": row.get("template_id") or template_id,
+                "channel_id": row.get("channel_id", ""),
+                **{key: row[key] for key in ("head_sd_mm", "cortex_sd_mm") if key in row},
             }
         )
 
@@ -143,6 +154,9 @@ def import_projection_coordinate_csv(
         "point_type_counts": point_type_counts,
         "accuracy_caveat": accuracy_caveat,
         "not_nirsspm_equivalent": True,
+        "coordinate_stage": coordinate_stage,
+        "template_id": template_id,
+        "source_registration": source_metadata,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "artifacts": {
             "standardized_csv": str(csv_path),
@@ -176,6 +190,8 @@ def import_projection_coordinate_csv(
             "manifest": str(manifest_path),
             "accuracy_caveat": accuracy_caveat,
             "not_nirsspm_equivalent": True,
+            "coordinate_stage": coordinate_stage,
+            "template_id": template_id,
         },
         "artifact_paths": [csv_path, json_path, manifest_path],
         "warnings": warnings,
@@ -199,6 +215,79 @@ def _resolve_source_path(source_path: str | Path, base_dir: str | Path | None) -
         if candidate.exists():
             return candidate
     return source
+
+
+def _read_coordinate_source(source, stage, template_id, channel_mapping_path):
+    """Preserve native registration identity; MAT rows need an explicit ID map."""
+    if source.suffix.lower() == ".csv":
+        rows = _read_csv_rows(source)
+        metadata = {}
+        for key, supplied in (("coordinate_stage", stage), ("template_id", template_id)):
+            values = {row[key] for row in rows if row.get(key) and row[key] != "unknown"}
+            if len(values) > 1 or (supplied not in {"", "unknown"} and values and supplied not in values):
+                raise ValueError(f"LOCALIZATION_IDENTITY_CONFLICT: {key}")
+            if values:
+                metadata["stage" if key == "coordinate_stage" else key] = next(iter(values))
+        return rows, metadata
+    if source.suffix.lower() == ".json":
+        document = json.loads(source.read_text(encoding="utf-8"))
+        document = document.get("registration", document)
+        # Legacy registration JSON lacked unit; an explicit conflicting unit
+        # is never compatible with the *_mni_mm coordinate fields.
+        if "unit" in document and document["unit"] != "mm":
+            raise ValueError("LOCALIZATION_UNIT_CONFLICT: registration coordinates must be in mm")
+        if document.get("stage") not in {"mni_head", "mni_cortex"}:
+            raise ValueError("LOCALIZATION_JSON_STAGE_REQUIRED")
+        if not document.get("template_id"):
+            raise ValueError("LOCALIZATION_TEMPLATE_REQUIRED")
+        if (stage not in {"unknown", document["stage"]}
+                or template_id not in {"", document["template_id"]}):
+            raise ValueError("LOCALIZATION_IDENTITY_CONFLICT: configured stage/template differs from saved result")
+        key = "cortex_mni_mm" if document["stage"] == "mni_cortex" else "head_mni_mm"
+        rows = []
+        for channel in document["channels"]:
+            xyz = channel[key]
+            rows.append({**channel, "label": f"CH{channel['channel_id']:02d}", "point_type": "channel",
+                         **dict(zip(("mni_x", "mni_y", "mni_z"), xyz, strict=True))})
+        return rows, {k: v for k, v in document.items() if k != "channels"}
+    if source.suffix.lower() == ".mat":
+        import numpy as np
+        from scipy.io import loadmat
+
+        if not template_id or not channel_mapping_path:
+            raise ValueError("LOCALIZATION_MAT_IDENTITY_REQUIRED: provide template_id and channel_mapping_path")
+        if stage not in {"unknown", "mni_cortex"}:
+            raise ValueError("LOCALIZATION_MAT_STAGE: preproc_info.ch_MNI_mm is cortical MNI")
+        saved = loadmat(source, simplify_cells=True)["preproc_info"]
+        if saved.get("template_id") and saved["template_id"] != template_id:
+            raise ValueError("LOCALIZATION_IDENTITY_CONFLICT: template differs from saved MAT")
+        if saved.get("coordinate_stage", "mni_cortex") != "mni_cortex":
+            raise ValueError("LOCALIZATION_IDENTITY_CONFLICT: saved MAT stage is not cortical MNI")
+        coordinates = np.asarray(saved["ch_MNI_mm"], float)
+        if coordinates.ndim == 1:
+            coordinates = coordinates[:, None]
+        if coordinates.shape[0] != 4 or not np.allclose(coordinates[3], 1):
+            raise ValueError("LOCALIZATION_MAT_COORDINATES_INVALID")
+        mappings = _read_csv_rows(Path(channel_mapping_path))
+        indexes = [int(row["row_index"]) for row in mappings]
+        ids = [int(row["channel_id"]) for row in mappings]
+        if (sorted(indexes) != list(range(1, coordinates.shape[1] + 1))
+                or len(set(ids)) != len(ids) or any(i < 1 for i in ids)):
+            raise ValueError("LOCALIZATION_MAT_MAPPING_MISMATCH")
+        if "channel_id" in saved:
+            saved_ids = np.asarray(saved["channel_id"], dtype=float).reshape(-1)
+            if (saved_ids.shape != (coordinates.shape[1],) or not np.isfinite(saved_ids).all()
+                    or np.any(saved_ids != np.floor(saved_ids)) or np.any(saved_ids < 1)
+                    or len(np.unique(saved_ids)) != len(saved_ids)):
+                raise ValueError("LOCALIZATION_MAT_MAPPING_MISMATCH: invalid saved channel IDs")
+            if any(saved_ids[index - 1] != channel_id for index, channel_id in zip(indexes, ids, strict=True)):
+                raise ValueError("LOCALIZATION_IDENTITY_CONFLICT: mapping differs from saved MAT channel IDs")
+        rows = [{"label": f"CH{int(row['channel_id']):02d}", "channel_id": int(row["channel_id"]),
+                 "point_type": "channel", **dict(zip(("mni_x", "mni_y", "mni_z"),
+                       coordinates[:3, int(row["row_index"]) - 1].tolist(), strict=True))} for row in mappings]
+        return rows, {"stage": "mni_cortex", "template_id": template_id,
+                      "registration": str(saved.get("registration", ""))}
+    raise ValueError("LOCALIZATION_FORMAT: expected CSV, registration JSON, or native NIRS-SPM MAT")
 
 
 def _read_csv_rows(path: Path) -> list[dict[str, str]]:
@@ -255,7 +344,8 @@ def _parse_float(value: Any) -> float | None:
     if not text:
         return None
     try:
-        return float(text)
+        parsed = float(text)
+        return parsed if math.isfinite(parsed) else None
     except ValueError:
         return None
 

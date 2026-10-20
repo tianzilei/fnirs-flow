@@ -14,7 +14,7 @@ const api = axios.create({
 
 export function formatApiError(error: unknown): string {
   if (axios.isAxiosError(error)) {
-    const detail = error.response?.data?.detail;
+    const detail = error.response?.data?.detail ?? error.response?.data;
     if (detail && typeof detail === 'object') {
       const code = typeof detail.code === 'string' ? `${detail.code}: ` : '';
       const message = typeof detail.message === 'string' ? detail.message : error.message;
@@ -26,6 +26,11 @@ export function formatApiError(error: unknown): string {
     if (typeof detail === 'string') return detail;
   }
   return error instanceof Error ? error.message : String(error);
+}
+
+export function isFlowVersionConflict(error: unknown): boolean {
+  return axios.isAxiosError(error) && error.response?.status === 409
+    && error.response?.data?.code === 'FLOW_VERSION_CONFLICT';
 }
 
 export type Project = Omit<Generated.ProjectRead, 'flow_id' | 'package_path' | 'storage_format' | 'revision' | 'integrity_status' | 'integrity_error'> & {
@@ -103,8 +108,16 @@ export async function getFlow(projectId: string): Promise<Record<string, unknown
   return data;
 }
 
-export async function updateFlow(projectId: string, flow: Record<string, unknown>): Promise<void> {
-  await api.put(`/projects/${projectId}/flow`, { flow });
+export async function getFlowState(projectId: string): Promise<{ flow: Record<string, unknown>; version: string }> {
+  const { data, headers } = await api.get(`/projects/${projectId}/flow`);
+  const tag = headers['etag'];
+  if (typeof tag !== 'string' || !/^"[^"\\]+"$/.test(tag)) throw new Error('The server did not return a Flow version');
+  return { flow: data, version: tag.slice(1, -1) };
+}
+
+export async function updateFlow(projectId: string, flow: Record<string, unknown>, version: string): Promise<string> {
+  const { data } = await api.put(`/projects/${projectId}/flow`, { flow }, { headers: { 'If-Match': `"${version}"` } });
+  return data.flow_version;
 }
 
 export async function validateFlow(projectId: string): Promise<ValidationResult> {

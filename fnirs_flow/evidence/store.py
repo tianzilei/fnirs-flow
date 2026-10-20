@@ -104,7 +104,8 @@ def _process_lock(path: Path):
         if os.name == "nt":
             import msvcrt
             handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            windows_locking = cast(Any, msvcrt)
+            windows_locking.locking(handle.fileno(), windows_locking.LK_LOCK, 1)
         else:
             import fcntl  # type: ignore[import-not-found]
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX)  # type: ignore[attr-defined]
@@ -114,7 +115,8 @@ def _process_lock(path: Path):
             if os.name == "nt":
                 import msvcrt
                 handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                windows_locking = cast(Any, msvcrt)
+                windows_locking.locking(handle.fileno(), windows_locking.LK_UNLCK, 1)
             else:
                 import fcntl  # type: ignore[import-not-found]
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)  # type: ignore[attr-defined]

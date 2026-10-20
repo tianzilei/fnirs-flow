@@ -12,6 +12,13 @@ from fnirs_flow.api.app import app
 from fnirs_flow.api.projects import ProjectStore
 
 
+def _put_flow(client, url, **kwargs):
+    """Ordinary test saves carry the version read by that editor."""
+    current = client.get(url)
+    headers = {"If-Match": current.headers["etag"]} if "etag" in current.headers else {}
+    return client.put(url, headers=headers, **kwargs)
+
+
 @pytest.fixture(autouse=True)
 def setup_store(tmp_path):
     """Use a temporary store for each test."""
@@ -340,7 +347,7 @@ def test_update_and_get_flow():
     pid = proj["id"]
 
     flow = {"flow_id": "f1", "nodes": [], "edges": []}
-    resp = client.put(f"/api/projects/{pid}/flow", json={"flow": flow})
+    resp = _put_flow(client, f"/api/projects/{pid}/flow", json={"flow": flow})
     assert resp.status_code == 200
 
     resp = client.get(f"/api/projects/{pid}/flow")
@@ -358,7 +365,7 @@ def test_validate_flow():
     # Set a valid flow
     demo_path = Path(__file__).parent.parent / "configs" / "demo_task_flow.json"
     flow = json.loads(demo_path.read_text())
-    client.put(f"/api/projects/{pid}/flow", json={"flow": flow})
+    _put_flow(client, f"/api/projects/{pid}/flow", json={"flow": flow})
 
     resp = client.post(f"/api/projects/{pid}/validate")
     assert resp.status_code == 200
@@ -375,7 +382,7 @@ def test_compile_flow():
 
     demo_path = Path(__file__).parent.parent / "configs" / "demo_task_flow.json"
     flow = json.loads(demo_path.read_text())
-    client.put(f"/api/projects/{pid}/flow", json={"flow": flow})
+    _put_flow(client, f"/api/projects/{pid}/flow", json={"flow": flow})
 
     resp = client.post(f"/api/projects/{pid}/compile")
     assert resp.status_code == 200
@@ -394,7 +401,7 @@ def test_get_compile_result_rehydrates_from_disk():
     proj = client.post("/api/projects", json={"name": "Compile hydrate"}).json()
     pid = proj["id"]
     flow = json.loads((Path(__file__).parent.parent / "configs" / "demo_task_flow.json").read_text())
-    client.put(f"/api/projects/{pid}/flow", json={"flow": flow})
+    _put_flow(client, f"/api/projects/{pid}/flow", json={"flow": flow})
     posted = client.post(f"/api/projects/{pid}/compile").json()
 
     response = client.get(f"/api/projects/{pid}/compile")
@@ -549,7 +556,7 @@ def test_project_status_survives_store_reload_and_requires_real_data(tmp_path):
     client = TestClient(app)
     pid = client.post("/api/projects", json={"name": "Persistent state"}).json()["id"]
     flow = json.loads((Path(__file__).parent.parent / "configs" / "demo_task_flow.json").read_text())
-    client.put(f"/api/projects/{pid}/flow", json={"flow": flow})
+    _put_flow(client, f"/api/projects/{pid}/flow", json={"flow": flow})
     assert client.post(f"/api/projects/{pid}/validate").status_code == 200
     assert client.post(f"/api/projects/{pid}/compile").status_code == 200
 
@@ -603,7 +610,7 @@ def test_project_status_reads_quarantine_from_compiled_dag():
     client = TestClient(app)
     pid = client.post("/api/projects", json={"name": "Local Atom status"}).json()["id"]
     flow = json.loads((Path(__file__).parent.parent / "configs" / "demo_task_flow.json").read_text())
-    client.put(f"/api/projects/{pid}/flow", json={"flow": flow})
+    _put_flow(client, f"/api/projects/{pid}/flow", json={"flow": flow})
     assert client.post(f"/api/projects/{pid}/compile").status_code == 200
 
     compiled = app.state.store_provider().get_output_dir(pid) / "compiled"
@@ -624,12 +631,12 @@ def test_flow_edit_invalidates_compiled_actions():
     pid = proj["id"]
     demo_path = Path(__file__).parent.parent / "configs" / "demo_task_flow.json"
     flow = json.loads(demo_path.read_text())
-    client.put(f"/api/projects/{pid}/flow", json={"flow": flow})
+    _put_flow(client, f"/api/projects/{pid}/flow", json={"flow": flow})
     assert client.post(f"/api/projects/{pid}/compile").status_code == 200
 
     edited = dict(flow)
     edited["name"] = "Changed after compile"
-    client.put(f"/api/projects/{pid}/flow", json={"flow": edited})
+    _put_flow(client, f"/api/projects/{pid}/flow", json={"flow": edited})
 
     for endpoint in ("dry-run", "execute", "export-package"):
         response = client.post(f"/api/projects/{pid}/{endpoint}")
@@ -657,7 +664,7 @@ def test_create_snapshot():
     pid = proj["id"]
 
     flow = {"flow_id": "f1", "nodes": [], "edges": []}
-    client.put(f"/api/projects/{pid}/flow", json={"flow": flow})
+    _put_flow(client, f"/api/projects/{pid}/flow", json={"flow": flow})
 
     resp = client.post(f"/api/projects/{pid}/snapshots")
     assert resp.status_code == 200
@@ -674,8 +681,8 @@ def test_project_bundle_status_and_restore():
     project_id = project["id"]
     flow_v1 = {"flow_id": "v1", "nodes": [], "edges": []}
     flow_v2 = {"flow_id": "v2", "nodes": [], "edges": []}
-    client.put(f"/api/projects/{project_id}/flow", json={"flow": flow_v1})
-    client.put(f"/api/projects/{project_id}/flow", json={"flow": flow_v2})
+    _put_flow(client, f"/api/projects/{project_id}/flow", json={"flow": flow_v1})
+    _put_flow(client, f"/api/projects/{project_id}/flow", json={"flow": flow_v2})
 
     status = client.get(f"/api/projects/{project_id}/bundle")
     assert status.status_code == 200
@@ -736,7 +743,7 @@ def test_update_flow_validation():
     pid = proj["id"]
 
     # Invalid flow format
-    resp = client.put(f"/api/projects/{pid}/flow", json={"invalid": "data"})
+    resp = _put_flow(client, f"/api/projects/{pid}/flow", json={"invalid": "data"})
     assert resp.status_code == 422
 
 
@@ -750,7 +757,7 @@ def test_validate_invalid_flow():
 
     # Set an invalid flow
     invalid_flow = {"flow_id": "f1", "nodes": [{"id": "n1"}], "edges": [{"source": "n1", "target": "n2"}]}
-    client.put(f"/api/projects/{pid}/flow", json={"flow": invalid_flow})
+    _put_flow(client, f"/api/projects/{pid}/flow", json={"flow": invalid_flow})
 
     resp = client.post(f"/api/projects/{pid}/validate")
     assert resp.status_code == 200
@@ -920,7 +927,7 @@ def test_request_size_limit():
     pid = resp.json()["id"]
 
     # This should work (under 1MB)
-    resp = client.put(f"/api/projects/{pid}/flow", json={"flow": large_flow})
+    resp = _put_flow(client, f"/api/projects/{pid}/flow", json={"flow": large_flow})
     assert resp.status_code == 200
 
 
@@ -998,7 +1005,7 @@ def test_flow_api_rejects_absolute_import_atom_path():
         "edges": [],
     }
 
-    resp = client.put(f"/api/projects/{pid}/flow", json={"flow": flow})
+    resp = _put_flow(client, f"/api/projects/{pid}/flow", json={"flow": flow})
 
     assert resp.status_code == 422
     assert "project-relative" in resp.json()["detail"]["message"]
@@ -1033,7 +1040,7 @@ def test_flow_snapshot_and_restore():
 
     # Set initial flow
     flow1 = {"flow_id": "v1", "nodes": [], "edges": []}
-    client.put(f"/api/projects/{pid}/flow", json={"flow": flow1})
+    _put_flow(client, f"/api/projects/{pid}/flow", json={"flow": flow1})
 
     # Create snapshot
     resp = client.post(f"/api/projects/{pid}/snapshots")
@@ -1041,7 +1048,7 @@ def test_flow_snapshot_and_restore():
 
     # Update flow
     flow2 = {"flow_id": "v2", "nodes": [{"id": "n1"}], "edges": []}
-    client.put(f"/api/projects/{pid}/flow", json={"flow": flow2})
+    _put_flow(client, f"/api/projects/{pid}/flow", json={"flow": flow2})
 
     # Verify flow was updated
     resp = client.get(f"/api/projects/{pid}/flow")
@@ -1058,7 +1065,7 @@ class TestAIDraftWorkflow:
 
         # Set initial flow
         flow1 = {"flow_id": "original", "nodes": [], "edges": []}
-        client.put(f"/api/projects/{pid}/flow", json={"flow": flow1})
+        _put_flow(client, f"/api/projects/{pid}/flow", json={"flow": flow1})
 
         # Generate AI draft
         resp = client.post(f"/api/projects/{pid}/ai/draft-flow", json={"scenario": "task"})

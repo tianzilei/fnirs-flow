@@ -1,9 +1,87 @@
 # Changelog
 
-## [Unreleased] - 2026-08-27
+## [Unreleased] - 2026-10-20
+
+### Reference compatibility updates
+
+- Bind asynchronous UI results and progress events to their project and request
+  generation, including revisited projects and edits made during pending requests.
+- Require the Flow ETag in `If-Match` for HTTP saves, persist version comparisons
+  under the project write lock, and preserve conflicting drafts for download or reload.
+- Export standard SNIRF landmarks and explicit coordinate-frame metadata with
+  millimetre/metre output support and floating-point optode coordinates.
+- Enforce the 10 MiB request limit against received bytes, including chunked requests.
+- Support NumPy 2 in cortical projection and processed-Hb matrix contractions;
+  align Python-specific dependency profiles for the MNE backend.
+- Align Cedalion wrappers with its pinned 26.5.1 API, check its MNE/NumPy
+  requirements, and reject incompatible mixed-backend plans before execution.
+- Read Brainstorm POS headpoint-only exports and NIRS MAT source/detector
+  coordinates correctly; preserve repeated-wavelength geometry and SCS landmarks.
+- Probe optional nested backend modules without executing parent packages, and
+  add synthetic Cedalion API and SNIRF roundtrip contracts.
+
+### Migration notes
+
+- HTTP Flow saves now require the quoted `ETag` returned by
+  `GET /api/projects/{id}/flow` in the `If-Match` header. Missing or malformed
+  conditions return 428; stale versions return 409. Preserve the local draft
+  before reloading and merging a conflicting saved Flow.
+- The MNE profile now requires MNE >=1.12.1,<1.13. Python 3.10 uses NumPy <2;
+  Python 3.11+ uses NumPy >=2.1. The default Conda environment now
+  requires Python 3.11+.
+- Install Cedalion 26.5.1 separately with `.[api,cedalion]` on Python 3.11/3.12.
+  Its MNE 1.9.x requirement conflicts with the current MNE-NIRS profile, so
+  mixed-profile Flows are rejected during compilation and execution.
+
+### Public source sync - 2026-10-20
+
+- Synchronize the code-only whitelist, generated OpenAPI contract, and bundled
+  WebUI while preserving repository-owned Git configuration and the policy of
+  no hosted CI/CD workflows. The package version remains 1.3.0; this sync does
+  not create a new release tag.
+- Include the local Playwright runner required by the public npm test command.
+- Normalize copied text and manifest hashes to LF line endings so a fresh Git
+  checkout verifies against the same public file inventory.
+- Update compatible locked frontend dependencies after the dependency audit.
+- Keep MNE on the verified 1.12 series after MNE 1.13.2 failed the millimetre
+  SNIRF landmark roundtrip check. Use a nonconstant synthetic signal in the SCI
+  serialization regression so unrelated SNR filter roundoff cannot change it.
+- Refresh the quick start, documentation index, API migration contract,
+  third-party notices, and generated release manifest.
+
+#### Validation for this sync
+
+- Public Python suite: 1,539 passed, 7 skipped on Python 3.12.14, MNE 1.12.1,
+  and NumPy 2.5.4. Skips cover the uninstalled Cedalion/PyTorch backends and
+  five external-data scenarios. Other Python versions and the separate
+  Cedalion environment were not exercised in this sync.
+- Ruff and release-version consistency passed. Core mypy checked 254 source
+  files and the MNE profile checked 9, using `--python-version 3.12` to match
+  the installed NumPy type stubs.
+- All 37 WebUI unit tests, TypeScript checking, and the development-mode Vite
+  build passed. Chromium passed 13 end-to-end tests using a locally installed
+  browser executable. Firefox/WebKit were not run successfully because their
+  matching browser binaries were unavailable locally.
+- The generated OpenAPI contract and WebUI types match the running API.
+- Wheel and sdist builds passed package-content checks. An isolated wheel
+  installation passed CLI help, demo Flow validation, schema validation,
+  API health, registry loading, and bundled WebUI/static-asset checks.
+- Direct dependency license/notice checks passed. The installed Python
+  environment and locked npm dependencies reported no known vulnerabilities.
+- The 568-file whitelist, English-only and generic-naming gates, preserved Git
+  configuration, Markdown links, and normalized release-manifest hashes passed
+  the public-tree audit. No hosted CI/CD workflow is shipped.
 
 ### Added
 
+- Added Python NFRI spherical anatomical labeling for four atlas tables, with
+  original channel IDs, explicit radius selection, complete overlap fractions
+  and JSON/CSV exports; documented the NIRS-SPM-specific reconstruction roadmap
+  and differences from existing generic scientific handlers.
+- Added Python NIRS-SPM spatial registration routes for NFRI without MRI,
+  Horn alignment with an existing MRI normalization transform, and declared
+  direct MNI coordinates, with native-coordinate exports and source-output
+  comparisons for 34 NFRI and 24 MRI channels.
 - Started the post-release evidence-system E0 implementation with versioned
   source/claim/event/snapshot contracts, enumerated reason codes and role
   boundaries, an append-only hash-chained Evidence Store, atomic QA-gated
@@ -59,7 +137,7 @@
   finite-checked contractions for Python 3.13 numerical compatibility.
 - Restored ASCII-safe package-verifier output and all Ruff/layered-mypy gates.
 
-### Validation
+### Previous validation - 2026-08-31
 
 - Development Python suite: 1,449 passed, 3 skipped.
 - Clean public Python suite: 1,429 passed, 13 skipped.

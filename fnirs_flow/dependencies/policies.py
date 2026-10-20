@@ -89,6 +89,7 @@ DEFAULT_ALLOWLIST = SourceAllowlist(
             source_type=SourceType.GIT_TAG,
             url_pattern="github.com/ibs-lab/cedalion",
             allowed_tags=["v26.5.1"],
+            allowed_commits=["c463978a799e843dfde0631500336948cbdd63ee"],
             notes="Cedalion backend releases",
         ),
         AllowedSource(

@@ -57,6 +57,7 @@ WEBUI_FILES = [
     "webui/package.json",
     "webui/package-lock.json",
     "webui/playwright.config.ts",
+    "webui/scripts/run-playwright.mjs",
     "webui/tsconfig.json",
     "webui/tsconfig.node.json",
     "webui/vite.config.ts",
@@ -221,6 +222,7 @@ submission/public repository:
 - JSON schemas and demo configs
 - tests
 - WebUI source and package metadata
+- local Playwright runner and browser test specifications
 - prebuilt WebUI runtime assets used by the Python package
 - selected public docs/specs
 - CI and release validation tools
@@ -273,12 +275,9 @@ def rel_to_target(path: Path, target: Path) -> Path:
         raise SystemExit(f"Refusing to write outside target directory: {path}") from exc
 
 
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+def public_file_bytes(path: Path) -> bytes:
+    """Use LF text so manifest hashes survive the public Git attributes."""
+    return path.read_bytes().replace(b"\r\n", b"\n")
 
 
 def sha256_text(text: str) -> str:
@@ -476,10 +475,10 @@ def copy_items(plan: list[CopyItem], dry_run: bool) -> None:
             print(f"would copy {item.source} -> {item.target}")
             continue
         item.target.parent.mkdir(parents=True, exist_ok=True)
-        # Copy content without inheriting filesystem-specific executable bits.
+        # Copy normalized text without inheriting filesystem-specific executable bits.
         # The private working tree can live on a volume that reports every file
         # as executable; propagating that metadata creates noisy public diffs.
-        shutil.copyfile(item.source, item.target)
+        item.target.write_bytes(public_file_bytes(item.source))
 
 
 def audit_unexpected_target_files(target: Path, plan: list[CopyItem], dry_run: bool) -> None:
@@ -530,12 +529,13 @@ def build_manifest(root: Path, target: Path, plan: list[CopyItem]) -> dict[str, 
     files = []
     for item in plan:
         rel = rel_to_target(item.target, target).as_posix()
+        content = public_file_bytes(item.source)
         files.append(
             {
                 "path": rel,
                 "source": item.source.relative_to(root).as_posix(),
-                "bytes": item.source.stat().st_size,
-                "sha256": sha256_file(item.source),
+                "bytes": len(content),
+                "sha256": hashlib.sha256(content).hexdigest(),
             }
         )
 

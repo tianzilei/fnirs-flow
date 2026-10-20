@@ -2106,6 +2106,14 @@
                   "title": "Response Get Flow Api Projects  Project Id  Flow Get"
                 }
               }
+            },
+            "headers": {
+              "ETag": {
+                "description": "Flow version to send in If-Match when saving",
+                "schema": {
+                  "type": "string"
+                }
+              }
             }
           },
           "422": {
@@ -2122,6 +2130,7 @@
       },
       "put": {
         "summary": "Update Flow",
+        "description": "Save the complete Flow using the ETag from GET /flow in If-Match. A missing condition returns 428; a changed Flow returns 409 and preserves the saved version.",
         "operationId": "update_flow_api_projects__project_id__flow_put",
         "parameters": [
           {
@@ -2131,6 +2140,22 @@
             "schema": {
               "type": "string",
               "title": "Project Id"
+            }
+          },
+          {
+            "name": "if-match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
             }
           }
         ],
@@ -6428,7 +6453,7 @@
           "debounce": {
             "type": "boolean",
             "title": "Debounce",
-            "description": "Use debounced persist for rapid edits",
+            "description": "Legacy hint; conditional HTTP saves always persist atomically",
             "default": false
           }
         },

@@ -237,6 +237,9 @@ class GroupExecutor:
                         include_match_statuses=params.get("include_match_statuses"),
                         accuracy_caveat=str(params.get("accuracy_caveat", "not_claimed_to_reproduce_nirsspm_accuracy")),
                         method_id=str(params.get("method_id", operation)),
+                        coordinate_stage=str(params.get("coordinate_stage", "unknown")),
+                        template_id=str(params.get("template_id", "")),
+                        channel_mapping_path=params.get("channel_mapping_path", ""),
                     )
                     state["projected_mni_channels"] = import_result["output"]
                     result.output_handles = import_result["output_handles"]
@@ -273,6 +276,7 @@ class GroupExecutor:
                         label_column=str(params.get("label_column", "")),
                         head_coordinate_columns=params.get("head_coordinate_columns"),
                         reference_coordinate_columns=params.get("reference_coordinate_columns"),
+                        coordinate_stage=str(params.get("coordinate_stage", "mni_head")),
                     )
                     state["nirsspm_projected_mni"] = projection_result["output"]
                     result.output_handles = projection_result["output_handles"]

@@ -120,6 +120,11 @@ class ExecutionService:
         # Load plan and DAG
         plan = self._load_plan(compiled_dir)
         dag = self._load_dag(compiled_dir)
+        from fnirs_flow.adapters.backend_compatibility import backend_conflict
+
+        conflict = backend_conflict(resolve_atom_backend_id(atom, "mne_nirs") for atom in execution_atoms(dag))
+        if conflict:
+            raise ValueError(conflict)
         from fnirs_flow.execution.dag_payload import assert_atom_security
 
         assert_atom_security(dag)
@@ -576,11 +581,22 @@ class ExecutionService:
             "run": run_ctx.run,
             "outdir": run_outdir,
         }
-        default_adapter = adapter_pool.get(default_backend_id, **adapter_kwargs)
+        from fnirs_flow.execution.acquisition_handlers import OPERATIONS as acquisition_operations
+        from fnirs_flow.execution.acquisition_handlers import AcquisitionAdapter, edge_inputs
+        acquisition_adapter = AcquisitionAdapter(run_outdir)
+        explicit_acquisition = any(
+            str(atom.get("operation")) in {"omm_reader", "brainstorm_digitize_import",
+                                           "nirs_spm_spatial_registration", "nirs_spm_anatomical_labeling"}
+            for atom in run_atoms
+        ) and not any(canonical_operation(str(atom.get("operation"))) == "read_run" for atom in run_atoms)
+        default_adapter = None if explicit_acquisition else adapter_pool.get(default_backend_id, **adapter_kwargs)
 
-        # Read data using the default adapter
-        raw = default_adapter.read_run(run_ctx.data_path)
-        initial_artifacts = default_adapter.artifacts.all() if hasattr(default_adapter, "artifacts") else []
+        # Acquisition readers own their input decoding and need no MNE instance.
+        raw: Any = run_ctx.data_path
+        initial_artifacts: list[ArtifactRecord] = []
+        if default_adapter is not None:
+            raw = default_adapter.read_run(run_ctx.data_path)
+            initial_artifacts = default_adapter.artifacts.all() if hasattr(default_adapter, "artifacts") else []
 
         # Validate scheduling declarations before execution. A malformed layer
         # must not silently skip work or refer to an atom that cannot execute.
@@ -876,7 +892,23 @@ class ExecutionService:
 
                         # Get the appropriate adapter for this atom (MethodAtom-level)
                         atom_backend_id = resolve_atom_backend_id(atom, default_backend_id)
-                        adapter = adapter_pool.get(atom_backend_id, **adapter_kwargs)
+                        adapter = (acquisition_adapter if operation in acquisition_operations
+                                   else adapter_pool.get(atom_backend_id, **adapter_kwargs))
+                        params["_inputs"] = edge_inputs(
+                            atom_id, edges_list, intermediate_state,
+                            strict_sources={str(a["atom_id"]) for a in run_atoms
+                                            if a.get("operation") in acquisition_operations},
+                        )
+                        if operation in acquisition_operations:
+                            import hashlib
+                            import re
+                            safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", atom_id)[:80]
+                            suffix = hashlib.sha256(atom_id.encode()).hexdigest()[:8]
+                            params["_outdir"] = str(run_outdir / "atoms" / f"{safe_id}-{suffix}")
+                            params["_base_dir"] = str(next((parent for parent in run_outdir.parents
+                                                            if (parent / "compiled").is_dir()), Path.cwd()))
+                            params["_atom_id"] = atom_id
+                            params["_declared_operation"] = declared_operation
                         artifact_offset = len(adapter.artifacts.all()) if hasattr(adapter, "artifacts") else 0
 
                         # Dispatch based on category
@@ -947,6 +979,13 @@ class ExecutionService:
                             raise ValueError(f"Unregistered operation: {declared_operation}")
                         caught_warnings = list(caught)
 
+                    if operation in acquisition_operations and isinstance(result, dict):
+                        signal_output = result.get("signal", result.get("haemoglobin"))
+                        if signal_output is not None:
+                            raw_outputs[atom_id] = signal_output
+                        else:
+                            raw_outputs.pop(atom_id, None)
+                        atom_result.provenance["backend_id"] = "core"
                     atom_result.status = "completed"
                     result_type = type(result).__name__ if result is not None else "None"
                     atom_result.output_handles["data"] = result_type

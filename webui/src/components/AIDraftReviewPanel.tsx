@@ -8,7 +8,7 @@ import {
   discardProjectAIDraft,
   formatApiError,
   generateProjectAIDraft,
-  getFlow,
+  getFlowState,
   getProjectAIDraft,
   validateProjectAIDraft,
 } from '../api/client';
@@ -18,7 +18,7 @@ interface AIDraftReviewPanelProps {
   projectId: string;
   projectName: string;
   currentFlow: Record<string, unknown>;
-  onApplied: (flow: Record<string, unknown>) => void;
+  onApplied: (flow: Record<string, unknown>, version: string) => void;
   onClose: () => void;
 }
 
@@ -76,6 +76,11 @@ export function AIDraftReviewPanel({
   onApplied,
   onClose,
 }: AIDraftReviewPanelProps) {
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const [scenario, setScenario] = useState<AIDraftScenario>('task');
   const [studyName, setStudyName] = useState(projectName);
   const [dataFormat, setDataFormat] = useState('snirf');
@@ -158,7 +163,8 @@ export function AIDraftReviewPanel({
       setConfirmedItems(new Set(generated.metadata.ai_generation.confirmed_parameters ?? []));
       setDraftStep('validate');
       if (generated.metadata.ai_generation.settings?.direct_import) {
-        onApplied(await getFlow(projectId));
+        const applied = await getFlowState(projectId);
+        if (mounted.current) onApplied(applied.flow, applied.version);
         setNotice('External API generated a FlowGraph and imported it into the current flow. Confirm its AI status before execution.');
       } else {
         setNotice('Draft generated in isolation. The current flow is unchanged.');
@@ -198,8 +204,8 @@ export function AIDraftReviewPanel({
       setWorking(true);
       setError(null);
       await confirmProjectAIDraft(projectId, [...confirmedItems], reviewer.trim());
-      const applied = await getFlow(projectId);
-      onApplied(applied);
+      const applied = await getFlowState(projectId);
+      if (mounted.current) onApplied(applied.flow, applied.version);
       setDraft(null);
       setValidation(null);
       setConfirmAction(null);

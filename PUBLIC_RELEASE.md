@@ -10,6 +10,7 @@ submission/public repository:
 - JSON schemas and demo configs
 - tests
 - WebUI source and package metadata
+- local Playwright runner and browser test specifications
 - prebuilt WebUI runtime assets used by the Python package
 - selected public docs/specs
 - CI and release validation tools

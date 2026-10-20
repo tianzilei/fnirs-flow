@@ -22,6 +22,9 @@ startup can make small workloads slower.
 
 **v1.3.0** | Python 3.10+
 
+Public source sync: 2026-10-20. Changes since v1.3.0 are listed under
+`Unreleased` in `CHANGELOG.md`.
+
 ---
 
 ## Quick Start
@@ -35,14 +38,28 @@ pip install -e .
 # Full installation with MNE-NIRS execution, API, and ML support
 pip install -e ".[full]"
 
-# Cedalion 26.5.1 backend support; requires Python 3.11+ and Git
-pip install -e ".[full,cedalion]"
+# Cedalion 26.5.1, in a separate Python 3.11/3.12 environment; requires Git
+pip install -e ".[api,cedalion]"
 
 # Or use conda
 conda env create -f environment.yml
 ```
 
 ### Backend Lazy Loading
+
+The MNE backend requires MNE >=1.12.1,<1.13. Python 3.10 uses NumPy <2;
+Python 3.11+ uses NumPy ≥2.1. The default Conda environment uses
+Python 3.11+ and NumPy 2. Cedalion 26.5.1 requires a separate environment
+because its MNE 1.9.x requirement conflicts with the current MNE-NIRS profile.
+MNE 1.13.2 failed the millimetre SNIRF landmark roundtrip check; the public
+profile remains on the validated 1.12 series.
+
+Flow saves use optimistic concurrency: read the Flow's `ETag`, then send it
+in `If-Match` when calling `PUT /api/projects/{id}/flow`. Missing conditions
+return 428 and stale versions return 409. The WebUI supplies these headers
+and preserves conflicting drafts for download or explicit reload. API clients
+must read the saved Flow before their first update; see the migration example
+in `docs/specs/fnirs_flow_public_api.md`.
 
 fnirs-flow uses a lazy-loading architecture. Backends load only when needed:
 
@@ -245,12 +262,13 @@ flow.json
 
 - **MNE-NIRS** (default): channel-space processing, GLM, and connectivity
   analysis
-- **Cedalion** (optional): DOT, head models, signal decomposition, synthetic
-  data, ML tools, and photogrammetry
+- **Cedalion** (optional): SNIRF, OD/concentration, channel distances and extinction
+  coefficients; DOT, decomposition, simulation and photogrammetry remain experimental
 
-**Mixed-backend Flow**: one Flow can mix MNE and Cedalion MethodAtoms. The system
-switches backends automatically at MethodAtom granularity, and each backend
-instance is reused during runtime.
+**Backend compatibility**: Cedalion 26.5.1 pins MNE 1.9.x; the current MNE-NIRS
+profile requires MNE >=1.12.1. Install and run these profiles in separate Python
+environments. A Flow combining both profiles is blocked with a version-conflict
+message because the runtime does not switch Python environments between nodes.
 
 ---
 
@@ -268,7 +286,7 @@ instance is reused during runtime.
 | `RecommendationDecision` | Versioned, explainable recommendation result with execution status and provenance |
 | `Scenario` | Research scenario router for `task`, `resting_state`, `real_world`, `hyperscanning`, and `machine_learning` |
 | `Adapter` | Converter between upstream and downstream MethodAtom inputs and outputs |
-| `Cedalion Adapter` | Optional Cedalion backend adapter with DOT, signal decomposition, synthetic data, and related backend-specific capabilities |
+| `Cedalion Adapter` | Optional backend for validated SNIRF/OD/concentration and geometry utilities; advanced MethodAtoms require their own contract validation |
 | `Reproducibility Package` | Transferable, reproducible analysis package that excludes raw data |
 
 ---
@@ -281,11 +299,11 @@ and generated release metadata.
 
 It intentionally excludes non-release research worktables, local datasets,
 generated analysis artifacts, reference checkouts, caches, platform metadata,
-and submission working files. See `PUBLIC_SYNC_SPEC.md` and the release
-artifacts under `outputs/release/` for the published-file policy and checks.
+and submission working files. See `PUBLIC_SYNC_SPEC.md` for the published-file
+policy and checks, and `PUBLIC_RELEASE_MANIFEST.json` for file hashes.
 
-Repository-hosted CI checks are defined in `.github/workflows/ci.yml`. Releases
-are validated with those checks and the local commands in `docs/README.md`.
+The public repository has no hosted CI/CD workflows. Maintainers run the local
+validation commands in `docs/README.md` and publish verified artifacts manually.
 
 ---
 

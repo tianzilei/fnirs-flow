@@ -17,6 +17,34 @@ import sys
 import pytest
 
 
+@pytest.mark.parametrize("python_minor,numpy_version", [(10, "1.26.4"), (11, "2.2.6"), (12, "2.2.6"), (13, "2.2.6")])
+def test_mne_profile_selects_requirements_for_python(monkeypatch, python_minor, numpy_version):
+    import fnirs_flow.dependencies.resolver as module
+
+    versions = {"mne": "1.12.1", "mne-nirs": "0.7.0", "numpy": numpy_version}
+    monkeypatch.setattr(module.sys, "version_info", (3, python_minor, 0))
+    monkeypatch.setattr(module.importlib.metadata, "version", versions.__getitem__)
+    monkeypatch.setattr(module.importlib.util, "find_spec", lambda name: object())
+    plan = module.DependencyResolver().resolve({"atoms": [{"atom_id": "read", "backend_id": "mne_nirs"}]})
+    requirements = {item.package.distribution: item for item in plan.requirements}
+    assert len(plan.requirements) == 3
+    assert requirements["numpy"].status == module.RequirementStatus.SATISFIED
+    assert requirements["mne"].status == module.RequirementStatus.SATISFIED
+    assert "<1.13" in requirements["mne"].package.version_specifier
+
+
+def test_mne_profile_rejects_unverified_snirf_reader(monkeypatch):
+    import fnirs_flow.dependencies.resolver as module
+
+    versions = {"mne": "1.13.2", "mne-nirs": "0.7.0", "numpy": "2.2.6"}
+    monkeypatch.setattr(module.sys, "version_info", (3, 12, 0))
+    monkeypatch.setattr(module.importlib.metadata, "version", versions.__getitem__)
+    monkeypatch.setattr(module.importlib.util, "find_spec", lambda name: object())
+    plan = module.DependencyResolver().resolve({"atoms": [{"atom_id": "read", "backend_id": "mne_nirs"}]})
+    requirement = next(item for item in plan.requirements if item.package.distribution == "mne")
+    assert requirement.status == module.RequirementStatus.INCOMPATIBLE_VERSION
+
+
 @pytest.mark.core
 class TestDependencyModels:
     """Test dependency data models (§15.1)."""
@@ -174,7 +202,7 @@ class TestDependencyProfileRegistry:
         assert profile is not None
         assert profile.backend_id == "cedalion"
         assert profile.python_requires == ">=3.11,<3.13"
-        assert len(profile.packages) == 1
+        assert len(profile.packages) == 3
         assert profile.packages[0].distribution == "cedalion"
         assert profile.packages[0].version_specifier == "==26.5.1"
         assert "snirf_read" in profile.capabilities

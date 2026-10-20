@@ -6,6 +6,38 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 
+def _timeseries(recording: Any, key: str | None = None) -> Any:
+    return recording.get_timeseries(key) if hasattr(recording, "get_timeseries") else recording
+
+
+def _replace_timeseries(recording: Any, result: Any, key: str | None = None) -> Any:
+    if not hasattr(recording, "set_timeseries"):
+        return result
+    selected = key if key is not None else next(reversed(recording.timeseries))
+    recording.set_timeseries(selected, result, overwrite=True)
+    return recording
+
+
+def _numeric_timeseries(value: Any) -> Any:
+    """Explicitly remove Pint quantities before covariance/decomposition calls."""
+    return value.pint.dequantify() if hasattr(value, "pint") else value
+
+
+def _decomposition_matrix(value: Any) -> Any:
+    """Prepare the channels-by-time ndarray required by ICA and ARC."""
+    import numpy as np
+
+    value = _numeric_timeseries(value)
+    if hasattr(value, "dims"):
+        if set(value.dims) != {"channel", "time"}:
+            raise ValueError("ICA/ARC needs channel and time dimensions; select a wavelength or chromophore first")
+        value = value.transpose("channel", "time")
+    matrix = np.asarray(value, dtype=float)
+    if matrix.ndim != 2 or not np.isfinite(matrix).all():
+        raise ValueError("ICA/ARC requires a finite channels-by-time matrix")
+    return matrix
+
+
 def read_snirf(filepath: str, recording_index: int | None = None) -> Any:
     """Read a SNIRF file using Cedalion.
 
@@ -53,6 +85,8 @@ def intensity_to_od(
     try:
         import cedalion.nirs.cw
 
+        if nonpositive_policy not in {"nan", "raise"}:
+            raise ValueError("nonpositive_policy must be 'nan' or 'raise'")
         amplitudes = recording.get_timeseries(amplitude_key)
         nonpositive_count = int((amplitudes <= 0).sum().item())
         if nonpositive_count:
@@ -61,8 +95,6 @@ def intensity_to_od(
                     f"{nonpositive_count} non-positive intensity samples cannot be "
                     "converted to optical density"
                 )
-            if nonpositive_policy != "nan":
-                raise ValueError("nonpositive_policy must be 'nan' or 'raise'")
             amplitudes = amplitudes.where(amplitudes > 0)
 
         od = cedalion.nirs.cw.int2od(amplitudes)
@@ -131,7 +163,7 @@ def od_to_concentration(
         raise RuntimeError(f"Failed to convert OD to concentration: {e}") from e
 
 
-def compute_sci(recording: Any) -> Any:
+def compute_sci(recording: Any, window_length_s: float = 10.0, sci_threshold: float = 0.8) -> Any:
     """Compute Scalp Coupling Index using Cedalion.
 
     Args:
@@ -141,10 +173,10 @@ def compute_sci(recording: Any) -> Any:
         SCI values
     """
     try:
-        import cedalion
-        import cedalion.nirs.qc
+        from cedalion import units
+        from cedalion.sigproc.quality import sci
 
-        return cedalion.nirs.qc.scalp_coupling_index(recording)
+        return sci(_timeseries(recording, "amp"), window_length_s * units.s, sci_threshold)
     except ImportError:
         raise ImportError("Cedalion is required. Install with: pip install cedalion") from None
     except Exception as e:
@@ -163,10 +195,11 @@ def apply_filter(recording: Any, l_freq: float = 0.01, h_freq: float = 0.2) -> A
         Filtered Cedalion Recording
     """
     try:
-        import cedalion
-        import cedalion.nirs.signal
+        from cedalion import units
+        from cedalion.sigproc.frequency import freq_filter
 
-        return cedalion.nirs.signal.bandpass_filter(recording, l_freq, h_freq)
+        filtered = freq_filter(_timeseries(recording), l_freq * units.Hz, h_freq * units.Hz)
+        return _replace_timeseries(recording, filtered)
     except ImportError:
         raise ImportError("Cedalion is required. Install with: pip install cedalion") from None
     except Exception as e:
@@ -183,10 +216,9 @@ def motion_correction_tddr(recording: Any) -> Any:
         Corrected Cedalion Recording
     """
     try:
-        import cedalion
-        import cedalion.nirs.motion
+        from cedalion.sigproc.motion import tddr
 
-        return cedalion.nirs.motion.tddr(recording)
+        return _replace_timeseries(recording, tddr(_timeseries(recording)))
     except ImportError:
         raise ImportError("Cedalion is required. Install with: pip install cedalion") from None
     except Exception as e:
@@ -339,14 +371,15 @@ def get_tissue_properties(segmentation_masks: Any, wavelengths: list[float]) -> 
         raise RuntimeError(f"Failed to get tissue properties: {e}") from e
 
 
-def run_forward_model(head_model: Any, geo3d: Any, geo3d_dir: Any,
-                      n_photons: int = 1000000, method: str = "MCX", **kwargs) -> Any:
+def run_forward_model(head_model: Any, geo3d: Any, measurement_list: Any,
+                      n_photons: int = 1000000, method: str = "MCX", *, fluence_path: str, **kwargs) -> Any:
     """Run forward model simulation for light transport.
 
     Args:
         head_model: TwoSurfaceHeadModel instance
         geo3d: Optode positions
-        geo3d_dir: Optode orientations
+        measurement_list: DataFrame with source, detector, channel and wavelength
+        fluence_path: HDF5 output path required by Cedalion's simulation API
         n_photons: Number of photons for simulation
         method: Simulation method ("MCX" or "NIRFASTer")
         **kwargs: Additional parameters
@@ -356,8 +389,13 @@ def run_forward_model(head_model: Any, geo3d: Any, geo3d_dir: Any,
     """
     try:
         from cedalion.dot.forward_model import ForwardModel
-        fm = ForwardModel(head_model, geo3d, geo3d_dir, **kwargs)
-        fm.compute_fluence(n_photons)
+        if method.upper() not in {"MCX", "NIRFASTER"}:
+            raise ValueError("Forward method must be MCX or NIRFASTer")
+        fm = ForwardModel(head_model, geo3d, measurement_list, log_file=kwargs.pop("log_file", None))
+        if method.upper() == "MCX":
+            fm.compute_fluence_mcx(fluence_path, nphoton=n_photons, **kwargs)
+        else:
+            fm.compute_fluence_nirfaster(fluence_path, **kwargs)
         return fm
     except ImportError:
         raise ImportError("Cedalion is required. Install with: pip install cedalion") from None
@@ -365,12 +403,12 @@ def run_forward_model(head_model: Any, geo3d: Any, geo3d_dir: Any,
         raise RuntimeError(f"Failed to run forward model: {e}") from e
 
 
-def reconstruct_image(forward_model: Any, od_data: Any, method: str = "Tikhonov",
+def reconstruct_image(sensitivity: Any, od_data: Any, method: str = "Tikhonov",
                       alpha_meas: float = 0.001, alpha_spatial: float = 0.01, **kwargs) -> Any:
     """Perform DOT image reconstruction.
 
     Args:
-        forward_model: ForwardModel with computed fluence
+        sensitivity: Sensitivity DataArray returned by ForwardModel.compute_sensitivity
         od_data: Optical density data
         method: Reconstruction method ("Tikhonov" or "SBF_gaussians")
         alpha_meas: Measurement regularization parameter
@@ -378,13 +416,16 @@ def reconstruct_image(forward_model: Any, od_data: Any, method: str = "Tikhonov"
         **kwargs: Additional parameters
 
     Returns:
-        ImageRecon instance with reconstructed concentrations
+        Reconstructed image; units follow the explicit recon_mode
     """
     try:
         from cedalion.dot.image_recon import ImageRecon
-        recon = ImageRecon(forward_model, method=method, **kwargs)
-        recon.solve(od_data, alpha_meas=alpha_meas, alpha_spatial=alpha_spatial)
-        return recon
+        if method not in {"Tikhonov", "SBF_gaussians"}:
+            raise ValueError("Reconstruction method must be Tikhonov or SBF_gaussians")
+        if method == "SBF_gaussians" and kwargs.get("spatial_basis_functions") is None:
+            raise ValueError("SBF_gaussians requires an explicit spatial_basis_functions object")
+        recon = ImageRecon(sensitivity, alpha_meas=alpha_meas, alpha_spatial=alpha_spatial, **kwargs)
+        return recon.reconstruct(od_data)
     except ImportError:
         raise ImportError("Cedalion is required. Install with: pip install cedalion") from None
     except Exception as e:
@@ -406,9 +447,12 @@ def spoc_decomposition(fnirs_data: Any, target_signal: Any, n_components: int = 
         SpOC decomposition results
     """
     try:
-        from cedalion.sigdecomp.unimodal.spoc import SpOC
-        spoc = SpOC(n_components=n_components, **kwargs)
-        return spoc.fit(fnirs_data, target_signal)
+        from cedalion.sigdecomp.unimodal.spoc import SPoC
+
+        if method.lower() != "spoc":
+            raise ValueError("SpOC wrapper supports method='spoc'; use the multimodal wrapper for CCA")
+        spoc = SPoC(n_comp=n_components, **kwargs)
+        return spoc.fit(_numeric_timeseries(fnirs_data), _numeric_timeseries(target_signal))
     except ImportError:
         raise ImportError("Cedalion is required. Install with: pip install cedalion") from None
     except Exception as e:
@@ -431,10 +475,14 @@ def ica_decomposition(fnirs_data: Any, method: str = "EBM", n_components: int | 
     try:
         if method.upper() == "EBM":
             from cedalion.sigdecomp.unimodal.ica_ebm import ICA_EBM as ICAClass
-        else:
+        elif method.upper() == "ERBM":
             from cedalion.sigdecomp.unimodal.ica_erbm import ICA_ERBM as ICAClass
-        ica = ICAClass(n_components=n_components, **kwargs)
-        return ica.fit(fnirs_data)
+        else:
+            raise ValueError("ICA method must be EBM or ERBM")
+        matrix = _decomposition_matrix(fnirs_data)
+        if n_components is not None and n_components != matrix.shape[0]:
+            raise ValueError("Cedalion ICA operates on all input channels; reduce dimensions explicitly first")
+        return ICAClass(matrix, **kwargs)
     except ImportError:
         raise ImportError("Cedalion is required. Install with: pip install cedalion") from None
     except Exception as e:
@@ -442,7 +490,7 @@ def ica_decomposition(fnirs_data: Any, method: str = "EBM", n_components: int | 
 
 
 def multimodal_decomposition(fnirs_data: Any, auxiliary_data: Any, method: str = "MSPoC",
-                             n_components: int = 5, **kwargs) -> Any:
+                             n_components: int | None = None, **kwargs) -> Any:
     """Perform multimodal signal decomposition.
 
     Args:
@@ -457,15 +505,21 @@ def multimodal_decomposition(fnirs_data: Any, auxiliary_data: Any, method: str =
     """
     try:
         if method.upper() == "MSPOC":
-            from cedalion.sigdecomp.multimodal.mspoc import MSPoC as DecompClass
+            from cedalion.sigdecomp.multimodal.mspoc import mSPoC as DecompClass
         elif method.upper() == "TCCA":
-            from cedalion.sigdecomp.multimodal.tcca import TCCA as DecompClass
-        elif method.upper() == "ARC_EBM":
-            from cedalion.sigdecomp.multimodal.arc_ebm import ARC_EBM as DecompClass
+            from cedalion.sigdecomp.multimodal.tcca import tCCA as DecompClass
+        elif method.upper() in {"ARC_EBM", "ARC_ERBM"}:
+            if n_components is not None:
+                raise ValueError("ARC does not accept n_components; provide its reference/guess matrix explicitly")
+            if method.upper() == "ARC_EBM":
+                from cedalion.sigdecomp.multimodal.arc_ebm import arc_ebm as arc
+            else:
+                from cedalion.sigdecomp.multimodal.arc_erbm import arc_erbm as arc
+            return arc(_decomposition_matrix(fnirs_data), _decomposition_matrix(auxiliary_data), **kwargs)
         else:
-            from cedalion.sigdecomp.multimodal.arc_erbm import ARC_ERBM as DecompClass
-        decomp = DecompClass(n_components=n_components, **kwargs)
-        return decomp.fit(fnirs_data, auxiliary_data)
+            raise ValueError("Unknown multimodal method; choose MSPoC, tCCA, ARC_EBM or ARC_ERBM")
+        decomp = DecompClass(N_components=n_components, **kwargs)
+        return decomp.fit(_numeric_timeseries(fnirs_data), _numeric_timeseries(auxiliary_data))
     except ImportError:
         raise ImportError("Cedalion is required. Install with: pip install cedalion") from None
     except Exception as e:
@@ -517,11 +571,48 @@ def generate_synthetic_artifacts(clean_signal: Any, n_artifacts: int = 5,
         Signal with injected artifacts
     """
     try:
-        from cedalion.sim.synthetic_artifact import inject_artifacts
+        from cedalion.sim.synthetic_artifact import (
+            add_artifact_direct,
+            add_artifacts,
+            gen_bl_shift,
+            gen_spike,
+            random_events_num,
+        )
+
         if artifact_types is None:
-            artifact_types = ["baseline_shift", "spike", "motion"]
-        return inject_artifacts(clean_signal, n_artifacts=n_artifacts,
-                               artifact_types=artifact_types, **kwargs)
+            artifact_types = ["baseline_shift", "spike"]
+        generators = {"baseline_shift": gen_bl_shift, "spike": gen_spike}
+        if not artifact_types or set(artifact_types) - generators.keys():
+            raise ValueError("Supported artifact types are baseline_shift and spike")
+        timing = kwargs.pop("timing", None)
+        if timing is None:
+            timing = random_events_num(clean_signal.time, n_artifacts, artifact_types)
+        if kwargs.get("mode") == "manual":
+            # 26.5.1's bulk manual branch builds a dict then calls .sel on it.
+            # Its single-event function implements the documented direct scaling.
+            kwargs.pop("mode")
+            kwargs.pop("window_size", None)
+            scale = kwargs.pop("scale", 1.0)
+            if kwargs:
+                raise TypeError(f"Unexpected artifact parameters: {sorted(kwargs)}")
+            result = clean_signal.copy()
+            available = list(result.channel.values)
+            for _, row in timing.iterrows():
+                onset, duration = float(row["onset"]), float(row["duration"])
+                if onset < float(result.time[0]) or onset + duration > float(result.time[-1]):
+                    continue
+                selected = row.get("channel") or available
+                selected = [selected] if isinstance(selected, str) else list(selected)
+                if set(selected) - set(available):
+                    raise ValueError("Artifact timing names an unknown channel")
+                kind = row["trial_type"]
+                if kind not in artifact_types:
+                    raise ValueError(f"Unknown artifact type {kind}")
+                result.loc[{"channel": selected}] = add_artifact_direct(
+                    result.sel(channel=selected), (onset, duration), generators[kind], scale=scale,
+                )
+            return result
+        return add_artifacts(clean_signal, timing, {name: generators[name] for name in artifact_types}, **kwargs)
     except ImportError:
         raise ImportError("Cedalion is required. Install with: pip install cedalion") from None
     except Exception as e:
@@ -595,15 +686,13 @@ def motion_correction_spline(ts: Any, t_inc_ch: Any, p: float = 0.99) -> Any:
         raise RuntimeError(f"Failed to apply spline motion correction: {e}") from e
 
 
-def create_glm_basis_function(basis_type: str = "gamma", n_basis: int = 3,
-                              temporal_extent_s: float = 32.0, **kwargs) -> Any:
+def create_glm_basis_function(basis_type: str = "gamma", **kwargs) -> Any:
     """Create temporal basis functions for GLM.
 
     Args:
         basis_type: Type of basis function ("gamma", "gaussian_kernels", "dirac_delta")
-        n_basis: Number of basis functions
-        temporal_extent_s: Temporal extent in seconds
-        **kwargs: Additional parameters
+        **kwargs: Upstream basis parameters. A suffix ``_s`` converts seconds
+            to a quantity, e.g. tau_s/sigma_s or t_pre_s/t_post_s/t_delta_s/t_std_s.
 
     Returns:
         Basis function set
@@ -611,12 +700,18 @@ def create_glm_basis_function(basis_type: str = "gamma", n_basis: int = 3,
     try:
         from cedalion import units
         from cedalion.models.glm.basis_functions import DiracDelta, Gamma, GaussianKernels
+        parameters = {
+            key[:-2] if key.endswith("_s") else key: value * units.s if key.endswith("_s") else value
+            for key, value in kwargs.items()
+        }
         if basis_type == "gamma":
-            basis = Gamma(n_basis=n_basis, temporal_extent=temporal_extent_s * units.seconds, **kwargs)
+            basis = Gamma(**parameters)
         elif basis_type == "gaussian_kernels":
-            basis = GaussianKernels(n_basis=n_basis, temporal_extent=temporal_extent_s * units.seconds, **kwargs)
+            basis = GaussianKernels(**parameters)
+        elif basis_type == "dirac_delta":
+            basis = DiracDelta(**parameters)
         else:
-            basis = DiracDelta(**kwargs)
+            raise ValueError("Unknown GLM basis type")
         return basis
     except ImportError:
         raise ImportError("Cedalion is required. Install with: pip install cedalion") from None
@@ -625,12 +720,13 @@ def create_glm_basis_function(basis_type: str = "gamma", n_basis: int = 3,
 
 
 def create_glm_design_matrix(stimulus_df: Any, basis_functions: Any,
-                             drift_order: int = 3, **kwargs) -> Any:
+                             drift_order: int | None = 3, *, timeseries: Any, **kwargs) -> Any:
     """Create GLM design matrix.
 
     Args:
         stimulus_df: Stimulus DataFrame
         basis_functions: Temporal basis functions
+        timeseries: Target time series defining the sampling grid
         drift_order: Polynomial drift order
         **kwargs: Additional parameters
 
@@ -638,8 +734,12 @@ def create_glm_design_matrix(stimulus_df: Any, basis_functions: Any,
         Design matrix
     """
     try:
-        from cedalion.models.glm.design_matrix import hrf_regressors
-        return hrf_regressors(stimulus_df, basis_functions, drift_order=drift_order, **kwargs)
+        from cedalion.models.glm.design_matrix import drift_regressors, hrf_regressors
+
+        matrix = hrf_regressors(timeseries, stimulus_df, basis_functions, **kwargs)
+        if drift_order is not None:
+            matrix = matrix & drift_regressors(timeseries, drift_order)
+        return matrix
     except ImportError:
         raise ImportError("Cedalion is required. Install with: pip install cedalion") from None
     except Exception as e:
@@ -647,14 +747,15 @@ def create_glm_design_matrix(stimulus_df: Any, basis_functions: Any,
 
 
 def fit_glm(design_matrix: Any, data: Any, method: str = "OLS",
-            confidence_level: float = 0.95, **kwargs) -> Any:
+            confidence_level: float | None = None, **kwargs) -> Any:
     """Fit GLM model to data.
 
     Args:
         design_matrix: GLM design matrix
         data: Input data
         method: Fitting method ("OLS" or "weighted_LS")
-        confidence_level: Confidence level for intervals
+        confidence_level: Unsupported by the upstream fit function. Retrieve
+            coefficient intervals explicitly from its fitted model results.
         **kwargs: Additional parameters
 
     Returns:
@@ -662,7 +763,11 @@ def fit_glm(design_matrix: Any, data: Any, method: str = "OLS",
     """
     try:
         from cedalion.models.glm import fit
-        return fit(design_matrix, data, method=method, confidence_level=confidence_level, **kwargs)
+
+        if confidence_level is not None:
+            raise ValueError("Cedalion fit has no confidence_level argument; request intervals from the fitted models")
+        noise_model = {"weighted_ls": "wls"}.get(method.lower(), method.lower())
+        return fit(data, design_matrix, noise_model=noise_model, **kwargs)
     except ImportError:
         raise ImportError("Cedalion is required. Install with: pip install cedalion") from None
     except Exception as e:
@@ -683,9 +788,30 @@ def photogrammetry_coregistration(scan_file: str, head_model: Any,
         Registered optode positions
     """
     try:
+        import trimesh
+        from cedalion import units
+        from cedalion.dataclasses import PointType, TrimeshSurface
         from cedalion.geometry.photogrammetry.processors import ColoredStickerProcessor
+
+        if method != "colored_sticker":
+            raise ValueError("Photogrammetry wrapper supports colored_sticker only")
+        scan_crs = kwargs.pop("scan_crs", None)
+        scan_unit = kwargs.pop("scan_unit", None)
+        label_mapping = kwargs.pop("label_mapping", None)
+        if not scan_crs or scan_unit != "mm" or not label_mapping:
+            raise ValueError("Photogrammetry requires scan_crs, scan_unit='mm' and an explicit sticker label_mapping")
+        surface = TrimeshSurface(trimesh.load(scan_file, force="mesh"), crs=scan_crs, units=units.mm)
         processor = ColoredStickerProcessor(**kwargs)
-        return processor.process(scan_file, head_model)
+        points, _normals = processor.process(surface)
+        labels = [label_mapping.get(str(label), str(label)) for label in points.label.values]
+        if len(set(labels)) != len(labels):
+            raise ValueError("Photogrammetry label_mapping must produce unique point labels")
+        landmarks = {"Nz", "Iz", "LPA", "RPA", "Cz"}
+        points = points.assign_coords(
+            label=labels,
+            type=("label", [PointType.LANDMARK if label in landmarks else PointType.UNKNOWN for label in labels]),
+        )
+        return head_model.align_and_snap_to_scalp(points)
     except ImportError:
         raise ImportError("Cedalion is required. Install with: pip install cedalion") from None
     except Exception as e:
