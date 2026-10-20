@@ -12,19 +12,103 @@ Execution dispatch is handled by ExecutionService via operation_id lookup.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from typing import Any
+
+from fnirs_flow.execution.operation_contracts import (
+    OPERATION_ALIASES,
+    CallableOperationHandler,
+    OperationContext,
+    OperationHandler,
+    OperationSpec,
+    canonical_operation,
+)
+
+__all__ = [
+    "OPERATION_ALIASES",
+    "CallableOperationHandler",
+    "OperationContext",
+    "OperationHandler",
+    "OperationRegistry",
+    "OperationSpec",
+    "canonical_operation",
+    "create_default_registry",
+]
 
 
-@dataclass
-class OperationSpec:
-    """Specification for a registered operation."""
+class ReviewedNoopHandler:
+    """Explicit pass-through for operations reviewed as safe no-ops."""
 
-    operation_id: str
-    category: str = ""
-    input_schemas: list[str] = field(default_factory=list)
-    output_schemas: list[str] = field(default_factory=list)
-    capabilities: list[str] = field(default_factory=list)
-    description: str = ""
+    def __init__(self, spec: OperationSpec) -> None:
+        self.spec = spec
+
+    def execute(self, context: OperationContext) -> Any:
+        return context.raw
+
+
+class DelegatedOperationHandler:
+    """Contract marker for operations owned by a non-run executor."""
+
+    def __init__(self, spec: OperationSpec) -> None:
+        self.spec = spec
+
+    def execute(self, context: OperationContext) -> Any:
+        raise ValueError(
+            f"Operation {self.spec.operation_id} must be executed by its {self.spec.execution_scope}-scope executor"
+        )
+
+
+class BackendMethodOperationHandler:
+    """Invoke an explicitly verified adapter method for a MethodAtom."""
+
+    def __init__(self, spec: OperationSpec, method_name: str) -> None:
+        self.spec = spec
+        self.method_name = method_name
+
+    def execute(self, context: OperationContext) -> Any:
+        method = getattr(context.adapter, self.method_name, None)
+        if method is None or not callable(method):
+            raise ValueError(
+                f"Backend {getattr(context.adapter, 'backend_id', 'unknown')} does not implement {self.method_name}"
+            )
+        parameters = {key: value for key, value in context.parameters.items() if not key.startswith("_")}
+        if context.raw is None:
+            return method(**parameters)
+        return method(context.raw, **parameters)
+
+
+def backend_method_factory(method_name: str) -> Callable[[OperationSpec], OperationHandler]:
+    """Build a handler factory for a reviewed adapter method binding."""
+
+    def factory(spec: OperationSpec) -> OperationHandler:
+        return BackendMethodOperationHandler(spec, method_name)
+
+    return factory
+
+
+def reviewed_noop_factory(spec: OperationSpec) -> OperationHandler:
+    return ReviewedNoopHandler(spec)
+
+
+def delegated_handler_factory(spec: OperationSpec) -> OperationHandler:
+    return DelegatedOperationHandler(spec)
+
+
+def local_callable_factory(module_name: str, callable_name: str) -> Callable[[OperationSpec], OperationHandler]:
+    """Lazily import an explicitly trusted local Atom implementation."""
+
+    def factory(spec: OperationSpec) -> OperationHandler:
+        def execute(context: OperationContext) -> Any:
+            import importlib
+
+            callback = getattr(importlib.import_module(module_name), callable_name, None)
+            if callback is None or not callable(callback):
+                raise ValueError(f"Local Atom implementation is unavailable: {module_name}:{callable_name}")
+            return callback(context)
+
+        return CallableOperationHandler(spec, execute)
+
+    return factory
 
 
 class OperationRegistry:
@@ -38,14 +122,84 @@ class OperationRegistry:
         if spec.operation_id in self._operations:
             raise ValueError(f"Duplicate operation registration: {spec.operation_id}")
         self._operations[spec.operation_id] = spec
+        for alias in spec.aliases:
+            if alias in self._operations:
+                raise ValueError(f"Duplicate operation registration: {alias}")
+            self._operations[alias] = spec
 
     def get(self, operation_id: str) -> OperationSpec | None:
         """Get an operation spec by ID, or None if not found."""
         return self._operations.get(operation_id)
 
+    def register_contract_variant(
+        self,
+        operation_id: str,
+        variant_id: str,
+        *,
+        input_schemas: list[str],
+        output_schemas: list[str],
+    ) -> None:
+        """Attach a template-specific port contract to a shared operation."""
+        spec = self.get(operation_id)
+        if spec is None:
+            raise ValueError(f"Unknown operation: {operation_id}")
+        if variant_id in spec.contract_variants:
+            raise ValueError(f"Duplicate operation contract variant: {operation_id}:{variant_id}")
+        spec.contract_variants[variant_id] = {
+            "input_schemas": list(input_schemas),
+            "output_schemas": list(output_schemas),
+        }
+
     def has(self, operation_id: str) -> bool:
         """Check if an operation is registered."""
         return operation_id in self._operations
+
+    def canonicalize(self, operation_id: str) -> str:
+        """Canonicalize aliases using registry metadata rather than a dispatcher."""
+        spec = self.get(operation_id)
+        return spec.operation_id if spec else operation_id
+
+    def validate_execution(
+        self,
+        operation_id: str,
+        *,
+        scope: str = "run",
+        backend_id: str | None = None,
+        required_capabilities: set[str] | None = None,
+        require_handler: bool = False,
+        contract_variant_id: str | None = None,
+    ) -> list[str]:
+        spec = self.get(operation_id)
+        if spec is None:
+            return [f"Unknown operation: {operation_id}"]
+        errors: list[str] = []
+        if spec.execution_scope and spec.execution_scope != scope:
+            errors.append(f"Operation {operation_id} requires scope {spec.execution_scope}, got {scope}")
+        if backend_id and spec.supported_backends and backend_id not in spec.supported_backends:
+            errors.append(f"Operation {operation_id} does not support backend {backend_id}")
+        missing_capabilities = set(spec.capabilities) - set(required_capabilities or set())
+        if missing_capabilities:
+            errors.append(
+                f"Operation {operation_id} is missing required capability declarations: "
+                + ", ".join(sorted(missing_capabilities))
+            )
+        if require_handler and spec.handler_factory_for(backend_id) is None:
+            errors.append(f"Operation {operation_id} has no registered handler")
+        if contract_variant_id and spec.contract_variants and contract_variant_id not in spec.contract_variants:
+            errors.append(f"Operation {operation_id} has no contract variant {contract_variant_id}")
+        return errors
+
+    def execute(self, operation_id: str, context: OperationContext) -> Any:
+        spec = self.get(operation_id)
+        if spec is None:
+            raise ValueError(f"Unknown operation: {operation_id}")
+        backend_id = getattr(context.adapter, "backend_id", None)
+        if backend_id is None:
+            backend_id = "cedalion" if "cedalion" in getattr(context.adapter, "versions", {}) else "mne_nirs"
+        factory = spec.handler_factory_for(str(backend_id))
+        if factory is None:
+            raise ValueError(f"Operation has no registered handler: {operation_id}")
+        return factory(spec).execute(context)
 
     def list_operations(self) -> list[str]:
         """List all registered operation IDs."""
@@ -62,45 +216,29 @@ class OperationRegistry:
         return [s for s in spec.input_schemas if s not in available_schemas]
 
 
-OPERATION_ALIASES: dict[str, str] = {
-    "optical_density_conversion": "optical_density",
-    "qc_metrics": "compute_qc",
-    "sci_check": "compute_qc",
-    "cv_check": "compute_qc",
-    "snr_check": "compute_qc",
-    "bad_channel_detection": "compute_qc",
-    "tddr": "motion_correction",
-    "wavelet": "motion_correction",
-    "spline": "motion_correction",
-    "ica": "motion_correction",
-    "pca": "motion_correction",
-    "cbsi": "motion_correction",
-    "bandpass": "filtering",
-    "notch": "filtering",
-    "lowpass": "filtering",
-    "mbll": "beer_lambert_law",
-    "design_matrix": "build_design_matrix",
-    "contrast": "estimate_contrast",
-    "multi_site_harmonization": "combat_harmonization",
-    "linear_mixed_effects_glm": "first_level_glm",
-    "mixed_effects_glm": "first_level_glm",
-    "nuisance_glm": "first_level_glm",
-    "site_covariate_glm": "first_level_glm",
-}
-
-
-def canonical_operation(operation_id: str) -> str:
-    """Return the execution operation used by the current backend dispatch."""
-    return OPERATION_ALIASES.get(operation_id, operation_id)
-
-
 def create_default_registry() -> OperationRegistry:
     """Create and return the default operation registry with all known operations."""
+    from fnirs_flow.execution.builtin_handlers import builtin_handler_factory
+
     registry = OperationRegistry()
 
+    mne_handlers = {"mne_nirs": builtin_handler_factory}
+    cedalion_handlers = {"cedalion": builtin_handler_factory}
+
     # Preprocessing operations
+    registry.register(
+        OperationSpec(
+            operation_id="dataset_discovery",
+            category="data",
+            execution_scope="run",
+            description="Discover and index project data before run execution",
+            handler_factory=delegated_handler_factory,
+            backend_handler_factories={"core": delegated_handler_factory},
+        )
+    )
     for op_id, desc in [
         ("read_run", "Read raw SNIRF/BIDS-NIRS data"),
+        ("snirf_reader", "Read a SNIRF run with the selected backend"),
         ("optical_density", "Convert raw intensity to optical density"),
         ("optical_density_conversion", "Alias for optical_density used by node templates"),
         ("compute_qc", "Compute quality control metrics"),
@@ -115,21 +253,39 @@ def create_default_registry() -> OperationRegistry:
         ("spline", "Alias for motion_correction with spline method"),
         ("ica", "Alias for motion_correction with ICA method"),
         ("pca", "Alias for motion_correction with PCA method"),
-        ("cbsi", "Alias for motion_correction with CBSI method"),
         ("filtering", "Apply bandpass/notch filtering"),
         ("bandpass", "Alias for filtering with bandpass method"),
         ("notch", "Alias for filtering with notch method"),
         ("lowpass", "Alias for filtering with lowpass method"),
         ("beer_lambert_law", "Convert OD to haemoglobin concentration"),
         ("mbll", "Alias for beer_lambert_law used by node templates"),
-        ("combat_harmonization", "Reviewed pass-through placeholder for ComBat harmonization"),
-        ("multi_site_harmonization", "Alias for combat_harmonization used by legacy demo flows"),
+        ("data_import", "MethodAtom alias for native raw-data import"),
+        ("hardware_import", "MethodAtom alias for native hardware-data import"),
+        ("bandpass_filter", "MethodAtom alias for native bandpass filtering"),
+        ("hpf_lpf_filter", "MethodAtom alias for native high/low-pass filtering"),
+        ("mbll_conversion", "MethodAtom alias for native Beer-Lambert conversion"),
+        ("signal_quality_check", "MethodAtom alias for native QC computation"),
+        ("short_channel_regression", "MethodAtom native short-channel regression"),
     ]:
+        backend_handlers = dict(mne_handlers)
+        if op_id in {
+            "read_run",
+            "snirf_reader",
+            "optical_density",
+            "optical_density_conversion",
+            "beer_lambert_law",
+            "mbll",
+            "mbll_conversion",
+        }:
+            backend_handlers.update(cedalion_handlers)
         registry.register(
             OperationSpec(
                 operation_id=op_id,
                 category="preprocessing",
                 description=desc,
+                supported_backends=sorted(backend_handlers),
+                handler_factory=builtin_handler_factory,
+                backend_handler_factories=backend_handlers,
             )
         )
 
@@ -138,20 +294,20 @@ def create_default_registry() -> OperationRegistry:
         ("build_design_matrix", "Construct GLM design matrix from events"),
         ("design_matrix", "Alias for build_design_matrix used by legacy demo flows"),
         ("first_level_glm", "Fit first-level GLM (HbO/HbR)"),
-        ("linear_mixed_effects_glm", "Legacy/template advanced GLM alias executed with first-level GLM semantics"),
-        ("mixed_effects_glm", "Legacy advanced GLM alias executed with first-level GLM semantics"),
-        ("nuisance_glm", "Legacy/template nuisance GLM alias executed with first-level GLM semantics"),
-        ("site_covariate_glm", "Legacy site-covariate GLM alias executed with first-level GLM semantics"),
         ("estimate_contrast", "Estimate linear contrasts"),
         ("contrast", "Alias for estimate_contrast used by legacy demo flows"),
         ("channel_output", "Export channel-level results"),
         ("roi_output", "Export ROI-level results"),
+        ("block_averaging", "Compute event-related block averages"),
     ]:
         registry.register(
             OperationSpec(
                 operation_id=op_id,
                 category="analysis",
                 description=desc,
+                supported_backends=["mne_nirs"],
+                handler_factory=builtin_handler_factory,
+                backend_handler_factories=mne_handlers,
             )
         )
 
@@ -160,12 +316,21 @@ def create_default_registry() -> OperationRegistry:
         ("run_report", "Generate run-level report"),
         ("project_report", "Generate project-level summary report"),
         ("group_summary", "Compute group-level statistics across subjects"),
+        ("package_export", "Export a project-level reproducibility package"),
     ]:
+        scope = "run"
+        if op_id == "group_summary":
+            scope = "group"
+        elif op_id in {"project_report", "package_export"}:
+            scope = "project"
         registry.register(
             OperationSpec(
                 operation_id=op_id,
                 category="output",
+                execution_scope=scope,
                 description=desc,
+                handler_factory=delegated_handler_factory,
+                backend_handler_factories={"core": delegated_handler_factory},
             )
         )
 
@@ -174,6 +339,8 @@ def create_default_registry() -> OperationRegistry:
             operation_id="empty_marker",
             category="control",
             description="Mark a reviewed empty/no-op processing stage without transforming data",
+            handler_factory=delegated_handler_factory,
+            backend_handler_factories={"core": delegated_handler_factory},
         )
     )
 
@@ -193,6 +360,9 @@ def create_default_registry() -> OperationRegistry:
             "Project MNI head-surface coordinates to cortical MNI coordinates "
             "using a Python rewrite of NIRS-SPM projection_CS",
         ),
+        ("fnirs_filename_inventory", "Inventory and validate study-specific fNIRS filenames"),
+        ("nirs_spm_header_inspection", "Inspect NIRS-SPM-style text headers"),
+        ("probe_layout_split", "Split probe layout coordinates into source, detector, and channel tables"),
         ("combat_preflight", "Validate ComBat site and covariate metadata preconditions"),
         ("observation_pairing_projection", "Project observation metadata to pairing and dyad structures"),
         ("group_design_matrix", "Compile an SPM-style group design matrix"),
@@ -203,7 +373,133 @@ def create_default_registry() -> OperationRegistry:
             OperationSpec(
                 operation_id=op_id,
                 category="group",
+                execution_scope="group",
                 description=desc,
+                handler_factory=delegated_handler_factory,
+                backend_handler_factories={"core": delegated_handler_factory},
+            )
+        )
+
+    # Complete the discovery catalog from declarative MethodAtom templates.
+    # Catalog presence is deliberately separate from executability: an
+    # unimplemented scientific MethodAtom has no handler and therefore fails
+    # the compile gate instead of degrading to a pass-through.
+    from fnirs_flow.adapters.cedalion_bindings import is_verified_cedalion_atom
+    from fnirs_flow.execution.deep_learning_handlers import DEEP_LEARNING_OPERATIONS, deep_learning_handler_factory
+    from fnirs_flow.execution.processed_hb_handlers import (
+        aggregate_window_modality_availability_handler,
+        evaluate_processed_hb_window_qc_handler,
+        extract_processed_hb_channel_window_features_handler,
+        freeze_processed_hb_feature_artifacts_handler,
+        ingest_frozen_window_set_handler,
+        join_channel_annotation_table_handler,
+        nested_grouped_regression_handler,
+        run_continuous_vas_models_handler,
+        validate_information_boundary_handler,
+        write_processed_hb_ml_derivatives_handler,
+    )
+    from fnirs_flow.execution.scientific_handlers import SCIENTIFIC_OPERATIONS, generic_handler_factory
+    from fnirs_flow.registry import atom_templates
+
+    atom_templates.refresh_method_atom_templates()
+
+    processed_hb_handlers = {
+        "ingest_frozen_window_set": ingest_frozen_window_set_handler,
+        "join_channel_annotation_table": join_channel_annotation_table_handler,
+        "evaluate_processed_hb_window_qc": evaluate_processed_hb_window_qc_handler,
+        "aggregate_window_modality_availability": aggregate_window_modality_availability_handler,
+        "extract_processed_hb_channel_window_features": extract_processed_hb_channel_window_features_handler,
+        "write_processed_hb_ml_derivatives": write_processed_hb_ml_derivatives_handler,
+        "freeze_processed_hb_feature_artifacts": freeze_processed_hb_feature_artifacts_handler,
+        "nested_grouped_regression": nested_grouped_regression_handler,
+        "validate_information_boundary": validate_information_boundary_handler,
+        "run_continuous_vas_models": run_continuous_vas_models_handler,
+    }
+    for operation_id, handler in processed_hb_handlers.items():
+        if not registry.has(operation_id):
+            registry.register(
+                OperationSpec(
+                    operation_id=operation_id,
+                    category="analysis"
+                    if operation_id
+                    not in {"freeze_processed_hb_feature_artifacts", "write_processed_hb_ml_derivatives"}
+                    else "output",
+                    execution_scope="run",
+                    handler_factory=handler,
+                    backend_handler_factories={"core": handler},
+                )
+            )
+
+    for template in atom_templates.ALL_METHOD_ATOM_TEMPLATES:
+        operation_id = str(template.operation or template.atom_type)
+        if not operation_id:
+            continue
+        input_schemas = [port.port_schema for port in template.ports if port.direction == "in" and port.required]
+        output_schemas = [port.port_schema for port in template.ports if port.direction == "out"]
+        if registry.has(operation_id):
+            registry.register_contract_variant(
+                operation_id,
+                template.template_id,
+                input_schemas=input_schemas,
+                output_schemas=output_schemas,
+            )
+            continue
+        scope = template.default_execution_scope or "run"
+        if operation_id in {
+            "combat_harmonization",
+            "linear_mixed_effects_glm",
+            "site_covariate_glm",
+            "group_glm_nirs_spm",
+        }:
+            scope = "group"
+        verified_backend_handlers: dict[str, Callable[..., OperationHandler]] = {}
+        if (
+            template.backend_binding
+            and template.metadata.get("source_atom_id")
+            and is_verified_cedalion_atom(str(template.metadata["source_atom_id"]))
+        ):
+            verified_backend_handlers[template.backend_binding.backend_id] = backend_method_factory(
+                template.backend_binding.operation
+            )
+        scientific_handler: Callable[[OperationSpec], OperationHandler] | None = (
+            generic_handler_factory if operation_id in SCIENTIFIC_OPERATIONS else None
+        )
+        operation_handler: Callable[[OperationSpec], OperationHandler] | None = scientific_handler or (
+            deep_learning_handler_factory if operation_id in DEEP_LEARNING_OPERATIONS else None
+        )
+        if template.implementation_module and template.implementation_callable:
+            operation_handler = local_callable_factory(
+                template.implementation_module,
+                template.implementation_callable,
+            )
+        # Backend metadata is discoverable before it is executable.  Only
+        # contract-tested Cedalion bindings receive runtime handlers; an
+        # unverified wrapper must fail the compile gate instead of becoming
+        # executable merely because the catalog names a backend method.
+        declared_backend_handlers = dict(verified_backend_handlers)
+        registry.register(
+            OperationSpec(
+                operation_id=operation_id,
+                category=str(template.category.value),
+                input_schemas=input_schemas,
+                output_schemas=output_schemas,
+                capabilities=list(template.required_capabilities),
+                execution_scope=scope,
+                supported_backends=[template.backend_binding.backend_id] if template.backend_binding else [],
+                description=template.description,
+                allow_reviewed_noop=operation_id == "study_design",
+                handler_factory=(reviewed_noop_factory if operation_id == "study_design" else operation_handler),
+                backend_handler_factories=(
+                    declared_backend_handlers
+                    or ({"core": reviewed_noop_factory} if operation_id == "study_design" else {})
+                    or ({"mne_nirs": operation_handler} if operation_handler else {})
+                ),
+                contract_variants={
+                    template.template_id: {
+                        "input_schemas": input_schemas,
+                        "output_schemas": output_schemas,
+                    }
+                },
             )
         )
 

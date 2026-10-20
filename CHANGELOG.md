@@ -1,6 +1,339 @@
 # Changelog
 
+## [Unreleased] - 2026-10-20
+
+### Reference compatibility updates
+
+- Bind asynchronous UI results and progress events to their project and request
+  generation, including revisited projects and edits made during pending requests.
+- Require the Flow ETag in `If-Match` for HTTP saves, persist version comparisons
+  under the project write lock, and preserve conflicting drafts for download or reload.
+- Export standard SNIRF landmarks and explicit coordinate-frame metadata with
+  millimetre/metre output support and floating-point optode coordinates.
+- Enforce the 10 MiB request limit against received bytes, including chunked requests.
+- Support NumPy 2 in cortical projection and processed-Hb matrix contractions;
+  align Python-specific dependency profiles for the MNE backend.
+- Align Cedalion wrappers with its pinned 26.5.1 API, check its MNE/NumPy
+  requirements, and reject incompatible mixed-backend plans before execution.
+- Read Brainstorm POS headpoint-only exports and NIRS MAT source/detector
+  coordinates correctly; preserve repeated-wavelength geometry and SCS landmarks.
+- Probe optional nested backend modules without executing parent packages, and
+  add synthetic Cedalion API and SNIRF roundtrip contracts.
+
+### Migration notes
+
+- HTTP Flow saves now require the quoted `ETag` returned by
+  `GET /api/projects/{id}/flow` in the `If-Match` header. Missing or malformed
+  conditions return 428; stale versions return 409. Preserve the local draft
+  before reloading and merging a conflicting saved Flow.
+- The MNE profile now requires MNE >=1.12.1,<1.13. Python 3.10 uses NumPy <2;
+  Python 3.11+ uses NumPy >=2.1. The default Conda environment now
+  requires Python 3.11+.
+- Install Cedalion 26.5.1 separately with `.[api,cedalion]` on Python 3.11/3.12.
+  Its MNE 1.9.x requirement conflicts with the current MNE-NIRS profile, so
+  mixed-profile Flows are rejected during compilation and execution.
+
+### Public source sync - 2026-10-20
+
+- Synchronize the code-only whitelist, generated OpenAPI contract, and bundled
+  WebUI while preserving repository-owned Git configuration and the policy of
+  no hosted CI/CD workflows. The package version remains 1.3.0; this sync does
+  not create a new release tag.
+- Include the local Playwright runner required by the public npm test command.
+- Normalize copied text and manifest hashes to LF line endings so a fresh Git
+  checkout verifies against the same public file inventory.
+- Update compatible locked frontend dependencies after the dependency audit.
+- Keep MNE on the verified 1.12 series after MNE 1.13.2 failed the millimetre
+  SNIRF landmark roundtrip check. Use a nonconstant synthetic signal in the SCI
+  serialization regression so unrelated SNR filter roundoff cannot change it.
+- Refresh the quick start, documentation index, API migration contract,
+  third-party notices, and generated release manifest.
+
+#### Validation for this sync
+
+- Public Python suite: 1,539 passed, 7 skipped on Python 3.12.14, MNE 1.12.1,
+  and NumPy 2.5.4. Skips cover the uninstalled Cedalion/PyTorch backends and
+  five external-data scenarios. Other Python versions and the separate
+  Cedalion environment were not exercised in this sync.
+- Ruff and release-version consistency passed. Core mypy checked 254 source
+  files and the MNE profile checked 9, using `--python-version 3.12` to match
+  the installed NumPy type stubs.
+- All 37 WebUI unit tests, TypeScript checking, and the development-mode Vite
+  build passed. Chromium passed 13 end-to-end tests using a locally installed
+  browser executable. Firefox/WebKit were not run successfully because their
+  matching browser binaries were unavailable locally.
+- The generated OpenAPI contract and WebUI types match the running API.
+- Wheel and sdist builds passed package-content checks. An isolated wheel
+  installation passed CLI help, demo Flow validation, schema validation,
+  API health, registry loading, and bundled WebUI/static-asset checks.
+- Direct dependency license/notice checks passed. The installed Python
+  environment and locked npm dependencies reported no known vulnerabilities.
+- The 568-file whitelist, English-only and generic-naming gates, preserved Git
+  configuration, Markdown links, and normalized release-manifest hashes passed
+  the public-tree audit. No hosted CI/CD workflow is shipped.
+
+### Added
+
+- Added Python NFRI spherical anatomical labeling for four atlas tables, with
+  original channel IDs, explicit radius selection, complete overlap fractions
+  and JSON/CSV exports; documented the NIRS-SPM-specific reconstruction roadmap
+  and differences from existing generic scientific handlers.
+- Added Python NIRS-SPM spatial registration routes for NFRI without MRI,
+  Horn alignment with an existing MRI normalization transform, and declared
+  direct MNI coordinates, with native-coordinate exports and source-output
+  comparisons for 34 NFRI and 24 MRI channels.
+- Started the post-release evidence-system E0 implementation with versioned
+  source/claim/event/snapshot contracts, enumerated reason codes and role
+  boundaries, an append-only hash-chained Evidence Store, atomic QA-gated
+  snapshot publication and rollback verification, and conservative dry-run
+  CSV migration. The migration regression accounts for all 3,222 packaged
+  links and keeps every unreviewed legacy record in `needs_repair`.
+- Added a generic vendor-processed Hb branch composed from eight MethodAtoms,
+  including strict manifest discovery, event ingestion, time regularization,
+  reusable design compilation, first-level solving, full contrasts, derivative
+  output, and release-acceptance evidence.
+- Added `docs/specs/vendor_processed_hb_analysis.md` and public CLI guidance for
+  the experimental processed-Hb workflow.
+- Added a case-insensitive public naming gate for filenames and UTF-8 content,
+  with regression tests and policy requirements in `PUBLIC_SYNC_SPEC.md`.
+- Removed dataset-specific real-data benchmark scripts, configurations, and
+  fixtures from the public synchronization whitelist; public examples now use
+  domain-neutral data paths.
+
+### Changed
+
+- Completed the processed-Hb public-contract generalization by replacing the
+  residual study-specific paired-record field with `paired_record_id` and the
+  fixed-count model label with `EVENT-SERIES`.
+- Made the public sync tree self-contained for the documented processed-Hb CLI
+  while explicitly excluding only development tests that require private
+  `outputs/` artifacts or internal audit tools.
+- Limited the release license policy gate to declared direct dependencies, as
+  documented, while allowing uninstalled optional dependencies only when they
+  are explicitly covered by `THIRD_PARTY_NOTICES.md`.
+- Removed the hard-coded claim that revision-specific browser and vulnerability
+  gates had passed from the readiness inventory.
+- Generalized processed-Hb dataset, preset, operation, identity, and model IDs
+  so they no longer encode a particular project, intervention, condition
+  sequence, clinical indication, or analysis freeze.
+- Removed research-specific literature records and their evidence links from
+  the bundled MethodAtom library, and normalized non-portable evidence paths.
+- Rebuilt packaged WebUI assets after the identifier changes.
+- Made the Shimadzu OMM preset generic and canonical across both preset APIs;
+  recording-specific condition values now come only from parsed input headers.
+- Added Python-version markers so Python 3.13 resolves to NumPy 2.1 or newer.
+
+### Fixed
+
+- Removed the public processed-Hb split command's dependency on excluded
+  development modules and replaced private-data tests with synthetic fixtures.
+- Made Shimadzu layout parsing fail closed for proprietary or malformed binary
+  files instead of inventing wavelengths or channel geometry.
+- Kept Shimadzu Applied Voltage and Amp. Gain rows separate and reject
+  ambiguous, conflicting, or count-mismatched condition metadata.
+- Applied the shared macOS metadata filter to source, atom, inventory, package,
+  output-manifest, and governance scanners used on AppleDouble-producing disks.
+- Replaced warning-prone matrix products and pseudoinverse reconstruction with
+  finite-checked contractions for Python 3.13 numerical compatibility.
+- Restored ASCII-safe package-verifier output and all Ruff/layered-mypy gates.
+
+### Previous validation - 2026-08-31
+
+- Development Python suite: 1,449 passed, 3 skipped.
+- Clean public Python suite: 1,429 passed, 13 skipped.
+- Ruff and the core/MNE mypy profiles passed.
+- WebUI unit tests: 26 passed; production build and locked npm dependency audit
+  passed with 0 vulnerabilities.
+- Playwright Chromium/Firefox/WebKit matrix: 36 passed, 1 opt-in real-data
+  scenario skipped.
+- Rebuilt wheel and sdist passed package-content checks, isolated wheel
+  installation, CLI smoke, API health, packaged registry, and static-asset
+  black-box checks.
+- Public synchronization dry-run, English-only gate, generic naming gate, and
+  full-repository prohibited-term scan passed.
+- Python and npm dependency audits reported no known vulnerabilities.
+
+## [1.3.0] - 2026-08-28
+
+### Added
+
+- Added evidence-readiness contracts and deterministic recommendation decision
+  persistence with explicit re-evaluation and provenance anchors.
+- Added a reproducible 3,222-row evidence inventory, a five-slot claim repair
+  queue, source-locator accessibility checks, and fail-closed evidence-mode
+  decision construction that cannot produce a best recommendation before
+  calibration.
+
+### Changed
+
+- Completed the v1.3.0 recommendation-system engineering layer: deterministic
+  candidate decisions, method/execution checks, immutable persistence, API and
+  package provenance, WebUI explanations, and user confirmation are released
+  through static/shadow/fallback paths.
+- Kept the evidence system as a separate follow-up workstream. Evidence-driven
+  ranking remains disabled until claim review, calibration, and holdout gates
+  are completed; this does not affect Flow analysis execution.
+
+### Validation
+
+- v1.3.0 RC readiness audit passed with 10 checks and zero release blockers.
+- P6 calibration/holdout validation is decoupled from Flow analysis; absent
+  annotation data is reported as `unverified` and remains a post-release task.
+- Full Python suite: 1,412 passed, 2 skipped; Ruff, package, license/notice,
+  pip-audit, npm-audit, OpenAPI, and WebUI unit/build gates passed.
+- Complete Playwright matrix passed across Chromium, Firefox, and WebKit
+  (`36 passed, 1 skipped`); the skipped test is the opt-in real-data scenario.
+
+## [1.2.5] - 2026-08-23
+
+### Changed
+
+- Reconciled development and public release metadata after v1.2.4 so future
+  clean synchronizations preserve the published version history instead of
+  reverting public version declarations.
+- Regenerated the public release manifest from the explicit 433-file
+  whitelist and reviewed all required public Markdown for the English-only
+  release policy.
+
+### Validation
+
+- Development suite: 1,299 passed, 2 skipped.
+- Clean public suite: 1,288 passed, 13 skipped.
+- Ruff passed for `cli.py fnirs_flow tests scripts tools`.
+- WebUI unit tests: 24 passed; development build passed.
+- `npm audit --audit-level=moderate`: 0 vulnerabilities.
+- Public release dry-run, clean synchronization, forbidden-path audit,
+  English-only scan, and release-version consistency checks passed.
+
+## [1.2.4] - 2026-08-23
+
+### Fixed
+
+- Corrected MethodAtom execution semantics and backend contracts across the
+  MNE-NIRS adapter, QC operations, filtering, motion correction, ROI output,
+  and compile-gate backend validation.
+- Added executable scientific and deep-learning MethodAtom handlers and
+  synchronized the public MethodAtom evidence, parameter, slot, risk, and
+  reporting assets.
+- Added the public release validation coverage for the synchronized handlers
+  and evidence-library assets.
+
+### Validation
+
+- Public Python suite: 1,287 passed, 13 skipped.
+- Stratified numerical comparison: 9 runs and 81 operation checks
+  passed within `rtol=1e-10`, `atol=1e-12`.
+- All completed real-data comparisons: 55 runs and 495 operation checks passed
+  within the same tolerances.
+- Independently installed wheel black-box checks passed.
+
+## [1.2.3] - 2026-08-21
+
+### Fixed
+
+- Corrected run-scope signal routing so design matrices and other typed
+  analysis outputs no longer create false Raw-data fan-in conflicts at GLM
+  joins.
+- Ensured failed atoms always finalize their run as failed, including with
+  `--no-continue-on-failure`; CLI execution now also returns nonzero when runs
+  are skipped because their data paths cannot be resolved.
+- Added `discover --data-root`, normalized BIDS-prefixed execution filters,
+  preserved explicit empty-ROI warnings, and made backend status output safe
+  for non-UTF-8 Windows consoles.
+
+### Validation
+
+- Full development suite: `1256 passed, 2 skipped`.
+- Clean public suite: `1245 passed, 13 skipped`.
+- Public WebUI: 24 unit tests passed; development build and npm audit passed
+  with 0 known vulnerabilities.
+- Wheel and sdist builds passed package-content checks; the independently
+  installed wheel passed the API, schema, WebUI-resource, and MethodAtom
+  black-box checks.
+- Installed-wheel BIDS-NIRS tapping acceptance: 5 successful runs, 0 failed,
+  0 skipped.
+
+## [1.2.2] - 2026-08-21
+
+This release records the current synchronized development and public trees.
+
+### Release metadata
+
+- Project version is `1.2.2` across Python, WebUI, API metadata, and public documentation.
+- Public release synchronization and English-only documentation checks passed.
+- Repository-hosted CI/CD workflows have been removed. Release validation is
+  run locally, and verified distributions are published manually to GitHub
+  Releases.
+
+### Verified - 2026-08-21 Public Sync
+
+- Clean public tree: `1235 passed, 13 skipped` with pytest.
+- `ruff check cli.py fnirs_flow tests scripts tools`: passed.
+- WebUI unit tests: 24 passed.
+- WebUI production build: passed.
+- `npm audit`: 0 known vulnerabilities.
+- Public release dry-run, forbidden-path audit, English-only scan, local
+  Markdown link check, and all 422 manifest hash checks passed.
+
+### Added
+
+- Validated `FNIRS_RUN_WORKERS`, `FNIRS_BLAS_THREADS`,
+  `FNIRS_PARALLEL_BACKEND`, and `FNIRS_MEMORY_BUDGET_MB` settings with effective
+  CPU/memory admission, runtime native-thread limits, and audit metadata.
+- Spawn-safe, opt-in run process backend with scalar/path-only worker contracts,
+  deterministic input-order aggregation, API-thread coverage, cooperative
+  cancellation polling, and no post-start serial retry.
+- Deterministic execution benchmark runner and CI artifact upload.
+- ADR-0006 read-migrate/canonical-write policy for legacy Flow/DAG fields.
+
+### Changed
+
+- Removed the public GitHub Actions CI and release workflows; local release
+  checks remain available under `tools/release/`.
+- Updated the public documentation index and release notices so every shipped
+  document is self-contained, English-only, and limited to files present in the
+  public release tree.
+- Participant-table and group-statistics implementations now live behind their
+  dedicated modules; `data.participants` is a deprecated re-export facade.
+- MNE preprocessing and first-level analysis implementations now live behind
+  stage-specific modules; `mne_nirs_steps` is a deprecated re-export facade.
+- IIR filtering is vectorized across channels.
+- Group permutations use deterministic `SeedSequence` streams, reuse invariant
+  matrix inverses, expose seed/chunk/execution audit fields, and check
+  cancellation at chunk boundaries.
+- Registry CSV loading rejects missing and duplicate MethodAtom IDs.
+
+### Verified
+
+- Full suite (`1212 passed, 2 skipped`), Ruff, core mypy (`170` files), and
+  MNE mypy (`9` files) passed.
+- CPU-bound four-run benchmark, three-run medians: `9.03 s` serial vs `4.74 s`
+  with four processes (`1.90x`), with identical result digests.
+- Real two-run SNIRF serial/process orchestration matched status, artifact
+  identity/type/checksum, atom status, and numerical result tables.
+- DAG-layer parallelism remains disabled because run-level processing removes
+  the measured bottleneck and small workloads regress under extra scheduling.
+
+## [1.2.1] - 2026-08-19
+
+- Synchronized the development and public release trees at version `1.2.1`.
+- Added public CI gates for architecture, runtime, generated contracts,
+  packaging, security, licenses, WebUI, browser tests, and release versions.
+- Added verified-distribution publishing from version tags to GitHub Releases.
+
 ## [1.2.0] - 2026-07-15
+
+### Verified — 2026-08-15 Public Sync
+
+- Clean public tree `pytest -q`: 1149 passed, 11 skipped
+- Development tree `pytest -q`: 1158 passed, 2 skipped; nine additional passes use excluded local real-data fixtures
+- `ruff check cli.py fnirs_flow tests scripts`: passed
+- `npm run test:unit`: 22 passed
+- `npm run build`: passed with the existing Vite chunk-size warning
+- Public release English-only gate: passed across all 287 whitelisted source files
+- Public release manifest self-check: all copied and generated file hashes matched
+- CI covers Python 3.10–3.13; Python 3.10 resolves MNE below 1.13
+- `npm audit --audit-level=moderate`: 0 vulnerabilities after compatible lockfile updates
 
 ### Added — 2026-07-18 Release Convergence
 
@@ -70,7 +403,7 @@ Status: stable for the 1.2.0 release line; semantic merge remains deferred.
 ### Changed
 
 - Version boundary: v1.1.1 tag created at commit 6104137b
-- Version finalized as 1.2.0 after FlowVCS, AI Draft Review, package rerun, and ds007738 gates passed
+- Version finalized as 1.2.0 after FlowVCS, AI Draft Review, package rerun, and real-data gates passed
 
 ### Fixed
 
@@ -133,7 +466,7 @@ Status: stable for the 1.2.0 release line; semantic merge remains deferred.
 
 #### Scientific Reproducibility (RC-4)
 - Three-entry-point consistency (CLI, API, WebUI)
-- ds007738 dataset reproducibility tests passing
+- Real-data dataset reproducibility tests passing
 - RC checklist, upgrade guide, rollback guide, and known limitations documentation
 
 #### Type Safety
@@ -145,7 +478,7 @@ Status: stable for the 1.2.0 release line; semantic merge remains deferred.
 
 - The 2026-07-14 correctness pass fixed project URI parsing and traversal safety, made project listing genuinely lazy,
   replaced the invalid synthetic performance benchmark, and increased the final test baseline to 858 passed, 1 skipped.
-- A clean ds007738 export/import/relink/rerun compared 12,493 numeric elements with a maximum absolute difference
+- A clean export/import/relink/rerun compared 12,493 numeric elements with a maximum absolute difference
   of `6.404987651364991e-12` at `rtol=1e-8`, `atol=1e-10`.
 - Python and npm vulnerability audits finished with 0 known vulnerabilities. Pytest was raised to `>=9.0.3`
   after the initial scan detected `PYSEC-2026-1845` in the prior development environment.

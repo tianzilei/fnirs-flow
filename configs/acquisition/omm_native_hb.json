@@ -1,0 +1,839 @@
+{
+  "schema_version": "0.1.0",
+  "flow_id": "omm_native_hb",
+  "name": "Omm Native Hb",
+  "description": "Configure file paths and required optical or coordinate inputs before execution.",
+  "flow_atoms": [
+    {
+      "id": "omm_reader",
+      "atom_type": "omm_reader",
+      "template_id": "omm_reader",
+      "operation": "omm_reader",
+      "description": "OMM Acquisition Reader",
+      "reference": "Verified OMM format 11 and native profile; Brainstorm POS format; NIRS-SPM v4 r1",
+      "tags": [
+        "acquisition",
+        "optical",
+        "probe"
+      ],
+      "template_snapshot": {
+        "template_id": "omm_reader",
+        "name": "OMM Acquisition Reader",
+        "category": "data",
+        "atom_type": "omm_reader",
+        "operation": "omm_reader",
+        "description": "OMM Acquisition Reader",
+        "default_config": {
+          "path": "",
+          "sidecar_policy": "auto",
+          "event_time_source": "ext",
+          "inf_path": "",
+          "ext_path": "",
+          "pat_path": "",
+          "csv_path": ""
+        },
+        "parameter_options": {
+          "sidecar_policy": [
+            "auto",
+            "explicit",
+            "none"
+          ],
+          "event_time_source": [
+            "ext",
+            "flags",
+            "none"
+          ]
+        },
+        "parameter_specs": {
+          "path": {
+            "type": "text",
+            "control": "path",
+            "description": ""
+          },
+          "sidecar_policy": {
+            "type": "text",
+            "control": "select",
+            "description": ""
+          },
+          "event_time_source": {
+            "type": "text",
+            "control": "select",
+            "description": ""
+          },
+          "inf_path": {
+            "type": "text",
+            "control": "path",
+            "description": ""
+          },
+          "ext_path": {
+            "type": "text",
+            "control": "path",
+            "description": ""
+          },
+          "pat_path": {
+            "type": "text",
+            "control": "path",
+            "description": ""
+          },
+          "csv_path": {
+            "type": "text",
+            "control": "path",
+            "description": ""
+          }
+        },
+        "metadata": {},
+        "ports": [
+          {
+            "name": "file",
+            "direction": "in",
+            "schema": "FilePath",
+            "required": false,
+            "contract": {
+              "allowed_statuses": [],
+              "blocked_statuses": [],
+              "required_config_keys": [],
+              "required_metadata_keys": []
+            }
+          },
+          {
+            "name": "signal",
+            "direction": "out",
+            "schema": "RawData",
+            "required": true,
+            "contract": {
+              "allowed_statuses": [],
+              "blocked_statuses": [],
+              "required_config_keys": [],
+              "required_metadata_keys": []
+            }
+          },
+          {
+            "name": "mapping",
+            "direction": "out",
+            "schema": "MeasurementMapping",
+            "required": true,
+            "contract": {
+              "allowed_statuses": [],
+              "blocked_statuses": [],
+              "required_config_keys": [],
+              "required_metadata_keys": []
+            }
+          },
+          {
+            "name": "events",
+            "direction": "out",
+            "schema": "EventsTable",
+            "required": true,
+            "contract": {
+              "allowed_statuses": [],
+              "blocked_statuses": [],
+              "required_config_keys": [],
+              "required_metadata_keys": []
+            }
+          },
+          {
+            "name": "wavelengths",
+            "direction": "out",
+            "schema": "Wavelengths",
+            "required": true,
+            "contract": {
+              "allowed_statuses": [],
+              "blocked_statuses": [],
+              "required_config_keys": [],
+              "required_metadata_keys": []
+            }
+          }
+        ],
+        "origin": "builtin",
+        "evidence_refs": [
+          "acquisition:omm_reader"
+        ],
+        "reference": "Verified OMM format 11 and native profile; Brainstorm POS format; NIRS-SPM v4 r1",
+        "tags": [
+          "acquisition",
+          "optical",
+          "probe"
+        ],
+        "dependency_profile_id": "optical-acquisition-1",
+        "required_capabilities": [],
+        "dependency_optional": false,
+        "implementation_module": "fnirs_flow.execution.acquisition_handlers",
+        "implementation_callable": "omm_reader",
+        "implementation_status": "implemented",
+        "capability_manifest": {
+          "allowed_operations": [
+            "omm_reader"
+          ],
+          "file_access": [],
+          "network": false,
+          "shell": false,
+          "dependencies": []
+        }
+      },
+      "evidence_refs": [
+        "acquisition:omm_reader"
+      ],
+      "category": "data",
+      "origin": "builtin",
+      "position": {
+        "x": 0.0,
+        "y": 0.0
+      },
+      "config": {
+        "path": "",
+        "sidecar_policy": "auto",
+        "event_time_source": "ext",
+        "inf_path": "",
+        "ext_path": "",
+        "pat_path": "",
+        "csv_path": ""
+      },
+      "ports": [
+        {
+          "name": "file",
+          "direction": "in",
+          "schema": "FilePath",
+          "required": false,
+          "contract": {
+            "allowed_statuses": [],
+            "blocked_statuses": [],
+            "required_config_keys": [],
+            "required_metadata_keys": []
+          }
+        },
+        {
+          "name": "signal",
+          "direction": "out",
+          "schema": "RawData",
+          "required": true,
+          "contract": {
+            "allowed_statuses": [],
+            "blocked_statuses": [],
+            "required_config_keys": [],
+            "required_metadata_keys": []
+          }
+        },
+        {
+          "name": "mapping",
+          "direction": "out",
+          "schema": "MeasurementMapping",
+          "required": true,
+          "contract": {
+            "allowed_statuses": [],
+            "blocked_statuses": [],
+            "required_config_keys": [],
+            "required_metadata_keys": []
+          }
+        },
+        {
+          "name": "events",
+          "direction": "out",
+          "schema": "EventsTable",
+          "required": true,
+          "contract": {
+            "allowed_statuses": [],
+            "blocked_statuses": [],
+            "required_config_keys": [],
+            "required_metadata_keys": []
+          }
+        },
+        {
+          "name": "wavelengths",
+          "direction": "out",
+          "schema": "Wavelengths",
+          "required": true,
+          "contract": {
+            "allowed_statuses": [],
+            "blocked_statuses": [],
+            "required_config_keys": [],
+            "required_metadata_keys": []
+          }
+        }
+      ],
+      "adapter_bindings": [],
+      "dependency_profile_id": "optical-acquisition-1",
+      "required_capabilities": [],
+      "dependency_optional": false,
+      "execution_scope": "run",
+      "references": [],
+      "execution_trust_level": "builtin_managed",
+      "capability_manifest": {
+        "allowed_operations": [
+          "omm_reader"
+        ],
+        "file_access": [],
+        "network": false,
+        "shell": false,
+        "dependencies": []
+      },
+      "readiness_status": "not_configured",
+      "execution_status": "not_run",
+      "security_status": "trusted",
+      "state_contract": {
+        "ingress": {
+          "allowed_statuses": [],
+          "blocked_statuses": [],
+          "required_config_keys": [],
+          "required_metadata_keys": []
+        },
+        "egress": {
+          "allowed_statuses": [],
+          "blocked_statuses": [],
+          "required_config_keys": [],
+          "required_metadata_keys": []
+        }
+      },
+      "metadata": {
+        "template_id": "omm_reader",
+        "evidence_refs": [
+          "acquisition:omm_reader"
+        ]
+      }
+    },
+    {
+      "id": "dark_current_correction",
+      "atom_type": "dark_current_correction",
+      "template_id": "dark_current_correction",
+      "operation": "dark_current_correction",
+      "description": "Dark Current Correction",
+      "reference": "Verified OMM format 11 and native profile; Brainstorm POS format; NIRS-SPM v4 r1",
+      "tags": [
+        "acquisition",
+        "optical",
+        "probe"
+      ],
+      "template_snapshot": {
+        "template_id": "dark_current_correction",
+        "name": "Dark Current Correction",
+        "category": "preprocessing",
+        "atom_type": "dark_current_correction",
+        "operation": "dark_current_correction",
+        "description": "Dark Current Correction",
+        "default_config": {},
+        "parameter_options": {},
+        "parameter_specs": {},
+        "metadata": {},
+        "ports": [
+          {
+            "name": "signal",
+            "direction": "in",
+            "schema": "RawData",
+            "required": true,
+            "contract": {
+              "allowed_statuses": [],
+              "blocked_statuses": [],
+              "required_config_keys": [],
+              "required_metadata_keys": []
+            }
+          },
+          {
+            "name": "signal",
+            "direction": "out",
+            "schema": "RawData",
+            "required": true,
+            "contract": {
+              "allowed_statuses": [],
+              "blocked_statuses": [],
+              "required_config_keys": [],
+              "required_metadata_keys": []
+            }
+          }
+        ],
+        "origin": "builtin",
+        "evidence_refs": [
+          "acquisition:dark_current_correction"
+        ],
+        "reference": "Verified OMM format 11 and native profile; Brainstorm POS format; NIRS-SPM v4 r1",
+        "tags": [
+          "acquisition",
+          "optical",
+          "probe"
+        ],
+        "dependency_profile_id": "optical-acquisition-1",
+        "required_capabilities": [],
+        "dependency_optional": false,
+        "implementation_module": "fnirs_flow.execution.acquisition_handlers",
+        "implementation_callable": "dark_current_correction",
+        "implementation_status": "implemented",
+        "capability_manifest": {
+          "allowed_operations": [
+            "dark_current_correction"
+          ],
+          "file_access": [],
+          "network": false,
+          "shell": false,
+          "dependencies": []
+        }
+      },
+      "evidence_refs": [
+        "acquisition:dark_current_correction"
+      ],
+      "category": "preprocessing",
+      "origin": "builtin",
+      "position": {
+        "x": 240.0,
+        "y": 180.0
+      },
+      "config": {},
+      "ports": [
+        {
+          "name": "signal",
+          "direction": "in",
+          "schema": "RawData",
+          "required": true,
+          "contract": {
+            "allowed_statuses": [],
+            "blocked_statuses": [],
+            "required_config_keys": [],
+            "required_metadata_keys": []
+          }
+        },
+        {
+          "name": "signal",
+          "direction": "out",
+          "schema": "RawData",
+          "required": true,
+          "contract": {
+            "allowed_statuses": [],
+            "blocked_statuses": [],
+            "required_config_keys": [],
+            "required_metadata_keys": []
+          }
+        }
+      ],
+      "adapter_bindings": [],
+      "dependency_profile_id": "optical-acquisition-1",
+      "required_capabilities": [],
+      "dependency_optional": false,
+      "execution_scope": "run",
+      "references": [],
+      "execution_trust_level": "builtin_managed",
+      "capability_manifest": {
+        "allowed_operations": [
+          "dark_current_correction"
+        ],
+        "file_access": [],
+        "network": false,
+        "shell": false,
+        "dependencies": []
+      },
+      "readiness_status": "not_configured",
+      "execution_status": "not_run",
+      "security_status": "trusted",
+      "state_contract": {
+        "ingress": {
+          "allowed_statuses": [],
+          "blocked_statuses": [],
+          "required_config_keys": [],
+          "required_metadata_keys": []
+        },
+        "egress": {
+          "allowed_statuses": [],
+          "blocked_statuses": [],
+          "required_config_keys": [],
+          "required_metadata_keys": []
+        }
+      },
+      "metadata": {
+        "template_id": "dark_current_correction",
+        "evidence_refs": [
+          "acquisition:dark_current_correction"
+        ]
+      }
+    },
+    {
+      "id": "shimadzu_native_hb",
+      "atom_type": "shimadzu_native_hb",
+      "template_id": "shimadzu_native_hb",
+      "operation": "shimadzu_native_hb",
+      "description": "Shimadzu Native Hb Reproduction",
+      "reference": "Verified OMM format 11 and native profile; Brainstorm POS format; NIRS-SPM v4 r1",
+      "tags": [
+        "acquisition",
+        "optical",
+        "probe"
+      ],
+      "template_snapshot": {
+        "template_id": "shimadzu_native_hb",
+        "name": "Shimadzu Native Hb Reproduction",
+        "category": "preprocessing",
+        "atom_type": "shimadzu_native_hb",
+        "operation": "shimadzu_native_hb",
+        "description": "Shimadzu Native Hb Reproduction",
+        "default_config": {},
+        "parameter_options": {},
+        "parameter_specs": {},
+        "metadata": {},
+        "ports": [
+          {
+            "name": "signal",
+            "direction": "in",
+            "schema": "RawData",
+            "required": true,
+            "contract": {
+              "allowed_statuses": [],
+              "blocked_statuses": [],
+              "required_config_keys": [],
+              "required_metadata_keys": []
+            }
+          },
+          {
+            "name": "haemoglobin",
+            "direction": "out",
+            "schema": "HaemoglobinPathlengthData",
+            "required": true,
+            "contract": {
+              "allowed_statuses": [],
+              "blocked_statuses": [],
+              "required_config_keys": [],
+              "required_metadata_keys": []
+            }
+          }
+        ],
+        "origin": "builtin",
+        "evidence_refs": [
+          "acquisition:shimadzu_native_hb"
+        ],
+        "reference": "Verified OMM format 11 and native profile; Brainstorm POS format; NIRS-SPM v4 r1",
+        "tags": [
+          "acquisition",
+          "optical",
+          "probe"
+        ],
+        "dependency_profile_id": "optical-acquisition-1",
+        "required_capabilities": [],
+        "dependency_optional": false,
+        "implementation_module": "fnirs_flow.execution.acquisition_handlers",
+        "implementation_callable": "shimadzu_native_hb",
+        "implementation_status": "implemented",
+        "capability_manifest": {
+          "allowed_operations": [
+            "shimadzu_native_hb"
+          ],
+          "file_access": [],
+          "network": false,
+          "shell": false,
+          "dependencies": []
+        }
+      },
+      "evidence_refs": [
+        "acquisition:shimadzu_native_hb"
+      ],
+      "category": "preprocessing",
+      "origin": "builtin",
+      "position": {
+        "x": 480.0,
+        "y": 360.0
+      },
+      "config": {},
+      "ports": [
+        {
+          "name": "signal",
+          "direction": "in",
+          "schema": "RawData",
+          "required": true,
+          "contract": {
+            "allowed_statuses": [],
+            "blocked_statuses": [],
+            "required_config_keys": [],
+            "required_metadata_keys": []
+          }
+        },
+        {
+          "name": "haemoglobin",
+          "direction": "out",
+          "schema": "HaemoglobinPathlengthData",
+          "required": true,
+          "contract": {
+            "allowed_statuses": [],
+            "blocked_statuses": [],
+            "required_config_keys": [],
+            "required_metadata_keys": []
+          }
+        }
+      ],
+      "adapter_bindings": [],
+      "dependency_profile_id": "optical-acquisition-1",
+      "required_capabilities": [],
+      "dependency_optional": false,
+      "execution_scope": "run",
+      "references": [],
+      "execution_trust_level": "builtin_managed",
+      "capability_manifest": {
+        "allowed_operations": [
+          "shimadzu_native_hb"
+        ],
+        "file_access": [],
+        "network": false,
+        "shell": false,
+        "dependencies": []
+      },
+      "readiness_status": "not_configured",
+      "execution_status": "not_run",
+      "security_status": "trusted",
+      "state_contract": {
+        "ingress": {
+          "allowed_statuses": [],
+          "blocked_statuses": [],
+          "required_config_keys": [],
+          "required_metadata_keys": []
+        },
+        "egress": {
+          "allowed_statuses": [],
+          "blocked_statuses": [],
+          "required_config_keys": [],
+          "required_metadata_keys": []
+        }
+      },
+      "metadata": {
+        "template_id": "shimadzu_native_hb",
+        "evidence_refs": [
+          "acquisition:shimadzu_native_hb"
+        ]
+      }
+    },
+    {
+      "id": "write_nirs_spm",
+      "atom_type": "write_nirs_spm",
+      "template_id": "write_nirs_spm",
+      "operation": "write_nirs_spm",
+      "description": "Write Classic NIRS-SPM Hb",
+      "reference": "Verified OMM format 11 and native profile; Brainstorm POS format; NIRS-SPM v4 r1",
+      "tags": [
+        "acquisition",
+        "optical",
+        "probe"
+      ],
+      "template_snapshot": {
+        "template_id": "write_nirs_spm",
+        "name": "Write Classic NIRS-SPM Hb",
+        "category": "export",
+        "atom_type": "write_nirs_spm",
+        "operation": "write_nirs_spm",
+        "description": "Write Classic NIRS-SPM Hb",
+        "default_config": {
+          "formats": [
+            "mat",
+            "txt"
+          ]
+        },
+        "parameter_options": {},
+        "parameter_specs": {
+          "formats": {
+            "type": "text-list",
+            "control": "text",
+            "description": ""
+          }
+        },
+        "metadata": {},
+        "ports": [
+          {
+            "name": "haemoglobin",
+            "direction": "in",
+            "schema": "HaemoglobinPathlengthData",
+            "required": false,
+            "contract": {
+              "allowed_statuses": [],
+              "blocked_statuses": [],
+              "required_config_keys": [],
+              "required_metadata_keys": []
+            }
+          },
+          {
+            "name": "concentration",
+            "direction": "in",
+            "schema": "HaemoglobinData",
+            "required": false,
+            "contract": {
+              "allowed_statuses": [],
+              "blocked_statuses": [],
+              "required_config_keys": [],
+              "required_metadata_keys": []
+            }
+          },
+          {
+            "name": "files",
+            "direction": "out",
+            "schema": "ExportFiles",
+            "required": true,
+            "contract": {
+              "allowed_statuses": [],
+              "blocked_statuses": [],
+              "required_config_keys": [],
+              "required_metadata_keys": []
+            }
+          }
+        ],
+        "origin": "builtin",
+        "evidence_refs": [
+          "acquisition:write_nirs_spm"
+        ],
+        "reference": "Verified OMM format 11 and native profile; Brainstorm POS format; NIRS-SPM v4 r1",
+        "tags": [
+          "acquisition",
+          "optical",
+          "probe"
+        ],
+        "dependency_profile_id": "optical-acquisition-1",
+        "required_capabilities": [],
+        "dependency_optional": false,
+        "implementation_module": "fnirs_flow.execution.acquisition_handlers",
+        "implementation_callable": "write_nirs_spm",
+        "implementation_status": "implemented",
+        "capability_manifest": {
+          "allowed_operations": [
+            "write_nirs_spm"
+          ],
+          "file_access": [],
+          "network": false,
+          "shell": false,
+          "dependencies": []
+        }
+      },
+      "evidence_refs": [
+        "acquisition:write_nirs_spm"
+      ],
+      "category": "export",
+      "origin": "builtin",
+      "position": {
+        "x": 720.0,
+        "y": 0.0
+      },
+      "config": {
+        "formats": [
+          "mat",
+          "txt"
+        ]
+      },
+      "ports": [
+        {
+          "name": "haemoglobin",
+          "direction": "in",
+          "schema": "HaemoglobinPathlengthData",
+          "required": false,
+          "contract": {
+            "allowed_statuses": [],
+            "blocked_statuses": [],
+            "required_config_keys": [],
+            "required_metadata_keys": []
+          }
+        },
+        {
+          "name": "concentration",
+          "direction": "in",
+          "schema": "HaemoglobinData",
+          "required": false,
+          "contract": {
+            "allowed_statuses": [],
+            "blocked_statuses": [],
+            "required_config_keys": [],
+            "required_metadata_keys": []
+          }
+        },
+        {
+          "name": "files",
+          "direction": "out",
+          "schema": "ExportFiles",
+          "required": true,
+          "contract": {
+            "allowed_statuses": [],
+            "blocked_statuses": [],
+            "required_config_keys": [],
+            "required_metadata_keys": []
+          }
+        }
+      ],
+      "adapter_bindings": [],
+      "dependency_profile_id": "optical-acquisition-1",
+      "required_capabilities": [],
+      "dependency_optional": false,
+      "execution_scope": "run",
+      "references": [],
+      "execution_trust_level": "builtin_managed",
+      "capability_manifest": {
+        "allowed_operations": [
+          "write_nirs_spm"
+        ],
+        "file_access": [],
+        "network": false,
+        "shell": false,
+        "dependencies": []
+      },
+      "readiness_status": "not_configured",
+      "execution_status": "not_run",
+      "security_status": "trusted",
+      "state_contract": {
+        "ingress": {
+          "allowed_statuses": [],
+          "blocked_statuses": [],
+          "required_config_keys": [],
+          "required_metadata_keys": []
+        },
+        "egress": {
+          "allowed_statuses": [],
+          "blocked_statuses": [],
+          "required_config_keys": [],
+          "required_metadata_keys": []
+        }
+      },
+      "metadata": {
+        "template_id": "write_nirs_spm",
+        "evidence_refs": [
+          "acquisition:write_nirs_spm"
+        ]
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "omm_native_hb-e0",
+      "source": "omm_reader",
+      "target": "dark_current_correction",
+      "source_handle": "signal",
+      "target_handle": "signal",
+      "metadata": {},
+      "schema_version": "0.1.0"
+    },
+    {
+      "id": "omm_native_hb-e1",
+      "source": "dark_current_correction",
+      "target": "shimadzu_native_hb",
+      "source_handle": "signal",
+      "target_handle": "signal",
+      "metadata": {},
+      "schema_version": "0.1.0"
+    },
+    {
+      "id": "omm_native_hb-e2",
+      "source": "shimadzu_native_hb",
+      "target": "write_nirs_spm",
+      "source_handle": "haemoglobin",
+      "target_handle": "haemoglobin",
+      "metadata": {},
+      "schema_version": "0.1.0"
+    }
+  ],
+  "adapter_registry": [],
+  "metadata": {
+    "created_at": "",
+    "modified_at": "",
+    "author": "",
+    "tags": [],
+    "order_policy": {
+      "allow_order_violations": false,
+      "allow_empty_edges": false
+    },
+    "checklist": {}
+  },
+  "data_semantics": {
+    "branch": "raw_intensity_or_snirf",
+    "signal_level": "raw_intensity_or_snirf",
+    "absolute_unit_verified": false
+  },
+  "solver": {
+    "requested": "ols",
+    "fallback_policy": "forbid",
+    "confirmatory": false
+  },
+  "processed_hb": {}
+}

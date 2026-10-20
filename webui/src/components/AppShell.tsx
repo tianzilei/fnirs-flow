@@ -19,8 +19,8 @@ import {
   X,
 } from 'lucide-react';
 import { useStore } from '../store';
-import { subscribeProgress } from '../api/client';
 import type { Project } from '../api/client';
+import { selectProjectStatus } from '../features/project/projectStatus';
 
 type NavId = 'projects' | 'flow' | 'atoms' | 'data' | 'checks' | 'runs' | 'results' | 'compile' | 'package' | 'import' | 'system';
 
@@ -55,11 +55,12 @@ export function AppShell() {
   const loading = useStore((s) => s.loading);
   const error = useStore((s) => s.error);
   const clearError = useStore((s) => s.clearError);
-  const status = useStore(useShallow((s) => s.projectStatus()));
+  const status = useStore(useShallow(selectProjectStatus));
   const saveFlow = useStore((s) => s.saveFlow);
   const validate = useStore((s) => s.validate);
   const compile = useStore((s) => s.compile);
   const execute = useStore((s) => s.execute);
+  const subscribeExecutionProgress = useStore((s) => s.subscribeExecutionProgress);
   const readOnly = useStore((s) => s.importStatus?.read_only ?? false);
 
   // Auto-load project when URL has :id
@@ -86,13 +87,8 @@ export function AppShell() {
   // Subscribe to SSE progress
   useEffect(() => {
     if (!project) return;
-    const unsubscribe = subscribeProgress(project.id, (event) => {
-      useStore.setState((prev) => ({
-        progressEvents: [...prev.progressEvents.slice(-50), event],
-      }));
-    });
-    return unsubscribe;
-  }, [project]);
+    return subscribeExecutionProgress(project.id);
+  }, [project, subscribeExecutionProgress]);
 
   const getActiveNav = useCallback((): NavId => {
     const path = location.pathname;
@@ -146,18 +142,17 @@ export function AppShell() {
   return (
     <div className="app shell">
       {!desktopViewport && (
-        <div className="mobile-unsupported" role="alert">
+        <div className="mobile-unsupported" role="status">
           <div>
-            <span className="mobile-unsupported-kicker">Desktop required</span>
-            <h1>Open fnirs-flow on a larger screen</h1>
+            <span className="mobile-unsupported-kicker">Compact view</span>
+            <strong>A larger screen is recommended for editing workflows.</strong>
             <p>
-              The workflow canvas, checklist, validation, and results tables require a desktop-width workspace.
+              Projects, runs, and results remain available here; some advanced canvas panels are collapsed.
             </p>
           </div>
         </div>
       )}
-      {desktopViewport && (
-        <>
+      <>
           <aside className="app-rail">
             <button className="brand-mark" onClick={() => navigate('/projects')} title="Projects">
               <FlaskConical size={20} />
@@ -274,8 +269,7 @@ export function AppShell() {
               <Outlet />
             </main>
           </section>
-        </>
-      )}
+      </>
     </div>
   );
 }

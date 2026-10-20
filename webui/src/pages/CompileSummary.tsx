@@ -1,8 +1,9 @@
-import { Layers, FileCode2, GitBranch, Hash } from 'lucide-react';
+import { Layers, FileCode2, GitBranch, RotateCw } from 'lucide-react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '../store';
 import { DagLayerPreview } from '../components/DagLayerPreview';
+import { selectProjectStatus } from '../features/project/projectStatus';
 
 export function CompileSummary() {
   const result = useStore((s) => s.compileResult);
@@ -11,7 +12,7 @@ export function CompileSummary() {
   const compile = useStore((s) => s.compile);
   const createSnapshot = useStore((s) => s.createSnapshot);
   const validation = useStore((s) => s.validation);
-  const status = useStore(useShallow((s) => s.projectStatus()));
+  const status = useStore(useShallow(selectProjectStatus));
   const navigate = useNavigate();
   const { id: projectId } = useParams();
   const hasFatalRisk = validation?.risks.some((risk) => risk.severity === 'fatal') ?? false;
@@ -35,14 +36,14 @@ export function CompileSummary() {
         <div className="compile-results">
           <section className="metrics-grid">
             <div className="metric">
-              <Hash size={18} />
+              <RotateCw size={18} />
               <span className="metric-value">{result.flow_id || '-'}</span>
               <span className="metric-label">Flow ID</span>
             </div>
             <div className="metric">
               <GitBranch size={18} />
-              <span className="metric-value">{result.flow_hash?.slice(0, 12) || '-'}</span>
-              <span className="metric-label">Flow Hash</span>
+              <span className="metric-value">{result.revision || '-'}</span>
+              <span className="metric-label">Flow Revision</span>
             </div>
             <div className="metric">
               <Layers size={18} />
@@ -85,7 +86,7 @@ export function CompileSummary() {
               <div className="snapshot-info">
                 <dl>
                   <div><dt>Snapshot ID</dt><dd>{snapshot.snapshot_id}</dd></div>
-                  <div><dt>Flow Hash</dt><dd><code>{snapshot.flow_hash}</code></dd></div>
+                  <div><dt>Flow Revision</dt><dd><code>{snapshot.revision}</code></dd></div>
                   <div><dt>Created At</dt><dd>{new Date(snapshot.created_at).toLocaleString()}</dd></div>
                 </dl>
               </div>

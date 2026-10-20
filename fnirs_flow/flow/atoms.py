@@ -16,6 +16,7 @@ NodeStateContract) are re-exported as backward-compatible aliases.
 from __future__ import annotations
 
 from enum import Enum
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, Field, model_validator
@@ -36,6 +37,8 @@ PROVENANCE_CONFIG_KEYS = {
     "confidence",
     "review_required",
     "verification_status",
+    "parameter_candidates",
+    "parameter_status",
     "method_note",
     "accuracy_caveat",
 }
@@ -177,7 +180,6 @@ class CapabilityManifest(BaseModel):
     network: bool = False
     shell: bool = False
     dependencies: list[str] = Field(default_factory=list)
-    checksum: str = ""
 
 
 class AIGenerationMetadata(BaseModel):
@@ -245,10 +247,13 @@ class FlowAtom(BaseModel):
     """
 
     id: str
-    type: str
-    atom_type: str | None = None
+    atom_type: str
     template_id: str | None = None
     operation: str | None = None
+    description: str = ""
+    reference: str = ""
+    tags: list[str] = Field(default_factory=list)
+    template_snapshot: dict[str, Any] = Field(default_factory=dict)
     evidence_refs: list[str] = Field(default_factory=list)
     category: MethodAtomCategory
     origin: MethodAtomOrigin = MethodAtomOrigin.BUILTIN
@@ -278,14 +283,22 @@ class FlowAtom(BaseModel):
         if not isinstance(data, dict):
             return data
         result = dict(data)
-        if "type" not in result and "atom_type" in result:
-            result["type"] = result["atom_type"]
-        if "atom_type" not in result and "type" in result:
-            result["atom_type"] = result["type"]
-        # Legacy status field migration: map old NodeStatus to split statuses
-        if "status" in result and "readiness_status" not in result:
-            old_status = result.pop("status")
-            result["readiness_status"] = old_status
+        metadata = dict(result.get("metadata") or {})
+        if metadata.get("local_atom_file"):
+            metadata["local_atom_file"] = Path(str(metadata["local_atom_file"])).name
+        snapshot = result.get("template_snapshot")
+        if isinstance(snapshot, dict):
+            snapshot = dict(snapshot)
+            snapshot_metadata = dict(snapshot.get("metadata") or {})
+            if snapshot_metadata.get("local_atom_file"):
+                snapshot_metadata["local_atom_file"] = Path(
+                    str(snapshot_metadata["local_atom_file"])
+                ).name
+            if snapshot_metadata:
+                snapshot["metadata"] = snapshot_metadata
+            result["template_snapshot"] = snapshot
+        if metadata:
+            result["metadata"] = metadata
         config = result.get("config")
         if isinstance(config, dict):
             clean_config = dict(config)
@@ -309,8 +322,6 @@ class FlowAtom(BaseModel):
 
     @model_validator(mode="after")
     def _sync_method_atom_metadata(self) -> FlowAtom:
-        if self.atom_type is None:
-            self.atom_type = self.type
         if self.template_id is None and "template_id" in self.metadata:
             self.template_id = self.metadata.get("template_id")
         elif self.template_id is not None:
@@ -322,3 +333,8 @@ class FlowAtom(BaseModel):
         elif self.evidence_refs:
             self.metadata.setdefault("evidence_refs", list(self.evidence_refs))
         return self
+
+    @property
+    def type(self) -> str:
+        """Deprecated read-only alias for legacy Python callers."""
+        return self.atom_type

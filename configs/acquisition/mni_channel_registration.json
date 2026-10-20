@@ -1,0 +1,362 @@
+{
+  "schema_version": "0.1.0",
+  "flow_id": "mni_channel_registration",
+  "name": "Direct MNI channel registration",
+  "description": "Declare MNI input stage, mm units and template identity. Cortex coordinates bypass projection.",
+  "flow_atoms": [
+    {
+      "id": "nirs_spm_spatial_registration",
+      "atom_type": "nirs_spm_spatial_registration",
+      "template_id": "nirs_spm_spatial_registration",
+      "operation": "nirs_spm_spatial_registration",
+      "description": "NIRS-SPM Spatial Registration",
+      "reference": "Verified OMM format 11 and native profile; Brainstorm POS format; NIRS-SPM v4 r1",
+      "tags": [
+        "acquisition",
+        "optical",
+        "probe"
+      ],
+      "template_snapshot": {
+        "template_id": "nirs_spm_spatial_registration",
+        "name": "NIRS-SPM Spatial Registration",
+        "category": "data",
+        "atom_type": "nirs_spm_spatial_registration",
+        "operation": "nirs_spm_spatial_registration",
+        "description": "NIRS-SPM Spatial Registration",
+        "default_config": {
+          "reference_dir": "",
+          "method": "nfri_without_mri",
+          "template_id": "",
+          "mri_reference_path": "",
+          "normalization_path": "",
+          "correspondence": "matched",
+          "mni_path": "",
+          "mni_input_stage": "",
+          "mni_input_unit": "",
+          "project_to_cortex": true,
+          "export_formats": [
+            "json",
+            "csv",
+            "mat"
+          ]
+        },
+        "parameter_options": {
+          "method": [
+            "nfri_without_mri",
+            "mri_with_transform",
+            "direct_mni"
+          ],
+          "correspondence": [
+            "matched",
+            "nirsspm_permute"
+          ],
+          "mni_input_stage": [
+            "",
+            "mni_head",
+            "mni_cortex"
+          ],
+          "mni_input_unit": [
+            "",
+            "mm"
+          ]
+        },
+        "parameter_specs": {
+          "reference_dir": {
+            "type": "text",
+            "control": "path",
+            "description": ""
+          },
+          "method": {
+            "type": "text",
+            "control": "select",
+            "description": ""
+          },
+          "template_id": {
+            "type": "text",
+            "control": "text",
+            "description": "Required for direct MNI and MRI routes; identify the coordinate template."
+          },
+          "mri_reference_path": {
+            "type": "text",
+            "control": "path",
+            "description": "JSON with unit=mm, frame=mri_world and named references."
+          },
+          "normalization_path": {
+            "type": "text",
+            "control": "path",
+            "description": "Existing SPM sn.mat or declared MRI-world-mm to MNI-mm affine JSON."
+          },
+          "correspondence": {
+            "type": "text",
+            "control": "select",
+            "description": "Matched preserves anatomical labels; legacy permutation search is explicit."
+          },
+          "mni_path": {
+            "type": "text",
+            "control": "path",
+            "description": ""
+          },
+          "mni_input_stage": {
+            "type": "text",
+            "control": "select",
+            "description": ""
+          },
+          "mni_input_unit": {
+            "type": "text",
+            "control": "select",
+            "description": ""
+          },
+          "project_to_cortex": {
+            "type": "boolean",
+            "control": "checkbox",
+            "description": "Controls MRI/direct MNI output; NFRI always supplies head and cortex coordinates."
+          },
+          "export_formats": {
+            "type": "text-list",
+            "control": "text",
+            "description": ""
+          }
+        },
+        "metadata": {},
+        "ports": [
+          {
+            "name": "geometry",
+            "direction": "in",
+            "schema": "ProbeGeometry",
+            "required": false,
+            "contract": {
+              "allowed_statuses": [],
+              "blocked_statuses": [],
+              "required_config_keys": [],
+              "required_metadata_keys": []
+            }
+          },
+          {
+            "name": "mapping",
+            "direction": "in",
+            "schema": "MeasurementMapping",
+            "required": false,
+            "contract": {
+              "allowed_statuses": [],
+              "blocked_statuses": [],
+              "required_config_keys": [],
+              "required_metadata_keys": []
+            }
+          },
+          {
+            "name": "points",
+            "direction": "in",
+            "schema": "DigitizedProbePoints",
+            "required": false,
+            "contract": {
+              "allowed_statuses": [],
+              "blocked_statuses": [],
+              "required_config_keys": [],
+              "required_metadata_keys": []
+            }
+          },
+          {
+            "name": "registration",
+            "direction": "out",
+            "schema": "SpatialRegistrationResult",
+            "required": true,
+            "contract": {
+              "allowed_statuses": [],
+              "blocked_statuses": [],
+              "required_config_keys": [],
+              "required_metadata_keys": []
+            }
+          },
+          {
+            "name": "files",
+            "direction": "out",
+            "schema": "ExportFiles",
+            "required": true,
+            "contract": {
+              "allowed_statuses": [],
+              "blocked_statuses": [],
+              "required_config_keys": [],
+              "required_metadata_keys": []
+            }
+          }
+        ],
+        "origin": "builtin",
+        "evidence_refs": [
+          "acquisition:nirs_spm_spatial_registration"
+        ],
+        "reference": "Verified OMM format 11 and native profile; Brainstorm POS format; NIRS-SPM v4 r1",
+        "tags": [
+          "acquisition",
+          "optical",
+          "probe"
+        ],
+        "dependency_profile_id": "optical-acquisition-1",
+        "required_capabilities": [],
+        "dependency_optional": false,
+        "implementation_module": "fnirs_flow.execution.acquisition_handlers",
+        "implementation_callable": "nirs_spm_spatial_registration",
+        "implementation_status": "implemented",
+        "capability_manifest": {
+          "allowed_operations": [
+            "nirs_spm_spatial_registration"
+          ],
+          "file_access": [],
+          "network": false,
+          "shell": false,
+          "dependencies": []
+        }
+      },
+      "evidence_refs": [
+        "acquisition:nirs_spm_spatial_registration"
+      ],
+      "category": "data",
+      "origin": "builtin",
+      "position": {
+        "x": 0.0,
+        "y": 0.0
+      },
+      "config": {
+        "reference_dir": "",
+        "method": "direct_mni",
+        "template_id": "",
+        "mri_reference_path": "",
+        "normalization_path": "",
+        "correspondence": "matched",
+        "mni_path": "",
+        "mni_input_stage": "",
+        "mni_input_unit": "",
+        "project_to_cortex": true,
+        "export_formats": [
+          "json",
+          "csv",
+          "mat"
+        ]
+      },
+      "ports": [
+        {
+          "name": "geometry",
+          "direction": "in",
+          "schema": "ProbeGeometry",
+          "required": false,
+          "contract": {
+            "allowed_statuses": [],
+            "blocked_statuses": [],
+            "required_config_keys": [],
+            "required_metadata_keys": []
+          }
+        },
+        {
+          "name": "mapping",
+          "direction": "in",
+          "schema": "MeasurementMapping",
+          "required": false,
+          "contract": {
+            "allowed_statuses": [],
+            "blocked_statuses": [],
+            "required_config_keys": [],
+            "required_metadata_keys": []
+          }
+        },
+        {
+          "name": "points",
+          "direction": "in",
+          "schema": "DigitizedProbePoints",
+          "required": false,
+          "contract": {
+            "allowed_statuses": [],
+            "blocked_statuses": [],
+            "required_config_keys": [],
+            "required_metadata_keys": []
+          }
+        },
+        {
+          "name": "registration",
+          "direction": "out",
+          "schema": "SpatialRegistrationResult",
+          "required": true,
+          "contract": {
+            "allowed_statuses": [],
+            "blocked_statuses": [],
+            "required_config_keys": [],
+            "required_metadata_keys": []
+          }
+        },
+        {
+          "name": "files",
+          "direction": "out",
+          "schema": "ExportFiles",
+          "required": true,
+          "contract": {
+            "allowed_statuses": [],
+            "blocked_statuses": [],
+            "required_config_keys": [],
+            "required_metadata_keys": []
+          }
+        }
+      ],
+      "adapter_bindings": [],
+      "dependency_profile_id": "optical-acquisition-1",
+      "required_capabilities": [],
+      "dependency_optional": false,
+      "execution_scope": "run",
+      "references": [],
+      "execution_trust_level": "builtin_managed",
+      "capability_manifest": {
+        "allowed_operations": [
+          "nirs_spm_spatial_registration"
+        ],
+        "file_access": [],
+        "network": false,
+        "shell": false,
+        "dependencies": []
+      },
+      "readiness_status": "not_configured",
+      "execution_status": "not_run",
+      "security_status": "trusted",
+      "state_contract": {
+        "ingress": {
+          "allowed_statuses": [],
+          "blocked_statuses": [],
+          "required_config_keys": [],
+          "required_metadata_keys": []
+        },
+        "egress": {
+          "allowed_statuses": [],
+          "blocked_statuses": [],
+          "required_config_keys": [],
+          "required_metadata_keys": []
+        }
+      },
+      "metadata": {
+        "template_id": "nirs_spm_spatial_registration",
+        "evidence_refs": [
+          "acquisition:nirs_spm_spatial_registration"
+        ]
+      }
+    }
+  ],
+  "edges": [],
+  "adapter_registry": [],
+  "metadata": {
+    "created_at": "",
+    "modified_at": "",
+    "author": "",
+    "tags": [],
+    "order_policy": {
+      "allow_order_violations": false,
+      "allow_empty_edges": false
+    },
+    "checklist": {}
+  },
+  "data_semantics": {
+    "branch": "raw_intensity_or_snirf",
+    "signal_level": "raw_intensity_or_snirf",
+    "absolute_unit_verified": false
+  },
+  "solver": {
+    "requested": "ols",
+    "fallback_policy": "forbid",
+    "confirmatory": false
+  },
+  "processed_hb": {}
+}

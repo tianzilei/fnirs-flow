@@ -19,53 +19,112 @@ their own licenses.
 
 Dependency license checks were generated from the 2026-07-14 release-candidate
 environment. The direct runtime and optional dependencies declared by
-the project include Pydantic, FastAPI, Uvicorn, MNE, MNE-NIRS, MNE-BIDS,
-NumPy, SciPy, scikit-learn, PyWavelets, pytest, React, React DOM,
-React Router, React Flow, Zustand, Axios, Lucide React, TypeScript, Vite, and
-the Vite React plugin. These dependencies are not vendored in this repository
-and remain under their upstream licenses.
+the project include Pydantic, JSON Schema, FastAPI, Uvicorn, HTTPX2,
+MNE, MNE-NIRS, MNE-BIDS,
+NumPy, SciPy, h5py (BSD-3-Clause), scikit-learn, PyWavelets, PyTorch, NetworkX, statsmodels,
+setuptools, pytest, pytest-cov, mypy, Ruff, pip-audit, pip-licenses, React, React DOM,
+React Router, React Flow, Zustand, Axios, DOMPurify, Lucide React, TypeScript,
+Vite, the Vite React plugin, Playwright, and the axe-core Playwright integration.
+Cedalion is an optional, independently installed scientific backend pinned by
+the `cedalion` extra and remains under its upstream license. Python packages
+are installed separately. The prebuilt WebUI contains bundled frontend runtime
+dependencies governed by the licenses recorded in `webui/package-lock.json`.
 
-Audit artifacts:
+The 2026-10-20 source sync pins Cedalion 26.5.1 to upstream commit
+`c463978a799e843dfde0631500336948cbdd63ee`. Its MNE 1.9.x dependency requires an
+environment separate from the current MNE >=1.12.1,<1.13 profile. NumPy requirements
+are selected by Python version in `pyproject.toml`.
 
-- `docs/audit/python_licenses_2026-07-14.md` and `.json`: 77 installed Python packages.
-- `docs/audit/webui_licenses_2026-07-14.json`: 93 WebUI production packages.
-- `docs/audit/pip_audit_2026-07-14.json`: final Python vulnerability scan, 0 known vulnerabilities.
-- `npm audit --audit-level=moderate`: 0 vulnerabilities on 2026-07-14.
+The release candidate was checked with Python and npm dependency-license and
+vulnerability audits on 2026-07-14. Those detailed audit reports are not part
+of the code-oriented public tree; rerun the checks in the target environment
+before publishing a new release.
+
+For the 2026-10-20 source sync, declared direct dependency license/notice checks
+passed, and the installed Python environment plus locked WebUI dependencies
+reported no known vulnerabilities. Uninstalled optional Cedalion and PyTorch
+packages were outside this environment audit.
 
 No GPL, AGPL, commercial, or proprietary dependency license was found in these
 release environments. The WebUI inventory reports the private root package as
 `UNLICENSED`; this is the project itself, not a third-party dependency. The
 public release remains governed by the repository `LICENSE`.
 
-The public release tag and archived source DOI still need to be added after publication.
+The public release tag and archived source DOI should be added to this notice
+after publication.
 
 ## Referenced External Toolboxes and Repositories
 
-The private development repository may contain local reference repositories,
+The development repository may contain local reference repositories,
 literature extraction materials, manuscript drafts, sample data, generated
 outputs, or other non-release artifacts. These are not redistributed in the
 public `fnirs-flow` release.
 
 Reference-only materials include:
 
-| Local reference path | License identified from local files | Public-release treatment |
+| Reference project | License identified from reference files | Public-release treatment |
 | --- | --- | --- |
-| `References/langflow/` | MIT License (`LICENSE`) | Engineering reference only; not vendored or redistributed. |
-| `References/langchain/` | MIT License (`LICENSE`) | Engineering reference only; not vendored or redistributed. |
-| `References/mne-python/` | BSD 3-Clause style license (`LICENSE.txt`) | Runtime/adapter ecosystem reference; dependency is installed from upstream packages, not vendored. |
-| `References/neuroCombat/` | MIT License (`LICENSE`) | Methodological reference only; not vendored or redistributed. |
-| `References/fmriprep/` | Apache License 2.0 (`LICENSE`) with `NOTICE` file | Architecture/reproducibility reference only; not vendored or redistributed. |
-| `References/ComBatHarmonization/` | MIT License in `Matlab/LICENSE` | Methodological reference only; not vendored or redistributed. |
-| `References/Homer3/` | BSD-style Homer3 license (`LICENSE.txt`) | Interoperability/method comparison reference only; not vendored or redistributed. |
-| `References/spm/` | GNU GPL version 2 (`LICENCE`) | GPL reference only; not copied into, linked into, or redistributed with `fnirs-flow`. |
-| `References/NIRS-KIT/` | GPL version 3 indicated by `LICENSE` and README; additional academic-use terms appear in `LICENCE` | GPL/academic-use reference only; not copied into, linked into, or redistributed with `fnirs-flow`. |
-| `References/NIRS_SPM_v4_r1/` | No standalone top-level license file found in the local copy; source files include SPM-dependent/modified SPM routines | SPM-dependent reference only; not copied into, linked into, or redistributed with `fnirs-flow`. |
+| Langflow | MIT License (`LICENSE`) | Engineering reference only; not vendored or redistributed. |
+| LangChain | MIT License (`LICENSE`) | Engineering reference only; not vendored or redistributed. |
+| MNE-Python | BSD 3-Clause style license (`LICENSE.txt`) | Runtime/adapter ecosystem reference; dependency is installed from upstream packages, not vendored. |
+| neuroCombat | MIT License (`LICENSE`) | Methodological reference only; not vendored or redistributed. |
+| fMRIPrep | Apache License 2.0 (`LICENSE`) with `NOTICE` file | Architecture/reproducibility reference only; not vendored or redistributed. |
+| ComBatHarmonization | MIT License in `Matlab/LICENSE` | Methodological reference only; not vendored or redistributed. |
+| Homer3 | BSD-style Homer3 license (`LICENSE.txt`) | Interoperability/method comparison reference only; not vendored or redistributed. |
+| SPM | GNU GPL version 2 (`LICENCE`) | GPL reference only; not copied into, linked into, or redistributed with `fnirs-flow`. |
+| NIRS-KIT | GPL version 3 indicated by `LICENSE` and README; additional academic-use terms appear in `LICENCE` | GPL/academic-use reference only; not copied into, linked into, or redistributed with `fnirs-flow`. |
+| NIRS-SPM v4 r1 | No standalone top-level license file found in the reviewed reference; source files include SPM-dependent/modified SPM routines | SPM-dependent reference only; reference data must be supplied separately and are not redistributed with `fnirs-flow`. |
+
+## Adapted NIRS-SPM Utilities
+
+`fnirs_flow/adapters/nirs_spm_tools.py` adapts small NIRS-SPM parsing and
+probe-layout utilities from `tianzilei/MainCodeRepo` at commit
+`3d904b444c7965c3aad5dfde82dbbe91dfa4f647`:
+
+- `fnirs_processing/fnirs_sorter.py`
+- `fnirs_processing/nirs_to_snirf.py`
+
+The source repository is licensed under Apache License 2.0. The adaptations
+remove GUI automation, destructive file moves, hard-coded paths and participant
+attributes, and unvalidated SNIRF writing. They add managed parameters,
+deterministic artifacts, privacy-safe defaults, validation, and provenance.
 
 GPL-licensed, academic-use restricted, Apache-2.0 notice-bearing, or
 SPM-dependent reference projects are used only for methodological comparison,
 compatibility checking, or interoperability review. They are not copied into,
 linked into, or redistributed as part of the `fnirs-flow` source release by
 `scripts/sync_public_release.py`.
+
+## Optical Acquisition and Spatial Registration
+
+The OMM readers implement the verified format-11 interoperability profile.
+Their schemas describe field layouts and numerical constants; vendor software,
+manuals, recordings, and recovered executables remain external references.
+Brainstorm POS and MAT readers implement its documented export conventions;
+the Brainstorm repository is not bundled.
+
+The NFRI numerical implementation follows the affine registration,
+ProjectionBS and representative-surface procedures described in the local
+NIRS-SPM v4 r1 reference. The 17 reference brains and surface MAT files must
+be supplied separately. Numerical validation uses the original sample output;
+those sample and reference files remain excluded from distribution.
+
+The MRI coordinate route follows the Horn similarity and existing affine
+normalization chain in NIRS-SPM `get_channelpos.m`. Direct MNI input follows
+`NIRS_Registration_Standalone.m` and `optd2ch.m`. These calculations run in
+Python; an MRI image-normalization estimator and SPM rendered-pixel maps are
+not included. Original normalization/sample files remain external references.
+
+The anatomical labeling implementation computes spherical point overlap using
+separately supplied `XYZABLT.mat` and the AAL, MRIcro Brodmann, LPBA40 and
+Talairach Brodmann label tables from the NIRS-SPM reference. It preserves the
+reference's one-based label IDs and inclusive sphere boundary. These atlas
+tables, dictionaries and sample coordinates are not redistributed.
+
+Explicit-distance MBLL uses the OMLC extinction table provided by the installed
+MNE-Python package, under its upstream BSD-3-Clause license. The frontal DPF
+candidate model is attributed to Scholkmann and Wolf (2013),
+DOI: 10.1117/1.JBO.18.10.105004. This model does not supply a global default.
 
 ## Public Release Exclusions
 

@@ -12,18 +12,21 @@ from pathlib import Path
 from typing import Any
 
 from fnirs_flow.compiler.execution_dag import DagNode, ExecutionDag
-from fnirs_flow.compiler.hashing import compute_flow_hash
 from fnirs_flow.compiler.manifests import (
     write_adapter_manifest,
     write_artifact_manifest,
+    write_method_atom_manifest,
     write_reporting_checklist,
     write_reproducibility_manifest,
     write_risk_register,
 )
+from fnirs_flow.dependencies.models import PlanStatus
 from fnirs_flow.dependencies.resolver import resolve_dependencies
-from fnirs_flow.filesystem import remove_macos_metadata_paths
+from fnirs_flow.execution.operations import create_default_registry
 from fnirs_flow.flow.empty_markers import normalize_empty_markers
 from fnirs_flow.flow.models import FlowGraph
+from fnirs_flow.flow.serialization import load_canonical_flow
+from fnirs_flow.infrastructure.filesystem import remove_macos_metadata_paths
 from fnirs_flow.validation.api import validate_flow
 
 GROUP_SCOPE_OPERATIONS = {
@@ -49,21 +52,38 @@ class CompileResult:
         flow_graph: FlowGraph,
         plan: dict[str, Any],
         execution_dag: ExecutionDag,
-        flow_hash: str,
         outdir: Path,
     ):
         self.flow_graph = flow_graph
         self.plan = plan
         self.execution_dag = execution_dag
-        self.flow_hash = flow_hash
         self.outdir = outdir
+
+
+def _plan_atom_record(node: DagNode) -> dict[str, Any]:
+    """Return the auditable Atom record used by plan.json chains."""
+    return {
+        "atom_id": node.atom_id,
+        "atom_type": node.atom_type,
+        "operation": node.operation,
+        "template_id": node.template_id,
+        "description": node.description,
+        "reference": node.reference,
+        "tags": node.tags,
+        "origin": node.origin,
+        "execution_trust_level": node.execution_trust_level,
+        "security_status": node.security_status,
+        "capability_manifest": node.capability_manifest,
+        "parameters": node.parameters,
+        "evidence_refs": node.evidence_refs,
+    }
 
 
 def _topological_layers(flow: FlowGraph) -> list[list[str]]:
     """Compute topological execution layers. Raises ValueError if cycle detected."""
     adjacency: dict[str, list[str]] = defaultdict(list)
-    node_ids = {n.id for n in flow.nodes}
-    in_degree: dict[str, int] = {n.id: 0 for n in flow.nodes}
+    node_ids = {n.id for n in flow.flow_atoms}
+    in_degree: dict[str, int] = {n.id: 0 for n in flow.flow_atoms}
 
     for edge in flow.edges:
         # Skip edges referencing non-existent nodes (ghost edges)
@@ -101,9 +121,10 @@ def _validate_cross_backend_edges(
 ) -> None:
     """Validate cross-backend adapter edges.
 
-    §7.2: 跨后端边必须经过显式 AdapterDefinition 或数据落盘边界，
-    禁止直接把 MNE 对象传给 Cedalion MethodAtom。
-    若不存在已验证的桥接适配器，编译阶段必须阻断。
+    §7.2: Cross-backend edges must pass through an explicit
+    AdapterDefinition or a persisted data boundary. MNE objects must not be
+    passed directly to Cedalion MethodAtoms. Compilation must fail when no
+    validated bridge adapter exists.
 
     Raises ValueError if cross-backend edge found without explicit adapter.
     """
@@ -111,8 +132,8 @@ def _validate_cross_backend_edges(
     node_backend: dict[str, str | None] = {}
     node_adapter: dict[str, str | None] = {}
     for node in dag_nodes:
-        node_backend[node.step_id] = node.backend_id
-        node_adapter[node.step_id] = node.adapter_id
+        node_backend[node.atom_id] = node.backend_id
+        node_adapter[node.atom_id] = node.adapter_id
 
     # Check each edge
     cross_backend_edges: list[dict[str, Any]] = []
@@ -171,9 +192,25 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
 
     flow_dict = normalize_empty_markers(flow_dict)
 
+    # The study design is the authoritative condition/contrast contract.  Copy
+    # it into the executable atoms so runtime event parsing does not silently
+    # fall back to per-run first-occurrence ordering.
+    study_design = flow_dict.get("study_design", {})
+    conditions = study_design.get("conditions", [])
+    contrasts = study_design.get("contrasts", [])
+    declared_condition_names = [
+        str(condition.get("name", "")).strip()
+        for condition in conditions
+        if isinstance(condition, dict) and str(condition.get("name", "")).strip()
+    ]
+    excluded_event_conditions = [
+        str(value).strip()
+        for value in study_design.get("excluded_event_conditions", [])
+        if str(value).strip()
+    ]
+
     # Parse flow
-    flow = FlowGraph.model_validate(flow_dict)
-    flow_hash = compute_flow_hash(flow_dict)
+    flow = load_canonical_flow(flow_dict)
 
     # Validate: errors (schema/graph) = hard fail, fatal risks = hard fail
     report = validate_flow(flow_dict)
@@ -184,9 +221,10 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
 
     # Build execution DAG (will raise ValueError if cycles exist)
     layers = _topological_layers(flow)
-    node_map = {n.id: n for n in flow.nodes}
+    node_map = {n.id: n for n in flow.flow_atoms}
 
     dag_nodes: list[DagNode] = []
+    operation_registry = create_default_registry()
     for layer in layers:
         for nid in layer:
             node = node_map[nid]
@@ -219,7 +257,7 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
             dependency_optional = node.dependency_optional
 
             # MethodAtom-first: populate atom fields
-            atom_type = node.atom_type or node.type
+            atom_type = node.atom_type
             operation = node.operation or node.config.get("operation", atom_type)
             execution_scope = node.execution_scope
             if "execution_scope" in node.config:
@@ -229,14 +267,67 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
             elif operation in PROJECT_SCOPE_OPERATIONS or atom_type in PROJECT_SCOPE_OPERATIONS:
                 execution_scope = "project"
 
+            operation_errors = operation_registry.validate_execution(
+                str(operation),
+                scope=execution_scope,
+                backend_id=backend_id,
+                required_capabilities=set(required_capabilities),
+                require_handler=True,
+            )
+            if operation_errors:
+                raise ValueError("Invalid operation contract: " + "; ".join(operation_errors))
+
+            parameters = dict(node.config)
+            if operation == "build_design_matrix" and declared_condition_names:
+                parameters["conditions"] = declared_condition_names
+                if excluded_event_conditions:
+                    parameters["excluded_event_conditions"] = excluded_event_conditions
+            elif operation == "estimate_contrast" and contrasts:
+                # Preserve an explicit atom-level selection when present, but
+                # enrich matching contrasts with their condition-name order.
+                atom_contrasts = parameters.get("contrasts")
+                selected = atom_contrasts if isinstance(atom_contrasts, list) else contrasts
+                contract_by_name = {
+                    str(item.get("name", "")): item for item in contrasts if isinstance(item, dict)
+                }
+                enriched_contrasts = []
+                for item in selected:
+                    if not isinstance(item, dict):
+                        enriched_contrasts.append(item)
+                        continue
+                    enriched = dict(item)
+                    contract = contract_by_name.get(str(item.get("name", "")), {})
+                    if "conditions" not in enriched and isinstance(contract, dict):
+                        enriched["conditions"] = contract.get("conditions", declared_condition_names)
+                    enriched_contrasts.append(enriched)
+                parameters["contrasts"] = enriched_contrasts
+
             dag_nodes.append(
                 DagNode(
-                    step_id=nid,
-                    node_type=node.type,
                     atom_id=nid,
                     atom_type=atom_type,
                     template_id=node.template_id,
                     operation=operation,
+                    description=node.description,
+                    reference=node.reference,
+                    tags=list(node.tags),
+                    template_snapshot=dict(node.template_snapshot),
+                    origin=(node.origin.value if hasattr(node.origin, "value") else str(node.origin)),
+                    execution_trust_level=(
+                        node.execution_trust_level.value
+                        if hasattr(node.execution_trust_level, "value")
+                        else str(node.execution_trust_level)
+                    ),
+                    security_status=(
+                        node.security_status.value
+                        if hasattr(node.security_status, "value")
+                        else str(node.security_status)
+                    ),
+                    capability_manifest=(
+                        node.capability_manifest.model_dump(mode="json")
+                        if node.capability_manifest
+                        else None
+                    ),
                     category=(node.category.value if hasattr(node.category, "value") else str(node.category)),
                     execution_scope=execution_scope,
                     adapter_id=adapter_id,
@@ -246,7 +337,7 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
                     dependency_profile_id=dependency_profile_id,
                     required_capabilities=required_capabilities,
                     dependency_optional=dependency_optional,
-                    parameters=node.config,
+                    parameters=parameters,
                     evidence_refs=list(node.evidence_refs),
                     dependencies=deps,
                 )
@@ -254,10 +345,9 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
 
     execution_dag = ExecutionDag(
         flow_id=flow.flow_id,
-        flow_hash=flow_hash,
-        nodes=dag_nodes,
-        atoms=dag_nodes,  # MethodAtom-first dual-write
-        edges=[{"source": e.source, "target": e.target} for e in flow.edges],
+        atoms=dag_nodes,
+        edges=[{"source": e.source, "target": e.target,
+                "source_handle": e.source_handle, "target_handle": e.target_handle} for e in flow.edges],
         execution_layers=layers,
     )
 
@@ -265,73 +355,34 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
     _validate_cross_backend_edges(dag_nodes, flow.edges)
 
     # Build plan.json
-    # Extract study_design from original flow dict (not parsed model)
-    study_design = flow_dict.get("study_design", {})
-    conditions = study_design.get("conditions", [])
-    contrasts = study_design.get("contrasts", [])
-
     plan = {
         "schema_version": "0.2.0",
         "flow_id": flow.flow_id,
-        "flow_hash": flow_hash,
         "name": flow.name,
         "description": flow.description,
         "metadata": flow.metadata.model_dump(exclude_none=True),
         "project": {},
         "dataset": {},
         "study_design": study_design,
+        "data_semantics": flow.data_semantics.model_dump(),
+        "solver": flow.solver.model_dump(),
+        "processed_hb": flow.processed_hb,
         "acquisition": {},
         "conditions": conditions,
         "contrasts": contrasts,
-        "preprocessing_chain": [
-            {"step_id": n.step_id, "type": n.node_type, "parameters": n.parameters}
-            for n in dag_nodes
-            if n.category == "preprocessing"
-        ],
-        "analysis_chain": [
-            {"step_id": n.step_id, "type": n.node_type, "parameters": n.parameters}
-            for n in dag_nodes
-            if n.category == "analysis"
-        ],
-        # MethodAtom-first dual-write chains
+        "method_atoms": [_plan_atom_record(n) for n in dag_nodes],
         "preprocessing_atoms": [
-            {
-                "atom_id": n.atom_id,
-                "atom_type": n.atom_type,
-                "operation": n.operation,
-                "template_id": n.template_id,
-                "parameters": n.parameters,
-                "evidence_refs": n.evidence_refs,
-            }
+            _plan_atom_record(n)
             for n in dag_nodes
             if n.category == "preprocessing"
         ],
         "analysis_atoms": [
-            {
-                "atom_id": n.atom_id,
-                "atom_type": n.atom_type,
-                "operation": n.operation,
-                "template_id": n.template_id,
-                "parameters": n.parameters,
-                "evidence_refs": n.evidence_refs,
-            }
+            _plan_atom_record(n)
             for n in dag_nodes
             if n.category == "analysis"
         ],
-        "output_chain": [
-            {"step_id": n.step_id, "type": n.node_type, "parameters": n.parameters}
-            for n in dag_nodes
-            if n.category == "output"
-        ],
         "output_atoms": [
-            {
-                "atom_id": n.atom_id,
-                "atom_type": n.atom_type,
-                "operation": n.operation,
-                "template_id": n.template_id,
-                "parameters": n.parameters,
-                "evidence_refs": n.evidence_refs,
-            }
+            _plan_atom_record(n)
             for n in dag_nodes
             if n.category == "output"
         ],
@@ -350,6 +401,12 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
         "exports": {},
     }
 
+    # Reject incompatible backend combinations before publishing compiled files.
+    dag_dict = execution_dag.model_dump()
+    dep_plan = resolve_dependencies(dag_dict, flow_id=flow.flow_id)
+    if dep_plan.status == PlanStatus.BLOCKED:
+        raise ValueError(dep_plan.format_user_error())
+
     # Write outputs to compiled/ subdirectory
     (compiled_dir / "flow.json").write_text(
         json.dumps(flow.model_dump(mode="json", exclude_none=True), indent=2),
@@ -362,7 +419,6 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
         ai_generation = flow.metadata.ai_generation
         confirmation_record = {
             "flow_id": flow.flow_id,
-            "flow_hash": flow_hash,
             "required": ai_generation.requires_user_confirmation,
             "confirmed": ai_generation.confirmed_parameters,
             "pending": ai_generation.pending_confirmations,
@@ -374,9 +430,7 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
             encoding="utf-8",
         )
 
-    # Resolve dependencies (read-only, no imports, no network)
-    dag_dict = execution_dag.model_dump()
-    dep_plan = resolve_dependencies(dag_dict, flow_id=flow.flow_id)
+    # Persist the read-only dependency resolution above.
     (compiled_dir / "dependency_plan.json").write_text(
         json.dumps(dep_plan.model_dump(), indent=2, default=str),
         encoding="utf-8",
@@ -384,16 +438,16 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
 
     # Write manifests (reuse report from validation above)
     write_adapter_manifest(flow, compiled_dir)
+    write_method_atom_manifest(flow, compiled_dir)
     write_risk_register(report.risks, compiled_dir)
     write_reporting_checklist(compiled_dir)
     write_artifact_manifest([], compiled_dir)
-    write_reproducibility_manifest(flow_hash, compiled_dir)
+    write_reproducibility_manifest(compiled_dir)
     remove_macos_metadata_paths(compiled_dir)
 
     return CompileResult(
         flow_graph=flow,
         plan=plan,
         execution_dag=execution_dag,
-        flow_hash=flow_hash,
         outdir=compiled_dir,
     )

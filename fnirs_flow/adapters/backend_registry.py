@@ -99,6 +99,11 @@ class BackendRegistry:
             display_name: Human-readable name
             description: Backend description
         """
+        # Re-registering an id replaces its entry point.  Drop any class
+        # cached under the old entry so subsequent load/create calls cannot
+        # silently instantiate stale code.
+        self._loaded_classes.pop(backend_id, None)
+        self._instances.pop(backend_id, None)
         self._entries[backend_id] = BackendEntry(
             backend_id=backend_id,
             class_path=class_path,
@@ -112,7 +117,8 @@ class BackendRegistry:
         """Describe a backend without loading it.
 
         Returns metadata only - no imports, no instantiation.
-        Implements §7.1: registry.describe(backend_id) = 纯元数据，不加载后端
+        Implements §7.1: registry.describe(backend_id) returns metadata only
+        and does not load the backend.
         """
         entry = self._entries.get(backend_id)
         if entry is None:
@@ -133,7 +139,8 @@ class BackendRegistry:
 
         Uses the lightweight detector if provided, otherwise checks
         if the module exists using find_spec.
-        Implements §7.1: registry.is_available(backend_id) = 只读轻量检查
+        Implements §7.1: registry.is_available(backend_id) is a read-only
+        lightweight check.
         """
         entry = self._entries.get(backend_id)
         if entry is None:
@@ -148,7 +155,13 @@ class BackendRegistry:
 
         # Fallback: check if module exists
         module_path = entry.class_path.split(":")[0]
-        return importlib.util.find_spec(module_path) is not None
+        try:
+            return importlib.util.find_spec(module_path) is not None
+        except (ImportError, ModuleNotFoundError, ValueError):
+            # find_spec raises when a parent package is missing (rather than
+            # returning None), and can raise ValueError for partially-loaded
+            # modules.  Availability checks are intentionally non-throwing.
+            return False
 
     def get(self, backend_id: str) -> type[BackendProtocol] | None:
         """Get backend class by ID (loads if not cached).
@@ -163,7 +176,8 @@ class BackendRegistry:
     def load(self, backend_id: str) -> type[BackendProtocol] | None:
         """Load and cache a backend class.
 
-        Implements §7.1: registry.load(backend_id) = 显式加载后端代码
+        Implements §7.1: registry.load(backend_id) explicitly loads backend
+        code.
         """
         if backend_id in self._loaded_classes:
             return self._loaded_classes[backend_id]
@@ -192,7 +206,8 @@ class BackendRegistry:
     def create(self, backend_id: str, **kwargs: Any) -> BackendProtocol:
         """Load and instantiate a backend.
 
-        Implements §7.1: registry.create(backend_id, **kw) = 加载并实例化
+        Implements §7.1: registry.create(backend_id, **kw) loads and
+        instantiates the backend.
         """
         if not self.is_available(backend_id):
             raise BackendNotAvailableError(backend_id)
@@ -207,7 +222,8 @@ class BackendRegistry:
     def unload(self, backend_id: str) -> None:
         """Unload a backend from the cache.
 
-        Implements §7.1: registry.unload(backend_id) = 仅清理注册表缓存，不承诺卸载 Python 模块
+        Implements §7.1: registry.unload(backend_id) clears only the registry
+        cache and does not promise to unload Python modules.
         """
         self._loaded_classes.pop(backend_id, None)
 
@@ -285,7 +301,7 @@ def _register_known_backends() -> None:
     """Register known backends with lazy loading.
 
     Uses string entry points instead of importing adapter classes.
-    Implements §7.1: 不在注册时执行 import_module()
+    Implements §7.1: do not call import_module() during registration.
     """
     _registry.register(
         backend_id="mne_nirs",

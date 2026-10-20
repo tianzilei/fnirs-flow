@@ -6,6 +6,7 @@ import { FlowCanvas } from '../components/FlowCanvas';
 import { FlowChecklistPanel } from '../components/FlowChecklistPanel';
 import { Sidebar } from '../components/Sidebar';
 import { ValidationPanel } from '../components/ValidationPanel';
+import { RecommendationDecisionPanel } from '../components/RecommendationDecisionPanel';
 
 export function FlowBuilder() {
   const [showAIDraft, setShowAIDraft] = useState(false);
@@ -25,8 +26,12 @@ export function FlowBuilder() {
   const project = useStore((s) => s.project);
   const flow = useStore((s) => s.flow);
   const setFlow = useStore((s) => s.setFlow);
+  const flowConflict = useStore((s) => s.flowConflict);
+  const reloadFlow = useStore((s) => s.reloadFlow);
   const validation = useStore((s) => s.validation);
   const readOnly = useStore((s) => s.importStatus?.read_only ?? false);
+  const dataSemantics = (flow.data_semantics as Record<string, unknown>) || {};
+  const processedHb = dataSemantics.branch === 'vendor_processed_hb';
 
   useEffect(() => {
     let active = true;
@@ -80,8 +85,29 @@ export function FlowBuilder() {
         highlightedTemplateIds={activeChecklistStep?.templateIds || []}
         checklistRecommendations={activeChecklistStep?.recommendations || []}
         activeChecklistLabel={activeChecklistStep?.label || ''}
+        dataBranch={String(dataSemantics.branch || '')}
       />
       <div className="canvas-container">
+        {flowConflict && (
+          <div className="warning" role="alert">
+            The saved Flow changed in another editor. Your draft is preserved here.
+            <button type="button" onClick={() => {
+              const link = document.createElement('a');
+              const url = URL.createObjectURL(new Blob([JSON.stringify(flow, null, 2)], { type: 'application/json' }));
+              link.href = url; link.download = 'flow-draft.json'; link.click(); URL.revokeObjectURL(url);
+            }}>Download draft</button>
+            <button type="button" onClick={() => {
+              if (window.confirm('Replace this draft with the saved Flow? Download your draft first to keep a copy.')) {
+                void reloadFlow();
+              }
+            }}>Reload saved Flow</button>
+          </div>
+        )}
+        {processedHb && (
+          <div className="warning processed-hb-warning" role="status">
+            Vendor-processed Hb · absolute units unverified · raw-intensity, optical-density, motion-correction, filtering, and MBLL claims are unavailable.
+          </div>
+        )}
         <FlowCanvas
           key={canvasResetVersion}
           flow={flow}
@@ -94,10 +120,15 @@ export function FlowBuilder() {
       </div>
       {showAIDraft && project ? (
         <AIDraftReviewPanel
+          key={project.id}
           projectId={project.id}
           projectName={project.name}
           currentFlow={flow}
-          onApplied={setFlow}
+          onApplied={(nextFlow, version) => {
+            if (useStore.getState().project?.id !== project.id) return;
+            setFlow(nextFlow);
+            useStore.setState({ flowVersion: version, flowConflict: false });
+          }}
           onClose={() => setShowAIDraft(false)}
         />
       ) : (
@@ -132,6 +163,7 @@ export function FlowBuilder() {
               focusedSlotId={focusedChecklistSlotId}
               readOnly={readOnly}
             />
+            {project && <RecommendationDecisionPanel projectId={project.id} />}
             <ValidationPanel
               result={validation}
               onOpenAIDraft={() => setShowAIDraft(true)}

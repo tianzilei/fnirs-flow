@@ -1,68 +1,79 @@
 # Documentation Index
 
-> Last updated: 2026-07-20
+> Last updated: 2026-10-20
 
-This public repository contains the code-oriented release tree for fnirs-flow.
-Private manuscript drafts, literature extraction worktables, sample datasets,
-generated outputs, reference repositories, local caches, and platform metadata
-are intentionally excluded.
+This page indexes the public documentation shipped with the release tree.
+Private research notes, literature worktables, generated outputs, caches, and
+platform metadata are excluded from the public release.
 
-## Public Docs
+## Start Here
 
-| Path | Purpose |
+| Path | Use |
 |---|---|
-| `docs/README.md` | Public documentation index |
-| `docs/specs/fnirs_flow_public_api.md` | Public Python/API surface and package concepts |
-| `docs/specs/method_atom_parameter_ui_contract.md` | MethodAtom-owned parameter UI metadata contract |
-| `docs/specs/package_profile_spec.md` | Submission, reviewer, and reproducibility package profiles |
-| `docs/specs/mvp_task_glm_acceptance_checklist.md` | Task-GLM MVP acceptance checklist |
-| `PUBLIC_RELEASE.md` | Release-tree scope and exclusion policy |
-| `PUBLIC_RELEASE_MANIFEST.json` | Generated manifest with copied paths, byte counts, and SHA-256 hashes |
-| `PUBLIC_SYNC_SPEC.md` | Public sync process, audit gate, and required Markdown update checklist |
-| `ai_flow_generation_guide.md` | Prompt/context contract for AI-generated candidate FlowGraph JSON |
-| `CHANGELOG.md` | Release notes and verification history |
+| `README.md` | Project entry point and quick start |
+| `CHANGELOG.md` | Release history and verification evidence |
+| `PUBLIC_SYNC_SPEC.md` | Public-tree sync policy and audit checklist |
+| `PUBLIC_RELEASE.md` | Generated public release scope and exclusions |
+| `PUBLIC_RELEASE_MANIFEST.json` | Public file inventory and SHA-256 hashes |
+| `ai_flow_generation_guide.md` | Prompt contract for AI-generated candidate flows |
+| `docs/specs/fnirs_flow_public_api.md` | Public API and package concepts |
+| `docs/specs/method_atom_parameter_ui_contract.md` | Parameter UI metadata contract |
+| `docs/specs/package_profile_spec.md` | Package profile definitions |
+| `docs/specs/mvp_task_glm_acceptance_checklist.md` | Task-GLM acceptance checklist |
+| `docs/specs/vendor_processed_hb_analysis.md` | Generic vendor-processed Hb branch and MethodAtom contract |
 
-## Current Capabilities
+## Public Surface
 
-### Core
-
-- Flow/MethodAtom models, graph validation, compiler, risk register, and reporting checklist
-- Backend abstraction through BackendProtocol, BackendRegistry, and BackendBinding
-- MNE-NIRS execution path and optional Cedalion adapter capabilities
+- Flow/MethodAtom models, graph validation, compiler, execution, exporters, registry, security, and data helpers
+- MNE-NIRS execution path with optional Cedalion-backed adapters
+- Separate MNE and Cedalion dependency profiles with mixed-profile conflict checks
+- Versioned Flow saves with ETag conflict detection and project-scoped WebUI requests
+- Optical acquisition, SNIRF export, geometry, spatial registration, and anatomical labeling
 - Homer3 and AnalyzIR import/export adapters
-- Security model for trust levels, capability manifests, quarantine, and readiness checks
-
-### Execution
-
-- Task-GLM fNIRS execution chain: read_run -> optical_density -> QC -> motion_correction -> filtering -> MBLL -> design_matrix -> GLM -> contrast -> channel_output -> roi_output
-- BIDS events TSV parsing for design matrix construction
-- Structured artifact, provenance, failure, QC, channel, ROI, and group-level outputs
 - Package export/import/rerun with portable URI relinking
+- Generic vendor-processed Hb discovery, design, first-level, contrast, derivative, and acceptance workflow
+- Versioned recommendation decisions with backend policy, persistence,
+  provenance, WebUI explanations, and explicit user confirmation
 
-### WebUI
+The v1.3.0 recommendation system is complete for static, shadow, and
+rule-based fallback operation. The evidence system remains a separate follow-up
+workstream: incomplete evidence or missing calibration/holdout data is reported
+as `unverified`/`needs_review`, does not produce an evidence-driven `best`, and
+does not block Flow analysis.
 
-- Project workspace, Flow builder, MethodAtom library, data import, validation, compile summary, run monitor, results browser, import/export package views, and diagnostics
-- MethodAtom-owned parameter controls through `parameter_options` and `parameter_specs`
-- Checklist guidance for Task GLM, resting-state connectivity, group analysis, and ML classification workflows
-- Checklist-to-Atom Library recommendations with priority actions, focus routing, and missing-input previews
-- Results Workspace tabs for artifacts, QC, channel, ROI, and group-level SVG/CSV/JSON outputs
-- Import quarantine handling and export profile selection for reproducibility, submission, and reviewer packages
+Compatibility aliases such as `FlowNode`, `NodeTemplate`, and `NodeLibrary`
+remain available only for older flows and migration code.
 
 ## Validation Baseline
 
-The latest release convergence recorded in `CHANGELOG.md` reports:
+The public tree is validated with the synchronization tests and the release
+commands listed below. Detailed development status reports are intentionally
+kept outside this code-oriented release tree.
+
+The public repository does not ship hosted CI/CD workflows. Maintainers run
+the local commands below before publishing release artifacts.
+
+The 2026-10-20 public source sync passed 1,539 Python tests with 7 skips on
+Python 3.12.14, MNE 1.12.1, and NumPy 2.5.4. The skips require optional
+Cedalion/PyTorch installations or external reference/sample data. All 37 WebUI
+unit tests, 13 Chromium end-to-end tests, Ruff, core/MNE type checks, WebUI
+build, package-content checks, and isolated wheel checks passed. The installed
+Python environment and locked npm dependencies reported no known vulnerabilities.
+
+Firefox/WebKit, other Python versions, and the separate Cedalion environment
+were not validated in this sync. See `CHANGELOG.md` for the scope and reasons.
+Earlier release counts describe their recorded revisions.
+
+The primary local reproduction commands are:
 
 ```text
-pytest -q                                  # 1126 passed, 1 skipped
-npm run test:unit                          # 9 passed
-npm run build -- --mode development        # passed with existing Vite chunk-size warning
-npx playwright test e2e/workflows.spec.ts  # 6 passed
-```
-
-For a public-tree lint pass, run:
-
-```text
-ruff check cli.py fnirs_flow tests scripts
+python -m pytest --tb=short -q -p no:cacheprovider
+python -m pytest tests/test_processed_hb_flow_gate.py tests/test_processed_hb_design_contract.py -q
+python -m ruff check cli.py fnirs_flow tests scripts tools
+npm --prefix webui run test:unit
+npm --prefix webui run build
+npm --prefix webui exec playwright install chromium firefox webkit
+npm --prefix webui run test:e2e
 ```
 
 ## Public Release Contents
@@ -70,23 +81,28 @@ ruff check cli.py fnirs_flow tests scripts
 | Path | Contents |
 |---|---|
 | `fnirs_flow/` | Python package, API, adapters, compiler, execution, exporters, registry, security, validation, and data helpers |
-| `webui/` | React + Vite WebUI source, package metadata, and Playwright specs |
+| `webui/` | React + Vite WebUI source, package metadata, local test runner, and Playwright specs |
 | `configs/` | Demo and evidence-backed FlowGraph configurations |
 | `schemas/` | Public JSON schemas |
-| `scripts/` | Public runtime, benchmark, audit, ds007738, and release-sync scripts |
+| `scripts/` | Public runtime, benchmark, audit, and release-sync scripts |
 | `tests/` | Public test suite |
 | `config/` | Tooling configuration |
+| `generated/openapi.json` | OpenAPI contract used by generated WebUI types |
+| `tools/` | Selected schema, benchmark, package, license, and version checks |
+| `LICENSE` / `THIRD_PARTY_NOTICES.md` / `PUBLIC_SYNC_SPEC.md` | Release metadata, notices, and synchronization policy |
 
 ## Commands
 
 ```bash
 python cli.py validate configs/demo_task_glm_real.json
 python cli.py compile configs/demo_task_glm_real.json --outdir outputs/demo
-python cli.py discover bids-nirs-tapping --outdir outputs/demo
+python cli.py discover bids-nirs-tapping --outdir outputs/demo --data-root /path/to/bids-nirs-dataset
 python cli.py dry-run outputs/demo --outdir outputs/demo
-python cli.py run outputs/demo --outdir outputs/demo
+python cli.py run outputs/demo --outdir outputs/demo --data-root /path/to/bids-nirs-dataset
 python cli.py export outputs/demo --outdir outputs/demo --profile reproducibility_package
 python cli.py verify-package outputs/demo/package.fnirsflow.zip
 python cli.py webui
 python cli.py backends
+python cli.py validate configs/vendor_processed_hb_flow.json
+python cli.py processed-hb-acceptance outputs/processed --output outputs/processed/acceptance.json  # compatibility route
 ```

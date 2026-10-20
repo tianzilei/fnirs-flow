@@ -1,6 +1,6 @@
 """MNE-NIRS adapter: wraps MNE-NIRS functions for fnirs-flow execution.
 
-Each adapter step emits a structured ArtifactRecord with checksum,
+Each adapter step emits a structured ArtifactRecord with artifact integrity,
 software versions, parameters, and subject/session/run tracking.
 """
 
@@ -13,24 +13,27 @@ from typing import Any
 
 import numpy as np
 
-from fnirs_flow.adapters.mne_nirs_io import capture_versions, read_raw_snirf
-from fnirs_flow.adapters.mne_nirs_steps import (
-    beer_lambert_law,
+from fnirs_flow.adapters.mne_nirs_analysis import (
+    GLMInputDataError,
     block_averaging,
     build_design_matrix,
-    cbsi_motion_correction,
     channel_output,
+    estimate_contrast,
+    first_level_glm,
+    roi_output,
+)
+from fnirs_flow.adapters.mne_nirs_io import capture_versions, read_raw_snirf
+from fnirs_flow.adapters.mne_nirs_preprocessing import (
+    beer_lambert_law,
+    cbsi_motion_correction,
     compute_coefficient_of_variation,
     compute_snr,
     detect_bad_channels,
-    estimate_contrast,
     filter_raw,
-    first_level_glm,
     ica_motion_correction,
     notch_filter,
     optical_density,
     pca_motion_correction,
-    roi_output,
     scalp_coupling_index,
     short_channel_regression,
     short_channels,
@@ -72,12 +75,27 @@ def _compute_raw_hash(raw: Any) -> str:
         return hashlib.sha256(str(raw.ch_names).encode()).hexdigest()[:16]
 
 
+def _artifact_type_for_raw(raw: Any) -> str:
+    """Describe the actual signal domain instead of inferring it from the method."""
+    try:
+        channel_types = set(raw.get_channel_types())
+    except (AttributeError, TypeError, ValueError):
+        return "SignalData"
+    if channel_types & {"hbo", "hbr"}:
+        return "HaemoglobinData"
+    if "fnirs_od" in channel_types:
+        return "OpticalDensity"
+    if channel_types & {"fnirs_cw_amplitude", "fnirs_fd_ac_amplitude", "fnirs_fd_phase"}:
+        return "RawIntensity"
+    return "SignalData"
+
+
 class MneNirsAdapter:
     """Adapter for MNE-NIRS backend execution.
 
     Each step:
       1. Executes the MNE-NIRS function
-      2. Records provenance (parameters, hashes)
+      2. Records provenance (parameters and versions)
       3. Emits a structured ArtifactRecord
       4. Writes real artifact files (JSON/TSV) to outdir
     """
@@ -98,6 +116,7 @@ class MneNirsAdapter:
         self._task = task
         self._run = run
         self._outdir = Path(outdir) if outdir else None
+        self._artifact_sequence = 0
         if self._outdir:
             self._outdir.mkdir(parents=True, exist_ok=True)
 
@@ -136,7 +155,8 @@ class MneNirsAdapter:
     ) -> ArtifactRecord:
         """Emit a structured artifact record for a step."""
         checksum = _compute_raw_hash(raw) if raw is not None else ""
-        artifact_id = f"{step_id}-{self._entity_id()}-{checksum[:8]}"
+        self._artifact_sequence += 1
+        artifact_id = f"{step_id}-{self._entity_id()}-{self._artifact_sequence}"
         record = ArtifactRecord(
             artifact_id=artifact_id,
             subject=self._subject,
@@ -243,14 +263,10 @@ class MneNirsAdapter:
 
     def to_optical_density(self, raw: Any) -> Any:
         """Convert intensity to optical density."""
-        input_hash = _compute_raw_hash(raw)
         result = optical_density(raw)
-        output_hash = _compute_raw_hash(result)
         self._provenance.log(
             step_id="optical_density",
             parameters={},
-            input_hashes={"raw": input_hash},
-            output_hashes={"od": output_hash},
         )
         self._emit_artifact("OpticalDensity", result, "optical_density", {})
         # Write OD summary
@@ -261,31 +277,69 @@ class MneNirsAdapter:
             "n_times": data.shape[1],
             "od_mean": float(np.mean(data)) if data.size > 0 else 0,
             "od_std": float(np.std(data)) if data.size > 0 else 0,
-            "input_hash": input_hash,
-            "output_hash": output_hash,
         }
         self._write_artifact_file("optical_density", "od_summary", summary)
         return result
 
-    def compute_qc(self, raw: Any, sci_threshold: float = 0.8) -> dict[str, Any]:
+    def compute_qc(
+        self,
+        raw: Any,
+        sci_threshold: float = 0.8,
+        sd_distance_min: float = 0.01,
+        sd_distance_max: float = 0.08,
+        min_sci_pass_rate: float | None = None,
+        preset: str | None = None,
+    ) -> dict[str, Any]:
         """Compute QC metrics."""
-        sci_values = scalp_coupling_index(raw)
-        sd_dists = source_detector_distances(raw.info)
+        if not np.isfinite(sci_threshold) or not 0 <= sci_threshold <= 1:
+            raise ValueError("sci_threshold must be between 0 and 1")
+        if not 0 <= sd_distance_min <= sd_distance_max:
+            raise ValueError("sd_distance_min must not exceed sd_distance_max")
+        if min_sci_pass_rate is not None and not 0 <= min_sci_pass_rate <= 1:
+            raise ValueError("min_sci_pass_rate must be between 0 and 1")
+        sci_values = np.asarray(scalp_coupling_index(raw), dtype=float)
+        sd_dists = np.asarray(source_detector_distances(raw.info), dtype=float)
         short_chs = short_channels(raw.info)
+        finite_sci = sci_values[np.isfinite(sci_values)]
+        finite_distances = sd_dists[np.isfinite(sd_dists)]
+        bad_channel_mask = ~np.isfinite(sci_values) | (sci_values < sci_threshold)
 
         qc = {
-            "sci_mean": float(sci_values.mean()) if len(sci_values) > 0 else 0.0,
-            "sci_min": float(sci_values.min()) if len(sci_values) > 0 else 0.0,
+            "sci_mean": float(finite_sci.mean()) if finite_sci.size else 0.0,
+            "sci_min": float(finite_sci.min()) if finite_sci.size else 0.0,
+            "sci_pass_rate": float((np.isfinite(sci_values) & (sci_values >= sci_threshold)).mean())
+            if sci_values.size
+            else 0.0,
             "n_channels": len(sci_values),
+            "n_bad_channels": int(bad_channel_mask.sum()),
+            "n_invalid_sci": int((~np.isfinite(sci_values)).sum()),
             "n_short_channels": int(short_chs.sum()) if hasattr(short_chs, "sum") else 0,
-            "sd_distance_mean": float(sd_dists.mean()) if len(sd_dists) > 0 else 0.0,
-            "sci_values": sci_values.tolist(),
+            "sd_distance_mean": float(finite_distances.mean()) if finite_distances.size else 0.0,
+            "sd_distance_pass_rate": float(
+                ((sd_dists >= sd_distance_min) & (sd_dists <= sd_distance_max) & np.isfinite(sd_dists)).mean()
+            )
+            if sd_dists.size
+            else 0.0,
+            "sci_values": [float(value) if np.isfinite(value) else None for value in sci_values],
+            "bad_channel_mask": bad_channel_mask.tolist(),
             "sci_threshold": sci_threshold,
+            "sd_distance_min": sd_distance_min,
+            "sd_distance_max": sd_distance_max,
+            "min_sci_pass_rate": min_sci_pass_rate,
+            "preset": preset,
         }
+        if min_sci_pass_rate is not None:
+            qc["sci_gate_passed"] = qc["sci_pass_rate"] >= min_sci_pass_rate
 
         self._provenance.log(
             step_id="compute_qc",
-            parameters={"sci_threshold": sci_threshold},
+            parameters={
+                "sci_threshold": sci_threshold,
+                "sd_distance_min": sd_distance_min,
+                "sd_distance_max": sd_distance_max,
+                "min_sci_pass_rate": min_sci_pass_rate,
+                "preset": preset,
+            },
         )
         # Emit QC report artifact (no raw object, use None)
         artifact_id = f"qc-{self._entity_id()}"
@@ -315,37 +369,53 @@ class MneNirsAdapter:
         **kwargs: Any,
     ) -> Any:
         """Apply motion correction."""
-        input_hash = _compute_raw_hash(raw)
         data = raw.get_data()
 
+        resolved: dict[str, Any] = {"method": method}
         if method == "tddr":
             result = temporal_derivative_distribution_repair(raw)
         elif method == "wavelet":
-            corrected = wavelet_motion_correction(
-                data,
+            resolved.update(
                 wavelet_level=kwargs.get("wavelet_level", 5),
                 threshold_type=kwargs.get("threshold_type", "soft"),
             )
+            corrected = wavelet_motion_correction(
+                data,
+                wavelet_level=resolved["wavelet_level"],
+                threshold_type=resolved["threshold_type"],
+            )
             result = _copy_raw_with_data(raw, corrected)
         elif method == "spline":
-            corrected = spline_motion_correction(
-                data,
+            resolved.update(
                 spline_segments=kwargs.get("spline_segments", 3),
                 threshold=kwargs.get("threshold", 1.0),
             )
+            corrected = spline_motion_correction(
+                data,
+                spline_segments=resolved["spline_segments"],
+                threshold=resolved["threshold"],
+            )
             result = _copy_raw_with_data(raw, corrected)
         elif method == "ica":
-            corrected, components = ica_motion_correction(
-                data,
+            resolved.update(
                 n_components=kwargs.get("n_components"),
                 threshold=kwargs.get("threshold", 3.0),
             )
+            corrected, components = ica_motion_correction(
+                data,
+                n_components=resolved["n_components"],
+                threshold=resolved["threshold"],
+            )
             result = _copy_raw_with_data(raw, corrected)
         elif method == "pca":
-            corrected = pca_motion_correction(
-                data,
+            resolved.update(
                 n_components=kwargs.get("n_components", 0.95),
                 threshold=kwargs.get("threshold", 3.0),
+            )
+            corrected = pca_motion_correction(
+                data,
+                n_components=resolved["n_components"],
+                threshold=resolved["threshold"],
             )
             result = _copy_raw_with_data(raw, corrected)
         elif method == "cbsi":
@@ -355,35 +425,27 @@ class MneNirsAdapter:
                 f"Unknown motion correction method: {method}. Supported: tddr, wavelet, spline, ica, pca, cbsi"
             )
 
-        output_hash = _compute_raw_hash(result)
         self._provenance.log(
             step_id="motion_correction",
-            parameters={"method": method, **kwargs},
-            input_hashes={"raw": input_hash},
-            output_hashes={"corrected": output_hash},
+            parameters=resolved,
         )
         self._emit_artifact(
-            "OpticalDensity" if method in ("tddr",) else "RawIntensity",
+            _artifact_type_for_raw(raw),
             result,
             "motion_correction",
-            {"method": method, **kwargs},
+            resolved,
         )
         # Write motion correction report
         report = {
             "step": "motion_correction",
             "method": method,
-            "parameters": kwargs,
-            "input_hash": input_hash,
-            "output_hash": output_hash,
+            "parameters": resolved,
         }
         self._write_artifact_file("motion_correction", "motion_report", report)
         return result
 
     def apply_cbsi_correction(self, hbo: Any, hbr: Any) -> tuple[Any, Any]:
         """Apply CBSI motion correction to HbO and HbR signals."""
-        input_hash_hbo = _compute_raw_hash(hbo)
-        input_hash_hbr = _compute_raw_hash(hbr)
-
         hbo_data = hbo.get_data()
         hbr_data = hbr.get_data()
         corrected_hbo, corrected_hbr = cbsi_motion_correction(hbo_data, hbr_data)
@@ -394,11 +456,6 @@ class MneNirsAdapter:
         self._provenance.log(
             step_id="cbsi_correction",
             parameters={},
-            input_hashes={"hbo": input_hash_hbo, "hbr": input_hash_hbr},
-            output_hashes={
-                "hbo_corrected": _compute_raw_hash(hbo),
-                "hbr_corrected": _compute_raw_hash(hbr),
-            },
         )
         self._emit_artifact("HaemoglobinData", hbo, "cbsi_correction", {})
         return hbo, hbr
@@ -408,38 +465,71 @@ class MneNirsAdapter:
         raw: Any,
         l_freq: float = 0.01,
         h_freq: float = 0.2,
-        method: str = "bandpass",
+        filter_type: str = "bandpass",
+        implementation: str = "fir",
         **kwargs: Any,
     ) -> Any:
         """Apply filter to raw data."""
-        input_hash = _compute_raw_hash(raw)
+        resolved = {
+            "filter_type": filter_type,
+            "implementation": implementation,
+            "l_freq": l_freq if filter_type == "bandpass" else None,
+            "h_freq": h_freq if filter_type in {"bandpass", "lowpass"} else None,
+            **kwargs,
+        }
+        if implementation == "fir":
+            resolved.setdefault("fir_design", "firwin")
+            resolved.setdefault("phase", "zero")
+            resolved.setdefault("fir_window", "hamming")
+            resolved.setdefault("pad", "reflect_limited")
+        elif implementation == "scipy_butterworth_sos":
+            resolved.setdefault("design", "butterworth")
+            resolved.setdefault("order", 4)
+            resolved.setdefault("representation", "sos")
+            resolved.setdefault("phase", "zero_sosfiltfilt")
 
-        if method == "bandpass":
-            result = filter_raw(raw, l_freq=l_freq, h_freq=h_freq, method="iir", **kwargs)
-        elif method == "notch":
+        if filter_type == "bandpass":
+            result = filter_raw(raw, l_freq=l_freq, h_freq=h_freq, method=implementation, **kwargs)
+        elif filter_type == "notch":
             freqs = kwargs.get("freqs", [50.0, 100.0])
-            result = notch_filter(raw, freqs=freqs, **kwargs)
-        elif method == "lowpass":
-            result = filter_raw(raw, l_freq=None, h_freq=h_freq, **kwargs)
+            notch_kwargs = {key: value for key, value in kwargs.items() if key != "freqs"}
+            result = notch_filter(raw, freqs=freqs, method=implementation, **notch_kwargs)
+        elif filter_type == "lowpass":
+            result = filter_raw(raw, l_freq=None, h_freq=h_freq, method=implementation, **kwargs)
         else:
-            raise ValueError(f"Unknown filter method: {method}. Supported: bandpass, notch, lowpass")
+            raise ValueError(f"Unknown filter type: {filter_type}. Supported: bandpass, notch, lowpass")
 
-        output_hash = _compute_raw_hash(result)
+        if implementation == "fir":
+            sfreq = float(raw.info["sfreq"])
+            try:
+                from mne.filter import create_filter
+
+                filter_length = len(
+                    create_filter(
+                        None,
+                        sfreq,
+                        l_freq if filter_type == "bandpass" else None,
+                        h_freq if filter_type in {"bandpass", "lowpass"} else None,
+                        method="fir",
+                        fir_design=resolved.get("fir_design", "firwin"),
+                        phase=resolved.get("phase", "zero"),
+                        verbose=False,
+                    )
+                )
+            except (ImportError, TypeError, ValueError):
+                filter_length = None
+            resolved["filter_length_samples"] = filter_length
+            resolved["filter_length_seconds"] = filter_length / sfreq if filter_length else None
+
         self._provenance.log(
             step_id="filtering",
-            parameters={"l_freq": l_freq, "h_freq": h_freq, "method": method},
-            input_hashes={"raw": input_hash},
-            output_hashes={"filtered": output_hash},
+            parameters=resolved,
         )
-        self._emit_artifact("OpticalDensity", result, "filtering", {"method": method})
+        self._emit_artifact("OpticalDensity", result, "filtering", resolved)
         # Write filter summary
         summary = {
             "step": "filtering",
-            "method": method,
-            "l_freq": l_freq,
-            "h_freq": h_freq,
-            "input_hash": input_hash,
-            "output_hash": output_hash,
+            **resolved,
         }
         self._write_artifact_file("filtering", "filter_summary", summary)
         return result
@@ -454,10 +544,19 @@ class MneNirsAdapter:
         """Compute comprehensive QC metrics."""
         data = raw.get_data()
 
-        sci_values = scalp_coupling_index(raw)
+        for name, value, lower, upper in (
+            ("sci_threshold", sci_threshold, 0.0, 1.0),
+            ("cv_threshold", cv_threshold, 0.0, None),
+            ("snr_threshold", snr_threshold, 0.0, None),
+        ):
+            if not np.isfinite(value) or value < lower or (upper is not None and value > upper):
+                range_text = f"{lower} and {upper}" if upper is not None else f"at least {lower}"
+                raise ValueError(f"{name} must be between {range_text}")
+
+        sci_values = np.asarray(scalp_coupling_index(raw), dtype=float)
         cv_values = compute_coefficient_of_variation(data)
         snr_values = compute_snr(data, fs=raw.info["sfreq"])
-        sd_dists = source_detector_distances(raw.info)
+        sd_dists = np.asarray(source_detector_distances(raw.info), dtype=float)
         short_chs = short_channels(raw.info)
 
         bad_channels = detect_bad_channels(
@@ -468,20 +567,28 @@ class MneNirsAdapter:
             sci_threshold=sci_threshold,
         )
 
+        finite_sci = sci_values[np.isfinite(sci_values)]
+        finite_cv = cv_values[np.isfinite(cv_values)]
+        finite_snr = snr_values[np.isfinite(snr_values)]
+        finite_distances = sd_dists[np.isfinite(sd_dists)]
         qc = {
-            "sci_mean": float(np.mean(sci_values)) if len(sci_values) > 0 else 0.0,
-            "sci_min": float(np.min(sci_values)) if len(sci_values) > 0 else 0.0,
-            "sci_pass_rate": (float(np.mean(sci_values >= sci_threshold)) if len(sci_values) > 0 else 0.0),
-            "cv_mean": float(np.mean(cv_values)) if len(cv_values) > 0 else 0.0,
-            "cv_max": float(np.max(cv_values)) if len(cv_values) > 0 else 0.0,
-            "snr_mean": float(np.mean(snr_values)) if len(snr_values) > 0 else 0.0,
-            "snr_min": float(np.min(snr_values)) if len(snr_values) > 0 else 0.0,
+            "sci_mean": float(np.mean(finite_sci)) if finite_sci.size else 0.0,
+            "sci_min": float(np.min(finite_sci)) if finite_sci.size else 0.0,
+            "sci_pass_rate": float((np.isfinite(sci_values) & (sci_values >= sci_threshold)).mean())
+            if sci_values.size
+            else 0.0,
+            "cv_mean": float(np.mean(finite_cv)) if finite_cv.size else 0.0,
+            "cv_max": float(np.max(finite_cv)) if finite_cv.size else 0.0,
+            "snr_mean": float(np.mean(finite_snr)) if finite_snr.size else 0.0,
+            "snr_min": float(np.min(finite_snr)) if finite_snr.size else 0.0,
             "n_channels": len(sci_values),
             "n_short_channels": int(short_chs.sum()) if hasattr(short_chs, "sum") else 0,
-            "sd_distance_mean": float(np.mean(sd_dists)) if len(sd_dists) > 0 else 0.0,
+            "sd_distance_mean": float(np.mean(finite_distances)) if finite_distances.size else 0.0,
             "n_bad_channels": bad_channels["n_bad"],
             "bad_channel_percentage": bad_channels["bad_percentage"],
             "bad_channel_mask": bad_channels["bad_mask"].tolist(),
+            "sci_values": [float(value) if np.isfinite(value) else None for value in sci_values],
+            "n_invalid_sci": int((~np.isfinite(sci_values)).sum()),
             "thresholds": {
                 "sci": sci_threshold,
                 "cv": cv_threshold,
@@ -507,7 +614,106 @@ class MneNirsAdapter:
                 "snr_threshold": snr_threshold,
             },
         )
+        summary = {key: value for key, value in qc.items() if key not in {"sci_values", "bad_channel_mask"}}
+        self._write_artifact_file("compute_advanced_qc", "qc_summary", summary)
+        self._write_qc_tsv(qc)
         return qc
+
+    def compute_sci_qc(
+        self,
+        raw: Any,
+        l_freq: float = 0.7,
+        h_freq: float = 1.5,
+        threshold: float = 0.8,
+    ) -> dict[str, Any]:
+        """Compute only the declared scalp-coupling-index assessment."""
+        values = np.asarray(scalp_coupling_index(raw, l_freq=l_freq, h_freq=h_freq), dtype=float)
+        passed = np.isfinite(values) & (values >= threshold)
+        parameters = {"l_freq": l_freq, "h_freq": h_freq, "threshold": threshold}
+        result = {
+            "sci_values": [float(value) if np.isfinite(value) else None for value in values],
+            "pass_mask": passed.tolist(),
+            "pass_rate": float(passed.mean()) if passed.size else 0.0,
+            **parameters,
+        }
+        self._provenance.log(step_id="sci_check", parameters=parameters)
+        self._emit_artifact("QCReport", raw, "sci_check", parameters)
+        return result
+
+    def compute_cv_qc(
+        self,
+        raw: Any,
+        cv_threshold: float = 0.15,
+    ) -> dict[str, Any]:
+        """Compute only the declared coefficient-of-variation assessment."""
+        values = np.asarray(compute_coefficient_of_variation(raw.get_data()), dtype=float)
+        passed = np.isfinite(values) & (values <= cv_threshold)
+        parameters = {"cv_threshold": cv_threshold}
+        result = {
+            "cv_values": [float(value) if np.isfinite(value) else None for value in values],
+            "pass_mask": passed.tolist(),
+            "pass_rate": float(passed.mean()) if passed.size else 0.0,
+            **parameters,
+        }
+        self._provenance.log(step_id="cv_check", parameters=parameters)
+        self._emit_artifact("QCReport", raw, "cv_check", parameters)
+        return result
+
+    def compute_snr_qc(
+        self,
+        raw: Any,
+        snr_threshold: float = 2.0,
+        method: str = "spectral_power_ratio",
+    ) -> dict[str, Any]:
+        """Compute only the implemented spectral-power-ratio SNR assessment."""
+        if method != "spectral_power_ratio":
+            raise ValueError("snr_check currently supports only method='spectral_power_ratio'")
+        values = np.asarray(compute_snr(raw.get_data(), fs=raw.info["sfreq"]), dtype=float)
+        passed = np.isfinite(values) & (values >= snr_threshold)
+        parameters = {"snr_threshold": snr_threshold, "method": method}
+        result = {
+            "snr_values": [float(value) if np.isfinite(value) else None for value in values],
+            "pass_mask": passed.tolist(),
+            "pass_rate": float(passed.mean()) if passed.size else 0.0,
+            **parameters,
+        }
+        self._provenance.log(step_id="snr_check", parameters=parameters)
+        self._emit_artifact("QCReport", raw, "snr_check", parameters)
+        return result
+
+    def block_averaging(
+        self,
+        raw: Any,
+        baseline_window: list[float] | tuple[float, float] = (-5.0, 0.0),
+        response_window: list[float] | tuple[float, float] = (0.0, 20.0),
+        baseline_correction: str = "mean",
+        events: Any | None = None,
+    ) -> dict[str, Any]:
+        """Compute block averages while preserving all declared parameters."""
+        if events is None:
+            raise ValueError("block_averaging requires 'events'")
+        if baseline_correction not in {"mean", "zscore"}:
+            raise ValueError("baseline_correction must be 'mean' or 'zscore'")
+        parameters = {
+            "baseline_window": list(baseline_window),
+            "response_window": list(response_window),
+            "baseline_correction": baseline_correction,
+        }
+        if len(baseline_window) != 2 or len(response_window) != 2:
+            raise ValueError("baseline_window and response_window must contain exactly two values")
+        baseline_bounds = (float(baseline_window[0]), float(baseline_window[1]))
+        response_bounds = (float(response_window[0]), float(response_window[1]))
+        result = block_averaging(
+            raw.get_data(),
+            np.asarray(events),
+            sfreq=float(raw.info["sfreq"]),
+            baseline_window=baseline_bounds,
+            response_window=response_bounds,
+            baseline_correction=baseline_correction,
+        )
+        self._provenance.log(step_id="block_averaging", parameters=parameters)
+        self._emit_artifact("AverageResponse", None, "block_averaging", parameters)
+        return result
 
     def apply_short_channel_regression(
         self,
@@ -516,8 +722,6 @@ class MneNirsAdapter:
         method: str = "linear",
     ) -> Any:
         """Apply short-channel regression to remove systemic physiological noise."""
-        input_hash = _compute_raw_hash(raw)
-
         data = raw.get_data()
         short_ch_mask = short_channels(raw.info, threshold=short_channel_threshold)
 
@@ -525,23 +729,18 @@ class MneNirsAdapter:
             self._provenance.log(
                 step_id="short_channel_regression",
                 parameters={"method": method, "n_short_channels": 0},
-                input_hashes={"raw": input_hash},
-                output_hashes={"cleaned": input_hash},
             )
             return raw
 
         cleaned_data = short_channel_regression(data, short_ch_mask, method=method)
         raw = _copy_raw_with_data(raw, cleaned_data)
 
-        output_hash = _compute_raw_hash(raw)
         self._provenance.log(
             step_id="short_channel_regression",
             parameters={
                 "method": method,
                 "n_short_channels": int(short_ch_mask.sum()),
             },
-            input_hashes={"raw": input_hash},
-            output_hashes={"cleaned": output_hash},
         )
         self._emit_artifact("HaemoglobinData", raw, "short_channel_regression", {"method": method})
         return raw
@@ -591,16 +790,12 @@ class MneNirsAdapter:
         )
         return result
 
-    def to_haemoglobin(self, raw: Any, ppf: float = 6.0) -> Any:
+    def to_haemoglobin(self, raw: Any, ppf: Any = 6.0, sd_distances: Any = None) -> Any:
         """Convert OD to haemoglobin concentration."""
-        input_hash = _compute_raw_hash(raw)
-        result = beer_lambert_law(raw, ppf=ppf)
-        output_hash = _compute_raw_hash(result)
+        result = beer_lambert_law(raw, ppf=ppf, sd_distances=sd_distances)
         self._provenance.log(
             step_id="beer_lambert_law",
             parameters={"ppf": ppf},
-            input_hashes={"od": input_hash},
-            output_hashes={"haemoglobin": output_hash},
         )
         self._emit_artifact("HaemoglobinData", result, "beer_lambert_law", {"ppf": ppf})
         # Write HB summary
@@ -614,8 +809,6 @@ class MneNirsAdapter:
             "ch_names": ch_names[:20],
             "hbo_mean": float(np.mean(data[::2])) if data.size > 0 else 0,
             "hbr_mean": float(np.mean(data[1::2])) if data.size > 1 else 0,
-            "input_hash": input_hash,
-            "output_hash": output_hash,
         }
         self._write_artifact_file("beer_lambert_law", "hb_summary", summary)
         return result
@@ -721,17 +914,31 @@ class MneNirsAdapter:
         design_matrix: dict[str, Any],
         hrf_model: str = "glover",
         noise_model: str = "ar1",
+        nonfinite_policy: str = "error",
     ) -> dict[str, Any]:
         """Fit first-level GLM."""
-        result = first_level_glm(
-            raw,
-            design_matrix,
-            hrf_model=hrf_model,
-            noise_model=noise_model,
-        )
+        try:
+            result = first_level_glm(
+                raw,
+                design_matrix,
+                hrf_model=hrf_model,
+                noise_model=noise_model,
+                nonfinite_policy=nonfinite_policy,
+            )
+        except GLMInputDataError as exc:
+            self._write_artifact_file(
+                "first_level_glm",
+                "glm_input_quality_summary",
+                {"step": "first_level_glm", **exc.details},
+            )
+            raise
         self._provenance.log(
             step_id="first_level_glm",
-            parameters={"hrf_model": hrf_model, "noise_model": noise_model},
+            parameters={
+                "hrf_model": hrf_model,
+                "noise_model": noise_model,
+                "nonfinite_policy": nonfinite_policy,
+            },
         )
         self._emit_artifact(
             "GLMResult",
@@ -746,7 +953,12 @@ class MneNirsAdapter:
             "step": "first_level_glm",
             "n_channels": result.get("n_channels", 0),
             "n_conditions": result.get("n_conditions", 0),
+            "conditions": result.get("conditions", []),
+            "n_regressors": result.get("n_regressors", 0),
+            "regressor_names": result.get("regressor_names", []),
             "df": result.get("df", 0),
+            "data_quality_status": result.get("data_quality", {}).get("status", "passed"),
+            "data_quality": result.get("data_quality", {}),
         }
         self._write_artifact_file("first_level_glm", "glm_summary", summary)
         return result
@@ -799,11 +1011,17 @@ class MneNirsAdapter:
         channel_results: dict[str, Any],
         atlas: str = "mni",
         roi_mapping: dict[str, list[int]] | None = None,
+        aggregation: str = "mean",
     ) -> dict[str, Any]:
         """Export ROI-level results."""
-        result = roi_output(channel_results, atlas=atlas, roi_mapping=roi_mapping)
+        result = roi_output(
+            channel_results,
+            atlas=atlas,
+            roi_mapping=roi_mapping,
+            aggregation=aggregation,
+        )
         self._provenance.log(
             step_id="roi_output",
-            parameters={"atlas": atlas, "n_rois": result.get("n_rois", 0)},
+            parameters={"atlas": atlas, "aggregation": aggregation, "n_rois": result.get("n_rois", 0)},
         )
         return result

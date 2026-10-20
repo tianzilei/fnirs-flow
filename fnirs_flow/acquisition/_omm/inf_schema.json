@@ -1,0 +1,1043 @@
+{
+  "format": "Shimadzu binary condition INF 5.01, verified 12680-byte installer profile",
+  "byte_order": "big",
+  "roots": {
+    "base_header": 328,
+    "control_extension": 237,
+    "custom_expression_extension": 171,
+    "wavelength_correction": 287,
+    "analysis_condition": 338,
+    "control_extension2": 60,
+    "control_extension3": 180,
+    "extended_analysis_condition": 165
+  },
+  "types": {
+    "328": {
+      "kind": "Cluster",
+      "label": "HeaderOld",
+      "children": [
+        71,
+        77,
+        90,
+        121,
+        124,
+        327
+      ]
+    },
+    "71": {
+      "kind": "Cluster",
+      "label": "File Information",
+      "children": [
+        63,
+        64,
+        65,
+        66,
+        67,
+        68,
+        69,
+        70
+      ]
+    },
+    "63": {
+      "kind": "String",
+      "label": "Machine Name"
+    },
+    "64": {
+      "kind": "NumFloat64",
+      "label": "Version"
+    },
+    "65": {
+      "kind": "String",
+      "label": "Data Filename"
+    },
+    "66": {
+      "kind": "String",
+      "label": "Condition Filename"
+    },
+    "67": {
+      "kind": "String",
+      "label": "Condition File Folder"
+    },
+    "68": {
+      "kind": "String",
+      "label": "HV File Folder"
+    },
+    "69": {
+      "kind": "String",
+      "label": "Holder Image File Folder"
+    },
+    "70": {
+      "kind": "String",
+      "label": "Data File Folder"
+    },
+    "77": {
+      "kind": "Cluster",
+      "label": "Measure Information",
+      "children": [
+        72,
+        73,
+        74,
+        75,
+        76
+      ]
+    },
+    "72": {
+      "kind": "String",
+      "label": "Date Time"
+    },
+    "73": {
+      "kind": "String",
+      "label": "Experiment Name"
+    },
+    "74": {
+      "kind": "String",
+      "label": "Subject Name"
+    },
+    "75": {
+      "kind": "String",
+      "label": "Comment"
+    },
+    "76": {
+      "kind": "NumUInt16",
+      "label": "Holder Position"
+    },
+    "90": {
+      "kind": "Cluster",
+      "label": "Control Information",
+      "children": [
+        78,
+        79,
+        80,
+        81,
+        82,
+        83,
+        84,
+        85,
+        86,
+        87,
+        89
+      ]
+    },
+    "78": {
+      "kind": "NumUInt8",
+      "label": "Fiber Pair"
+    },
+    "79": {
+      "kind": "NumUInt8",
+      "label": "Port"
+    },
+    "80": {
+      "kind": "NumUInt8",
+      "label": "Baud Rate"
+    },
+    "81": {
+      "kind": "NumInt16",
+      "label": "T1"
+    },
+    "82": {
+      "kind": "NumInt16",
+      "label": "T2"
+    },
+    "83": {
+      "kind": "NumInt16",
+      "label": "T3"
+    },
+    "84": {
+      "kind": "NumInt16",
+      "label": "T4"
+    },
+    "85": {
+      "kind": "Boolean",
+      "label": "HV Change"
+    },
+    "86": {
+      "kind": "NumInt16",
+      "label": "HV Step"
+    },
+    "87": {
+      "kind": "Array",
+      "label": "HV",
+      "children": [
+        39
+      ],
+      "rank": 2
+    },
+    "39": {
+      "kind": "NumFloat32",
+      "label": ""
+    },
+    "89": {
+      "kind": "Array",
+      "label": "Gain",
+      "children": [
+        88
+      ],
+      "rank": 1
+    },
+    "88": {
+      "kind": "NumInt16",
+      "label": ""
+    },
+    "121": {
+      "kind": "Cluster",
+      "label": "Measure Condition",
+      "children": [
+        91,
+        92,
+        93,
+        94,
+        95,
+        96,
+        97,
+        98,
+        99,
+        100,
+        102,
+        107,
+        108,
+        115,
+        116,
+        117,
+        118,
+        120
+      ]
+    },
+    "91": {
+      "kind": "NumFloat32",
+      "label": "Pre Task Time"
+    },
+    "92": {
+      "kind": "NumFloat32",
+      "label": "Task Time"
+    },
+    "93": {
+      "kind": "NumFloat32",
+      "label": "Post Task Time"
+    },
+    "94": {
+      "kind": "Boolean",
+      "label": "Task Repeat"
+    },
+    "95": {
+      "kind": "NumInt16",
+      "label": "Experiment Count"
+    },
+    "96": {
+      "kind": "NumInt16",
+      "label": "Add Times"
+    },
+    "97": {
+      "kind": "NumInt16",
+      "label": "Laser Mode"
+    },
+    "98": {
+      "kind": "Boolean",
+      "label": "External Analog IN"
+    },
+    "99": {
+      "kind": "Boolean",
+      "label": "Trigger Signal IN"
+    },
+    "100": {
+      "kind": "Boolean",
+      "label": "Trigger Signal OUT"
+    },
+    "102": {
+      "kind": "Array",
+      "label": "Laser Pattern",
+      "children": [
+        101
+      ],
+      "rank": 2
+    },
+    "101": {
+      "kind": "Boolean",
+      "label": ""
+    },
+    "107": {
+      "kind": "Array",
+      "label": "Logical Channel",
+      "children": [
+        106
+      ],
+      "rank": 1
+    },
+    "106": {
+      "kind": "Cluster",
+      "label": "Logical Channel Element",
+      "children": [
+        103,
+        104,
+        105
+      ]
+    },
+    "103": {
+      "kind": "NumUInt8",
+      "label": "Transmit"
+    },
+    "104": {
+      "kind": "NumUInt8",
+      "label": "Recieve"
+    },
+    "105": {
+      "kind": "NumFloat64",
+      "label": "Distance Coefficient"
+    },
+    "108": {
+      "kind": "NumUInt8",
+      "label": "Hb Expression"
+    },
+    "115": {
+      "kind": "Cluster",
+      "label": "Expression 1",
+      "children": [
+        109,
+        110,
+        111,
+        112,
+        113,
+        114
+      ]
+    },
+    "109": {
+      "kind": "NumFloat32",
+      "label": "k1"
+    },
+    "110": {
+      "kind": "NumFloat32",
+      "label": "k2"
+    },
+    "111": {
+      "kind": "NumFloat32",
+      "label": "k3"
+    },
+    "112": {
+      "kind": "NumFloat32",
+      "label": "k4"
+    },
+    "113": {
+      "kind": "NumFloat32",
+      "label": "k5"
+    },
+    "114": {
+      "kind": "NumFloat32",
+      "label": "k6"
+    },
+    "116": {
+      "kind": "Cluster",
+      "label": "Expression 2",
+      "children": [
+        109,
+        110,
+        111,
+        112,
+        113,
+        114
+      ]
+    },
+    "117": {
+      "kind": "Cluster",
+      "label": "Expression 3",
+      "children": [
+        109,
+        110,
+        111,
+        112,
+        113,
+        114
+      ]
+    },
+    "118": {
+      "kind": "Cluster",
+      "label": "Expression 4",
+      "children": [
+        109,
+        110,
+        111,
+        112,
+        113,
+        114
+      ]
+    },
+    "120": {
+      "kind": "Array",
+      "label": "Custom Expression",
+      "children": [
+        119
+      ],
+      "rank": 1
+    },
+    "119": {
+      "kind": "Cluster",
+      "label": "Custom Expression Element",
+      "children": [
+        109,
+        110,
+        111,
+        112,
+        113,
+        114
+      ]
+    },
+    "124": {
+      "kind": "Cluster",
+      "label": "Channel Order Table",
+      "children": [
+        123
+      ]
+    },
+    "123": {
+      "kind": "Array",
+      "label": "Logical Channel",
+      "children": [
+        122
+      ],
+      "rank": 1
+    },
+    "122": {
+      "kind": "NumUInt8",
+      "label": ""
+    },
+    "327": {
+      "kind": "Cluster",
+      "label": "Map Information",
+      "children": [
+        125,
+        126,
+        127,
+        128,
+        129,
+        130,
+        131,
+        132,
+        133,
+        134,
+        135,
+        136,
+        137,
+        138,
+        139,
+        140
+      ]
+    },
+    "125": {
+      "kind": "Boolean",
+      "label": "Trend Column Offset"
+    },
+    "126": {
+      "kind": "NumUInt8",
+      "label": "Trend X"
+    },
+    "127": {
+      "kind": "NumUInt8",
+      "label": "Trend Y"
+    },
+    "128": {
+      "kind": "Array",
+      "label": "Trend Channel",
+      "children": [
+        122
+      ],
+      "rank": 2
+    },
+    "129": {
+      "kind": "Boolean",
+      "label": "Map1 Column Offset"
+    },
+    "130": {
+      "kind": "NumUInt8",
+      "label": "Map1 X"
+    },
+    "131": {
+      "kind": "NumUInt8",
+      "label": "Map1 Y"
+    },
+    "132": {
+      "kind": "Array",
+      "label": "Map1 Channel",
+      "children": [
+        122
+      ],
+      "rank": 2
+    },
+    "133": {
+      "kind": "Boolean",
+      "label": "Map2 Column Offset"
+    },
+    "134": {
+      "kind": "NumUInt8",
+      "label": "Map2 X"
+    },
+    "135": {
+      "kind": "NumUInt8",
+      "label": "Map2 Y"
+    },
+    "136": {
+      "kind": "Array",
+      "label": "Map2 Channel",
+      "children": [
+        122
+      ],
+      "rank": 2
+    },
+    "137": {
+      "kind": "Boolean",
+      "label": "Map3 Column Offset"
+    },
+    "138": {
+      "kind": "NumUInt8",
+      "label": "Map3 X"
+    },
+    "139": {
+      "kind": "NumUInt8",
+      "label": "Map3 Y"
+    },
+    "140": {
+      "kind": "Array",
+      "label": "Map3 Channel",
+      "children": [
+        122
+      ],
+      "rank": 2
+    },
+    "237": {
+      "kind": "Cluster",
+      "label": "Control Extention",
+      "children": [
+        232,
+        233,
+        234,
+        235,
+        236
+      ]
+    },
+    "232": {
+      "kind": "NumInt16",
+      "label": "DIO Interval(ms)"
+    },
+    "233": {
+      "kind": "Boolean",
+      "label": "DI Function"
+    },
+    "234": {
+      "kind": "Boolean",
+      "label": "DO Function"
+    },
+    "235": {
+      "kind": "Boolean",
+      "label": "HV Function"
+    },
+    "236": {
+      "kind": "NumInt16",
+      "label": "AddTimesForDisp"
+    },
+    "171": {
+      "kind": "Cluster",
+      "label": "Custom Expression Extension",
+      "children": [
+        170
+      ]
+    },
+    "170": {
+      "kind": "Array",
+      "label": "Custom Expression Extension",
+      "children": [
+        169
+      ],
+      "rank": 1
+    },
+    "169": {
+      "kind": "Cluster",
+      "label": "Custom Expression Element",
+      "children": [
+        166,
+        167,
+        168
+      ]
+    },
+    "166": {
+      "kind": "NumFloat32",
+      "label": "k7"
+    },
+    "167": {
+      "kind": "NumFloat32",
+      "label": "k8"
+    },
+    "168": {
+      "kind": "NumFloat32",
+      "label": "k9"
+    },
+    "287": {
+      "kind": "Cluster",
+      "label": "\u03bbCorrection",
+      "children": [
+        286
+      ]
+    },
+    "286": {
+      "kind": "Array",
+      "label": "",
+      "children": [
+        176
+      ],
+      "rank": 2
+    },
+    "176": {
+      "kind": "NumFloat64",
+      "label": "\u6570\u5024"
+    },
+    "338": {
+      "kind": "Cluster",
+      "label": "Analysis Condition Old",
+      "children": [
+        181,
+        182,
+        183,
+        186,
+        187,
+        188,
+        195,
+        196,
+        200,
+        201,
+        203,
+        204,
+        205,
+        206,
+        207,
+        208,
+        209,
+        210,
+        211,
+        215,
+        218,
+        226
+      ]
+    },
+    "181": {
+      "kind": "NumUInt8",
+      "label": "Data Type"
+    },
+    "182": {
+      "kind": "NumUInt8",
+      "label": "Data Type Ch2"
+    },
+    "183": {
+      "kind": "NumUInt16",
+      "label": "Display Form"
+    },
+    "186": {
+      "kind": "Cluster",
+      "label": "64ch Matrix Position",
+      "children": [
+        184,
+        185
+      ]
+    },
+    "184": {
+      "kind": "NumUInt8",
+      "label": "X"
+    },
+    "185": {
+      "kind": "NumUInt8",
+      "label": "Y"
+    },
+    "187": {
+      "kind": "Cluster",
+      "label": "32ch Matrix Position",
+      "children": [
+        184,
+        185
+      ]
+    },
+    "188": {
+      "kind": "Cluster",
+      "label": "16ch Matrix Position",
+      "children": [
+        184,
+        185
+      ]
+    },
+    "195": {
+      "kind": "Cluster",
+      "label": "6ch Graph",
+      "children": [
+        189,
+        190,
+        191,
+        192,
+        193,
+        194
+      ]
+    },
+    "189": {
+      "kind": "NumUInt8",
+      "label": "Ch 1"
+    },
+    "190": {
+      "kind": "NumUInt8",
+      "label": "Ch 2"
+    },
+    "191": {
+      "kind": "NumUInt8",
+      "label": "Ch 3"
+    },
+    "192": {
+      "kind": "NumUInt8",
+      "label": "Ch 4"
+    },
+    "193": {
+      "kind": "NumUInt8",
+      "label": "Ch 5"
+    },
+    "194": {
+      "kind": "NumUInt8",
+      "label": "Ch 6"
+    },
+    "196": {
+      "kind": "Cluster",
+      "label": "2ch Graph",
+      "children": [
+        189,
+        190
+      ]
+    },
+    "200": {
+      "kind": "Array",
+      "label": "ALL Ch Y Scale",
+      "children": [
+        199
+      ],
+      "rank": 1
+    },
+    "199": {
+      "kind": "Cluster",
+      "label": "Range",
+      "children": [
+        197,
+        198
+      ]
+    },
+    "197": {
+      "kind": "NumFloat64",
+      "label": "Min"
+    },
+    "198": {
+      "kind": "NumFloat64",
+      "label": "Max"
+    },
+    "201": {
+      "kind": "Array",
+      "label": "Ch Y Scale",
+      "children": [
+        199
+      ],
+      "rank": 2
+    },
+    "203": {
+      "kind": "Array",
+      "label": "Task Cumulation",
+      "children": [
+        202
+      ],
+      "rank": 1
+    },
+    "202": {
+      "kind": "NumInt16",
+      "label": "\u6570\u5024"
+    },
+    "204": {
+      "kind": "NumUInt8",
+      "label": "Mapping Trend Ch"
+    },
+    "205": {
+      "kind": "NumUInt8",
+      "label": "Mapping Trend Ch2"
+    },
+    "206": {
+      "kind": "NumUInt16",
+      "label": "Map Type"
+    },
+    "207": {
+      "kind": "NumUInt16",
+      "label": "Map Type Ch2"
+    },
+    "208": {
+      "kind": "NumUInt16",
+      "label": "Map Interpolation"
+    },
+    "209": {
+      "kind": "NumUInt16",
+      "label": "Map Interpolation Ch2"
+    },
+    "210": {
+      "kind": "Array",
+      "label": "Mapping Z Scale",
+      "children": [
+        199
+      ],
+      "rank": 2
+    },
+    "211": {
+      "kind": "Array",
+      "label": "Mapping Z Scale Ch2",
+      "children": [
+        199
+      ],
+      "rank": 2
+    },
+    "215": {
+      "kind": "NumUInt16",
+      "label": "Map Cumulation"
+    },
+    "218": {
+      "kind": "Cluster",
+      "label": "Cumulative Range",
+      "children": [
+        216,
+        217
+      ]
+    },
+    "216": {
+      "kind": "NumFloat64",
+      "label": "From"
+    },
+    "217": {
+      "kind": "NumFloat64",
+      "label": "To"
+    },
+    "226": {
+      "kind": "Cluster",
+      "label": "Correction Info.",
+      "children": [
+        219,
+        220,
+        221,
+        222,
+        223,
+        224,
+        225
+      ]
+    },
+    "219": {
+      "kind": "NumInt16",
+      "label": "Smoothing Points"
+    },
+    "220": {
+      "kind": "NumInt16",
+      "label": "Smoothing Repetition"
+    },
+    "221": {
+      "kind": "NumUInt16",
+      "label": "Baseline Correction"
+    },
+    "222": {
+      "kind": "NumFloat64",
+      "label": "Point 1"
+    },
+    "223": {
+      "kind": "NumFloat64",
+      "label": "Point 2"
+    },
+    "224": {
+      "kind": "NumFloat64",
+      "label": "Point 3"
+    },
+    "225": {
+      "kind": "NumFloat64",
+      "label": "Point 4"
+    },
+    "60": {
+      "kind": "Cluster",
+      "label": "Control Extention-2",
+      "children": [
+        51,
+        52,
+        54,
+        55,
+        56,
+        57,
+        58,
+        59
+      ]
+    },
+    "51": {
+      "kind": "Boolean",
+      "label": "IRT Function"
+    },
+    "52": {
+      "kind": "Boolean",
+      "label": "AI Function"
+    },
+    "54": {
+      "kind": "Array",
+      "label": "AI Map",
+      "children": [
+        53
+      ],
+      "rank": 1
+    },
+    "53": {
+      "kind": "Boolean",
+      "label": "AI Map"
+    },
+    "55": {
+      "kind": "NumUInt16",
+      "label": "Exp.Mode"
+    },
+    "56": {
+      "kind": "NumUInt16",
+      "label": "Extenal Event Mode"
+    },
+    "57": {
+      "kind": "NumInt16",
+      "label": "Order Repeat Counts"
+    },
+    "58": {
+      "kind": "String",
+      "label": "Protocol Param. Folder"
+    },
+    "59": {
+      "kind": "String",
+      "label": "Protocol Param. Filename"
+    },
+    "180": {
+      "kind": "Cluster",
+      "label": "Control Extention-3",
+      "children": [
+        172,
+        173,
+        174,
+        175,
+        176,
+        177,
+        178,
+        179
+      ]
+    },
+    "172": {
+      "kind": "Boolean",
+      "label": "High Density"
+    },
+    "173": {
+      "kind": "Boolean",
+      "label": "CustomTrend"
+    },
+    "174": {
+      "kind": "Boolean",
+      "label": "Dummy 2"
+    },
+    "175": {
+      "kind": "Boolean",
+      "label": "Dummy 3"
+    },
+    "177": {
+      "kind": "NumFloat64",
+      "label": "\u6570\u5024 2"
+    },
+    "178": {
+      "kind": "NumFloat64",
+      "label": "\u6570\u5024 3"
+    },
+    "179": {
+      "kind": "NumFloat64",
+      "label": "\u6570\u5024 4"
+    },
+    "165": {
+      "kind": "Cluster",
+      "label": "Ex Analysis Condition ",
+      "children": [
+        151,
+        152,
+        153,
+        155,
+        156,
+        157,
+        158,
+        159,
+        160,
+        161,
+        162,
+        163,
+        164
+      ]
+    },
+    "151": {
+      "kind": "Boolean",
+      "label": "ICA"
+    },
+    "152": {
+      "kind": "NumUInt16",
+      "label": "Method"
+    },
+    "153": {
+      "kind": "NumInt32",
+      "label": "Delay"
+    },
+    "155": {
+      "kind": "Array",
+      "label": "IC to Remove (Index)",
+      "children": [
+        154
+      ],
+      "rank": 2
+    },
+    "154": {
+      "kind": "NumInt32",
+      "label": "Numeric"
+    },
+    "156": {
+      "kind": "Boolean",
+      "label": "Band Path Filter"
+    },
+    "157": {
+      "kind": "NumUInt16",
+      "label": "Filter"
+    },
+    "158": {
+      "kind": "NumFloat64",
+      "label": "Low CutOff(Hz)"
+    },
+    "159": {
+      "kind": "NumFloat64",
+      "label": "High CutOff(Hz)"
+    },
+    "160": {
+      "kind": "NumInt32",
+      "label": "Order"
+    },
+    "161": {
+      "kind": "Boolean",
+      "label": "Wavelet"
+    },
+    "162": {
+      "kind": "NumUInt16",
+      "label": "Wavelet"
+    },
+    "163": {
+      "kind": "NumInt32",
+      "label": "Levels"
+    },
+    "164": {
+      "kind": "Array",
+      "label": "Level to Remove (Index) ",
+      "children": [
+        154
+      ],
+      "rank": 1
+    }
+  },
+  "source": {
+    "file": "ReadHeader.vi",
+    "section": "VCTP/Section",
+    "xml_sha256": "8b20110e993a9fc2a2356b1473d93f3bf7955e1c09681bbb3e05092c32455219"
+  },
+  "observed_area_sizes": {
+    "data_header": 7168,
+    "custom_expression_extension_area": 772,
+    "wavelength_correction": 392,
+    "analysis_header": 5120,
+    "total_bytes": 12680
+  },
+  "area_size_evidence": "Observed across supplied installer INF; each root is a native static type, including HeaderOld(328) and Analysis Condition Old(338); all remaining bytes must be space."
+}

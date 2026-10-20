@@ -1,4 +1,4 @@
-"""Provenance logger: records parameters, versions, and artifact hashes."""
+"""Provenance logger: records parameters, versions, and design anchors."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ def _sanitize_for_json(obj: Any, project_root: Path | None = None) -> Any:
             except (OSError, ValueError):
                 return candidate.name
             else:
-                from fnirs_flow.api.uri import create_project_uri
+                from fnirs_flow.infrastructure.uri import create_project_uri
 
                 return str(create_project_uri(f"outputs/{relative.as_posix()}"))
     try:
@@ -44,25 +44,30 @@ class ProvenanceRecord:
         self._commit_id = commit_id
         self._snapshot_id = snapshot_id
 
+    def set_recommendation_anchor(self, *, decision_id: str = "", rules_version: str = "") -> None:
+        """Attach the selected recommendation decision to subsequent records."""
+        self._recommendation_decision_id = decision_id
+        self._recommendation_rules_version = rules_version
+
     def log(
         self,
         step_id: str,
         parameters: dict[str, Any],
-        input_hashes: dict[str, str] | None = None,
-        output_hashes: dict[str, str] | None = None,
+        **legacy_fields: Any,
     ) -> None:
         record: dict[str, Any] = {
             "step_id": step_id,
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "parameters": parameters,
-            "input_hashes": input_hashes or {},
-            "output_hashes": output_hashes or {},
             "python_version": sys.version,
         }
         if self._commit_id:
             record["commit_id"] = self._commit_id
         if self._snapshot_id:
             record["snapshot_id"] = self._snapshot_id
+        if getattr(self, "_recommendation_decision_id", ""):
+            record["recommendation_decision_id"] = self._recommendation_decision_id
+            record["recommendation_rules_version"] = self._recommendation_rules_version
         self._records.append(record)
 
     def all(self) -> list[dict[str, Any]]:

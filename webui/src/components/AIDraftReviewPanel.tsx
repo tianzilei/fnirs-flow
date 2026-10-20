@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ArrowLeft, CheckCircle2, ChevronDown, ChevronRight, Loader2, ShieldCheck, Sparkles, Trash2 } from 'lucide-react';
 import {
   AIDraftFlow,
@@ -8,16 +8,17 @@ import {
   discardProjectAIDraft,
   formatApiError,
   generateProjectAIDraft,
-  getFlow,
+  getFlowState,
   getProjectAIDraft,
   validateProjectAIDraft,
 } from '../api/client';
+import { useModalDialog } from '../utils/useModalDialog';
 
 interface AIDraftReviewPanelProps {
   projectId: string;
   projectName: string;
   currentFlow: Record<string, unknown>;
-  onApplied: (flow: Record<string, unknown>) => void;
+  onApplied: (flow: Record<string, unknown>, version: string) => void;
   onClose: () => void;
 }
 
@@ -44,14 +45,14 @@ function recordId(item: Record<string, unknown>, index: number): string {
   return typeof item.id === 'string' ? item.id : `item-${index + 1}`;
 }
 
-function flowItems(flow: Record<string, unknown>, key: 'nodes' | 'edges'): Array<Record<string, unknown>> {
+function flowItems(flow: Record<string, unknown>, key: 'flow_atoms' | 'edges'): Array<Record<string, unknown>> {
   const value = flow[key];
   return Array.isArray(value) ? value.filter((item): item is Record<string, unknown> => !!item && typeof item === 'object') : [];
 }
 
 function computeDiff(currentFlow: Record<string, unknown>, draft: AIDraftFlow) {
-  const currentNodes = flowItems(currentFlow, 'nodes');
-  const draftNodes = draft.nodes;
+  const currentNodes = flowItems(currentFlow, 'flow_atoms');
+  const draftNodes = draft.flow_atoms;
   const currentById = new Map(currentNodes.map((node, index) => [recordId(node, index), node]));
   const draftById = new Map(draftNodes.map((node, index) => [recordId(node, index), node]));
   const added = [...draftById.keys()].filter((id) => !currentById.has(id));
@@ -75,6 +76,11 @@ export function AIDraftReviewPanel({
   onApplied,
   onClose,
 }: AIDraftReviewPanelProps) {
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const [scenario, setScenario] = useState<AIDraftScenario>('task');
   const [studyName, setStudyName] = useState(projectName);
   const [dataFormat, setDataFormat] = useState('snirf');
@@ -99,6 +105,14 @@ export function AIDraftReviewPanel({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [confirmAction, setConfirmAction] = useState<'apply' | 'discard' | null>(null);
+  const applyTriggerRef = useRef<HTMLButtonElement>(null);
+  const discardTriggerRef = useRef<HTMLButtonElement>(null);
+  const closeConfirmation = useCallback(() => {
+    const trigger = confirmAction === 'apply' ? applyTriggerRef.current : discardTriggerRef.current;
+    setConfirmAction(null);
+    requestAnimationFrame(() => trigger?.focus());
+  }, [confirmAction]);
+  const confirmationRef = useModalDialog(confirmAction !== null, closeConfirmation);
 
   useEffect(() => {
     let active = true;
@@ -149,7 +163,8 @@ export function AIDraftReviewPanel({
       setConfirmedItems(new Set(generated.metadata.ai_generation.confirmed_parameters ?? []));
       setDraftStep('validate');
       if (generated.metadata.ai_generation.settings?.direct_import) {
-        onApplied(await getFlow(projectId));
+        const applied = await getFlowState(projectId);
+        if (mounted.current) onApplied(applied.flow, applied.version);
         setNotice('External API generated a FlowGraph and imported it into the current flow. Confirm its AI status before execution.');
       } else {
         setNotice('Draft generated in isolation. The current flow is unchanged.');
@@ -189,8 +204,8 @@ export function AIDraftReviewPanel({
       setWorking(true);
       setError(null);
       await confirmProjectAIDraft(projectId, [...confirmedItems], reviewer.trim());
-      const applied = await getFlow(projectId);
-      onApplied(applied);
+      const applied = await getFlowState(projectId);
+      if (mounted.current) onApplied(applied.flow, applied.version);
       setDraft(null);
       setValidation(null);
       setConfirmAction(null);
@@ -352,7 +367,7 @@ export function AIDraftReviewPanel({
                 <strong>{draft.name}</strong>
                 <p>{draft.description}</p>
                 <div className="draft-metrics">
-                  <span><strong>{draft.nodes.length}</strong> atoms</span>
+                  <span><strong>{draft.flow_atoms.length}</strong> atoms</span>
                   <span><strong>{draft.edges.length}</strong> links</span>
                   <span><strong>{ai.model}</strong> model</span>
                 </div>
@@ -425,7 +440,7 @@ export function AIDraftReviewPanel({
                 <h4>Apply reviewed draft</h4>
                 <p>{canApply ? 'All required confirmations are complete.' : 'Complete every confirmation and reviewer field before applying.'}</p>
                 <div className="draft-metrics">
-                  <span><strong>{draft.nodes.length}</strong> atoms</span>
+                  <span><strong>{draft.flow_atoms.length}</strong> atoms</span>
                   <span><strong>{draft.edges.length}</strong> links</span>
                   <span><strong>{confirmedItems.size}/{required.length}</strong> confirmations</span>
                 </div>
@@ -433,10 +448,10 @@ export function AIDraftReviewPanel({
               )}
 
               <div className="ai-draft-actions">
-                <button className="ghost-button danger" onClick={() => setConfirmAction('discard')} disabled={working}>
+                <button ref={discardTriggerRef} className="ghost-button danger" onClick={() => setConfirmAction('discard')} disabled={working}>
                   <Trash2 size={15} />Discard
                 </button>
-                <button className="primary-button" onClick={() => setConfirmAction('apply')} disabled={!canApply}>
+                <button ref={applyTriggerRef} className="primary-button" onClick={() => setConfirmAction('apply')} disabled={!canApply}>
                   <ShieldCheck size={15} />Apply reviewed draft
                 </button>
               </div>
@@ -446,16 +461,24 @@ export function AIDraftReviewPanel({
       )}
 
       {confirmAction ? (
-        <div className="ai-review-confirmation" role="alertdialog" aria-label={confirmAction === 'apply' ? 'Apply AI draft' : 'Discard AI draft'}>
+        <div
+          ref={confirmationRef}
+          className="ai-review-confirmation"
+          role="alertdialog"
+          aria-modal="true"
+          aria-label={confirmAction === 'apply' ? 'Apply AI draft' : 'Discard AI draft'}
+          aria-describedby="ai-draft-confirmation-description"
+          tabIndex={-1}
+        >
           <strong>{confirmAction === 'apply' ? 'Replace the current flow?' : 'Discard the pending draft?'}</strong>
-          <p>{confirmAction === 'apply'
+          <p id="ai-draft-confirmation-description">{confirmAction === 'apply'
             ? 'The reviewed candidate will become the editable current flow. It will not execute automatically.'
             : 'The candidate will be removed; the current flow stays unchanged.'}</p>
           <div>
             <button className={confirmAction === 'apply' ? 'primary-button' : 'ghost-button danger'} onClick={confirmAction === 'apply' ? handleApply : handleDiscard} disabled={working}>
               {working ? 'Working…' : confirmAction === 'apply' ? 'Confirm apply' : 'Confirm discard'}
             </button>
-            <button className="ghost-button" onClick={() => setConfirmAction(null)} disabled={working}>Cancel</button>
+            <button className="ghost-button" onClick={closeConfirmation} disabled={working}>Cancel</button>
           </div>
         </div>
       ) : null}

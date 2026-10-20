@@ -41,7 +41,7 @@ class TestBuildRunId:
         from fnirs_flow.execution.engine import _build_run_id
 
         result = _build_run_id({})
-        assert result == "run-unknown"
+        assert result == "run-unlabeled"
 
 
 # ============================================================================
@@ -90,6 +90,35 @@ class TestParseBidsEventsTsv:
         service = ExecutionService()
         with pytest.raises(ValueError, match="No 'onset' column"):
             service._parse_bids_events_tsv(str(path), sfreq=10.0)
+
+    def test_declared_condition_order_is_stable(self, tmp_path):
+        path = self._write_events_tsv(tmp_path, [[0.0, "Right"], [5.0, "Left"]])
+
+        events, event_id = ExecutionService()._parse_bids_events_tsv(
+            str(path), sfreq=10.0, expected_conditions=["Left", "Right"]
+        )
+
+        assert event_id == {"Left": 1, "Right": 2}
+        assert events[:, 2].tolist() == [2, 1]
+
+    def test_condition_contract_fails_closed_on_mismatch(self, tmp_path):
+        path = self._write_events_tsv(tmp_path, [[0.0, "Left"], [5.0, "Unexpected"]])
+
+        with pytest.raises(ValueError, match="EVENT_CONDITION_MISMATCH"):
+            ExecutionService()._parse_bids_events_tsv(str(path), sfreq=10.0, expected_conditions=["Left", "Right"])
+
+    def test_explicit_excluded_event_label_is_removed_before_validation(self, tmp_path):
+        path = self._write_events_tsv(tmp_path, [[0.0, "15.0"], [5.0, "Left"], [10.0, "Right"]])
+
+        events, event_id = ExecutionService()._parse_bids_events_tsv(
+            str(path),
+            sfreq=10.0,
+            expected_conditions=["Left", "Right"],
+            excluded_conditions=["15.0"],
+        )
+
+        assert event_id == {"Left": 1, "Right": 2}
+        assert events.tolist() == [[50, 1, 1], [100, 1, 2]]
 
 
 # ============================================================================
@@ -211,14 +240,29 @@ class TestDispatchPreprocessing:
             def to_optical_density(self, raw):
                 return {"type": "od"}
 
-            def compute_qc(self, raw):
+            def compute_qc(self, raw, **kwargs):
                 return {"sci": 0.9}
 
             def apply_motion_correction(self, raw, method="tddr", **kwargs):
                 return {"corrected": True, "method": method, "kwargs": kwargs}
 
-            def apply_filter(self, raw, l_freq=0.01, h_freq=0.2, method="bandpass", **kwargs):
-                return {"filtered": True, "method": method, "l_freq": l_freq, "h_freq": h_freq, "kwargs": kwargs}
+            def apply_filter(
+                self,
+                raw,
+                l_freq=0.01,
+                h_freq=0.2,
+                filter_type="bandpass",
+                implementation="fir",
+                **kwargs,
+            ):
+                return {
+                    "filtered": True,
+                    "filter_type": filter_type,
+                    "implementation": implementation,
+                    "l_freq": l_freq,
+                    "h_freq": h_freq,
+                    "kwargs": kwargs,
+                }
 
             def to_haemoglobin(self, raw, ppf=6.0):
                 return {"hb": True}
@@ -256,7 +300,7 @@ class TestDispatchPreprocessing:
             def __init__(self):
                 self.converted = False
 
-            def compute_qc(self, raw):
+            def compute_qc(self, raw, **kwargs):
                 if raw == "raw":
                     raise RuntimeError("Scalp coupling index must operate on optical density data, but none was found.")
                 return {"sci": 0.9, "raw": raw}
@@ -288,14 +332,15 @@ class TestDispatchPreprocessing:
         service = ExecutionService()
         adapter = self._make_mock_adapter()
         result = service._dispatch_preprocessing(adapter, "raw", "filtering", {"l_freq": 0.01, "h_freq": 0.5})
-        assert result["method"] == "bandpass"
+        assert result["filter_type"] == "bandpass"
+        assert result["implementation"] == "fir"
         assert result["h_freq"] == 0.5
 
     def test_dispatch_filter_template_alias_preserves_method(self):
         service = ExecutionService()
         adapter = self._make_mock_adapter()
         result = service._dispatch_preprocessing(adapter, "raw", "notch", {"freqs": [60.0]})
-        assert result["method"] == "notch"
+        assert result["filter_type"] == "notch"
         assert result["kwargs"]["freqs"] == [60.0]
 
     def test_dispatch_beer_lambert(self):
@@ -310,16 +355,16 @@ class TestDispatchPreprocessing:
         result = service._dispatch_preprocessing(adapter, "raw", "mbll", {"ppf": 6.0})
         assert result == {"hb": True}
 
-    def test_dispatch_combat_alias_passes_input_through(self):
+    def test_dispatch_combat_alias_fails_closed(self):
         service = ExecutionService()
         adapter = self._make_mock_adapter()
-        result = service._dispatch_preprocessing(adapter, "raw", "multi_site_harmonization", {})
-        assert result == "raw"
+        with pytest.raises(ValueError, match="no registered preprocessing handler"):
+            service._dispatch_preprocessing(adapter, "raw", "multi_site_harmonization", {})
 
     def test_dispatch_unknown_raises(self):
         service = ExecutionService()
         adapter = self._make_mock_adapter()
-        with pytest.raises(ValueError, match="Unknown preprocessing"):
+        with pytest.raises(ValueError, match="no registered preprocessing handler"):
             service._dispatch_preprocessing(adapter, "raw", "nonexistent", {})
 
 
@@ -331,7 +376,14 @@ class TestDispatchPreprocessing:
 class TestDispatchAnalysis:
     def _make_mock_adapter(self):
         class MockAdapter:
-            def block_averaging(self, raw, baseline_window=(-5, 0), response_window=(0, 20)):
+            def block_averaging(
+                self,
+                raw,
+                baseline_window=(-5, 0),
+                response_window=(0, 20),
+                baseline_correction="mean",
+                events=None,
+            ):
                 return {"n_trials": 10}
 
             def build_design_matrix(self, raw, events, event_id, hrf_model="glover", drift_order=1, high_pass=0.01):
@@ -346,7 +398,7 @@ class TestDispatchAnalysis:
             def channel_output(self, contrast_result):
                 return {"channels": []}
 
-            def roi_output(self, channel_results, atlas="mni", roi_mapping=None):
+            def roi_output(self, channel_results, atlas="mni", roi_mapping=None, aggregation="mean"):
                 return {"rois": []}
 
         return MockAdapter()
@@ -356,6 +408,18 @@ class TestDispatchAnalysis:
         adapter = self._make_mock_adapter()
         result = service._dispatch_analysis(adapter, "raw", "block_averaging", {})
         assert result == {"n_trials": 10}
+
+    def test_block_averaging_injects_run_events(self, tmp_path):
+        events_path = tmp_path / "events.tsv"
+        events_path.write_text("onset\tduration\ttrial_type\n1\t2\ttask\n", encoding="utf-8")
+        service = ExecutionService()
+        params = {}
+        service._inject_dependencies(
+            {"operation": "block_averaging", "parameters": {}},
+            params,
+            {"events_path": str(events_path), "raw": None},
+        )
+        assert params["events"].tolist() == [[10, 20, 1]]
 
     def test_dispatch_build_design_matrix(self):
         service = ExecutionService()
@@ -385,17 +449,17 @@ class TestDispatchAnalysis:
         )
         assert result == {"n_conditions": 1, "hrf_model": "glover"}
 
-    def test_dispatch_template_advanced_glm_aliases(self):
+    def test_advanced_glms_require_explicit_design_inputs(self):
         service = ExecutionService()
         adapter = self._make_mock_adapter()
         for operation in ("linear_mixed_effects_glm", "nuisance_glm", "site_covariate_glm"):
-            result = service._dispatch_analysis(
-                adapter,
-                "raw",
-                operation,
-                {"design_matrix": {"columns": ["condA"]}},
-            )
-            assert result == {"n_channels": 10}
+            with pytest.raises((ValueError, TypeError), match="requires X|NoneType"):
+                service._dispatch_analysis(
+                    adapter,
+                    [1.0, 2.0, 3.0],
+                    operation,
+                    {},
+                )
 
     def test_dispatch_legacy_canonical_hrf_maps_to_glover(self):
         service = ExecutionService()
@@ -500,7 +564,7 @@ class TestDispatchAnalysis:
     def test_dispatch_unknown_raises(self):
         service = ExecutionService()
         adapter = self._make_mock_adapter()
-        with pytest.raises(ValueError, match="Unknown analysis"):
+        with pytest.raises(ValueError, match="no registered analysis handler"):
             service._dispatch_analysis(adapter, "raw", "nonexistent", {})
 
 
@@ -537,13 +601,11 @@ class TestOperationRegistry:
         assert "beer_lambert_law" in ops
         assert "mbll" in ops
         assert "combat_harmonization" in ops
-        assert "multi_site_harmonization" in ops
         # Analysis
         assert "build_design_matrix" in ops
         assert "design_matrix" in ops
         assert "first_level_glm" in ops
         assert "linear_mixed_effects_glm" in ops
-        assert "mixed_effects_glm" in ops
         assert "nuisance_glm" in ops
         assert "site_covariate_glm" in ops
         assert "estimate_contrast" in ops
@@ -578,6 +640,60 @@ class TestOperationRegistry:
         with pytest.raises(ValueError, match="Duplicate"):
             registry.register(OperationSpec(operation_id="op1", category="test"))
 
+    def test_cedalion_handlers_only_cover_implemented_run_operations(self):
+        from fnirs_flow.execution.operations import create_default_registry
+
+        registry = create_default_registry()
+        for operation in ("read_run", "optical_density", "optical_density_conversion", "beer_lambert_law", "mbll"):
+            assert registry.get(operation).handler_factory_for("cedalion") is not None
+        for operation in ("compute_qc", "motion_correction", "filtering", "first_level_glm", "block_averaging"):
+            assert registry.get(operation).handler_factory_for("cedalion") is None
+
+    def test_verified_cedalion_method_atoms_have_real_handlers(self):
+        from fnirs_flow.execution.operations import create_default_registry
+
+        registry = create_default_registry()
+        assert registry.get("channel_distance_computation").handler_factory_for("cedalion") is not None
+        assert registry.get("extinction_coefficients").handler_factory_for("cedalion") is not None
+        assert registry.get("head_model_construction").handler_factory_for("cedalion") is None
+
+    def test_shared_operations_register_explicit_template_contract_variants(self):
+        from fnirs_flow.execution.operations import create_default_registry
+
+        registry = create_default_registry()
+        expected = {
+            "optical_density_conversion": {"optical_density", "atom_optical_density"},
+            "short_channel_regression": {"short_channel_regression", "atom_short_channel_regression"},
+            "first_level_glm": {"first_level_glm", "atom_first_level_glm"},
+            "multiple_comparison_correction": {
+                "multiple_comparison_correction",
+                "atom_multiple_comparison_correction",
+            },
+            "feature_extraction": {"feature_extraction", "atom_ml_feature_extraction"},
+            "combat_harmonization": {"combat_harmonization", "atom_combat_harmonization"},
+        }
+        for operation, variants in expected.items():
+            spec = registry.get(operation)
+            assert spec is not None
+            assert variants <= set(spec.contract_variants)
+
+    @pytest.mark.parametrize(
+        "operation",
+        [
+            "combat_harmonization",
+            "linear_mixed_effects_glm",
+            "nuisance_glm",
+            "site_covariate_glm",
+            "cbsi",
+        ],
+    )
+    def test_scientific_atoms_have_registered_handlers(self, operation):
+        from fnirs_flow.execution.operations import create_default_registry
+
+        spec = create_default_registry().get(operation)
+        assert spec is not None
+        assert spec.handler_factory_for("mne_nirs") is not None
+
     def test_executable_node_template_operations_have_runtime_aliases(self):
         from fnirs_flow.execution.operations import canonical_operation
         from fnirs_flow.registry.node_templates import ALL_NODE_TEMPLATES
@@ -589,7 +705,6 @@ class TestOperationRegistry:
             "wavelet_motion_correction": "motion_correction",
             "ica_motion_correction": "motion_correction",
             "pca_motion_correction": "motion_correction",
-            "cbsi_motion_correction": "motion_correction",
             "bandpass_filter": "filtering",
             "notch_filter": "filtering",
             "lowpass_filter": "filtering",
@@ -602,9 +717,6 @@ class TestOperationRegistry:
             "design_matrix": "build_design_matrix",
             "first_level_glm": "first_level_glm",
             "contrast": "estimate_contrast",
-            "nuisance_glm": "first_level_glm",
-            "linear_mixed_effects_glm": "first_level_glm",
-            "site_covariate_glm": "first_level_glm",
             "channel_output": "channel_output",
             "roi_output": "roi_output",
         }
@@ -655,6 +767,28 @@ class TestExecutionRequest:
         )
 
         assert [(run.task, run.run) for run in runs] == [("covert", "01")]
+
+    def test_entity_filters_accept_standard_bids_prefixes(self, tmp_path):
+        manifest = {
+            "subject_session_runs": [
+                {"subject": "01", "session": "pre", "task": "covert", "run": "01", "path": "a.snirf"},
+                {"subject": "02", "session": "post", "task": "overt", "run": "02", "path": "b.snirf"},
+            ]
+        }
+        (tmp_path / "data_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+        runs = ExecutionService()._resolve_runs(
+            tmp_path,
+            ExecutionRequest(
+                project_dir=str(tmp_path),
+                participant_labels=["sub-01"],
+                session_labels=["ses-pre"],
+                task_labels=["task-covert"],
+                run_labels=["run-01"],
+            ),
+        )
+
+        assert [(run.subject, run.session, run.task, run.run) for run in runs] == [("01", "pre", "covert", "01")]
 
 
 class TestExecutionFailureAggregation:
@@ -710,6 +844,10 @@ class TestExecutionFailureAggregation:
         assert result.status == "failed"
         assert len(result.atom_results) == 1
         assert result.atom_results[0].status == "failed"
+        assert result.planned_steps == ["bad-atom"]
+        assert result.failed_step == "bad-atom"
+        assert result.failed_error_code == "UNREGISTERED_OPERATION"
+        assert result.failed_error == "Unregistered operation: unsupported-operation"
 
     def test_stop_on_failure_records_atom_once(self, tmp_path):
         from fnirs_flow.execution.engine import RunContext
@@ -743,6 +881,37 @@ class TestExecutionFailureAggregation:
         assert result.status == "failed"
         assert [(item.atom_id, item.status) for item in result.atom_results] == [("bad-atom", "failed")]
 
+    def test_unregistered_operation_stops_before_independent_atoms(self, tmp_path):
+        from fnirs_flow.execution.engine import RunContext
+
+        data_path = tmp_path / "run.snirf"
+        data_path.write_text("placeholder", encoding="utf-8")
+        dag = {
+            "atoms": [
+                {"atom_id": "bad", "operation": "unsupported-operation", "category": "preprocessing"},
+                {
+                    "atom_id": "later",
+                    "operation": "build_design_matrix",
+                    "category": "analysis",
+                    "parameters": {"events": "task"},
+                },
+            ],
+            "execution_layers": [["bad"], ["later"]],
+            "edges": [],
+        }
+
+        with patch("fnirs_flow.adapters.backend_registry.get_registry", return_value=self._Registry()):
+            result = ExecutionService()._execute_run(
+                RunContext(run_id="run-1", data_path=str(data_path)),
+                {},
+                dag,
+                tmp_path,
+                continue_on_failure=False,
+            )
+
+        assert result.status == "failed"
+        assert [item.atom_id for item in result.atom_results] == ["bad"]
+
 
 class TestValidationQcExecution:
     class _Artifacts:
@@ -760,6 +929,10 @@ class TestValidationQcExecution:
             return {"raw_path": path}
 
         def compute_qc(self, raw, **kwargs):
+            self.qc_inputs.append((raw, kwargs))
+            return {"sci": 0.9}
+
+        def compute_sci_qc(self, raw, **kwargs):
             self.qc_inputs.append((raw, kwargs))
             return {"sci": 0.9}
 
@@ -799,7 +972,7 @@ class TestValidationQcExecution:
 
         assert result.status == "completed"
         assert [(item.atom_id, item.status) for item in result.atom_results] == [("sci", "completed")]
-        assert registry.adapter.qc_inputs[0][1]["sci_threshold"] == 0.75
+        assert registry.adapter.qc_inputs[0][1]["threshold"] == 0.75
 
 
 class TestEmptyMarkerExecution:
@@ -891,7 +1064,7 @@ class TestDagBranchIsolation:
         def channel_output(self, contrast_result):
             return {"channels": [{"channel_idx": 1, "task_beta": contrast_result.get("beta", 1.0)}]}
 
-        def roi_output(self, channel_results, atlas="mni", roi_mapping=None):
+        def roi_output(self, channel_results, atlas="mni", roi_mapping=None, aggregation="mean"):
             self.roi_inputs.append(channel_results)
             return {"rois": [{"roi_name": "motor", "task_beta_mean": 2.0, "n_channels": 1}]}
 
@@ -988,6 +1161,276 @@ class TestDagBranchIsolation:
         assert lineage["glm-b"] == ["design-b"]
         assert lineage["contrast-a"] == ["glm-a"]
         assert lineage["contrast-b"] == ["glm-b"]
+
+    def test_partial_execution_layers_do_not_omit_run_atoms(self, tmp_path):
+        from fnirs_flow.execution.engine import RunContext
+
+        data_path = tmp_path / "run.snirf"
+        data_path.write_text("placeholder", encoding="utf-8")
+        dag = {
+            "atoms": [
+                {
+                    "atom_id": "design",
+                    "operation": "build_design_matrix",
+                    "category": "analysis",
+                    "parameters": {"events": "task"},
+                },
+                {
+                    "atom_id": "glm",
+                    "operation": "first_level_glm",
+                    "category": "analysis",
+                    "parameters": {},
+                },
+            ],
+            "execution_layers": [["design"]],
+            "edges": [{"source": "design", "target": "glm"}],
+        }
+
+        with patch("fnirs_flow.adapters.backend_registry.get_registry", return_value=self._Registry()):
+            result = ExecutionService()._execute_run(
+                RunContext(run_id="run-1", data_path=str(data_path)), {}, dag, tmp_path
+            )
+
+        assert [(item.atom_id, item.status) for item in result.atom_results] == [
+            ("design", "completed"),
+            ("glm", "completed"),
+        ]
+
+    def test_distinct_preprocessing_branches_require_explicit_merge(self, tmp_path):
+        from fnirs_flow.execution.engine import RunContext
+
+        class BranchAdapter(TestDagBranchIsolation._Adapter):
+            def to_optical_density(self, _raw):
+                return object()
+
+        class BranchRegistry:
+            def __init__(self):
+                self.adapter = BranchAdapter()
+
+            def create(self, _backend_id, **_kwargs):
+                return self.adapter
+
+        data_path = tmp_path / "run.snirf"
+        data_path.write_text("placeholder", encoding="utf-8")
+        dag = {
+            "atoms": [
+                {
+                    "atom_id": "od-a",
+                    "operation": "optical_density",
+                    "category": "preprocessing",
+                    "parameters": {},
+                },
+                {
+                    "atom_id": "od-b",
+                    "operation": "optical_density",
+                    "category": "preprocessing",
+                    "parameters": {},
+                },
+                {
+                    "atom_id": "design",
+                    "operation": "build_design_matrix",
+                    "category": "analysis",
+                    "parameters": {"events": "task"},
+                },
+            ],
+            "execution_layers": [["od-a", "od-b"], ["design"]],
+            "edges": [
+                {"source": "od-a", "target": "design"},
+                {"source": "od-b", "target": "design"},
+            ],
+        }
+
+        with patch("fnirs_flow.adapters.backend_registry.get_registry", return_value=BranchRegistry()):
+            result = ExecutionService()._execute_run(
+                RunContext(run_id="run-1", data_path=str(data_path)), {}, dag, tmp_path
+            )
+
+        design = next(item for item in result.atom_results if item.atom_id == "design")
+        assert design.status == "failed"
+        assert design.error_code == "EXECUTION_VALIDATION_ERROR"
+        assert "['od-a', 'od-b']" in design.error
+        assert "explicit merge atom" in design.error
+
+    def test_typed_design_branch_does_not_create_false_raw_fan_in(self, tmp_path):
+        """A GLM joins signal and design inputs without treating both as Raw."""
+        from fnirs_flow.execution.engine import RunContext
+
+        class JoinAdapter(TestDagBranchIsolation._Adapter):
+            def __init__(self):
+                super().__init__()
+                self.glm_raw = None
+
+            def to_optical_density(self, _raw):
+                return "optical-density"
+
+            def fit_first_level_glm(self, raw, design_matrix, **kwargs):
+                self.glm_raw = raw
+                return super().fit_first_level_glm(raw, design_matrix, **kwargs)
+
+        class JoinRegistry:
+            def __init__(self):
+                self.adapter = JoinAdapter()
+
+            def create(self, _backend_id, **_kwargs):
+                return self.adapter
+
+        data_path = tmp_path / "run.snirf"
+        data_path.write_text("placeholder", encoding="utf-8")
+        dag = {
+            "atoms": [
+                {"atom_id": "dataset", "operation": "dataset_discovery", "category": "data"},
+                {"atom_id": "read", "operation": "read_run", "category": "data"},
+                {
+                    "atom_id": "design",
+                    "operation": "build_design_matrix",
+                    "category": "analysis",
+                    "parameters": {"events": "task"},
+                },
+                {"atom_id": "od", "operation": "optical_density", "category": "preprocessing"},
+                {"atom_id": "glm", "operation": "first_level_glm", "category": "analysis"},
+            ],
+            "execution_layers": [["dataset"], ["design", "read"], ["od"], ["glm"]],
+            "edges": [
+                {"source": "dataset", "target": "design"},
+                {"source": "dataset", "target": "read"},
+                {"source": "read", "target": "od"},
+                {"source": "design", "target": "glm"},
+                {"source": "od", "target": "glm"},
+            ],
+        }
+        registry = JoinRegistry()
+
+        with patch("fnirs_flow.adapters.backend_registry.get_registry", return_value=registry):
+            result = ExecutionService()._execute_run(
+                RunContext(run_id="run-1", data_path=str(data_path)), {}, dag, tmp_path
+            )
+
+        assert result.status == "completed"
+        assert registry.adapter.glm_raw == "optical-density"
+        assert [(item.atom_id, item.status) for item in result.atom_results] == [
+            ("dataset", "skipped"),
+            ("design", "completed"),
+            ("read", "completed"),
+            ("od", "completed"),
+            ("glm", "completed"),
+        ]
+
+    def test_stop_on_raw_fan_in_failure_sets_terminal_failed_state(self, tmp_path):
+        from fnirs_flow.execution.engine import RunContext
+
+        class BranchAdapter(TestDagBranchIsolation._Adapter):
+            def to_optical_density(self, _raw):
+                return object()
+
+        class BranchRegistry:
+            def create(self, _backend_id, **_kwargs):
+                return BranchAdapter()
+
+        data_path = tmp_path / "run.snirf"
+        data_path.write_text("placeholder", encoding="utf-8")
+        dag = {
+            "atoms": [
+                {"atom_id": "od-a", "operation": "optical_density", "category": "preprocessing"},
+                {"atom_id": "od-b", "operation": "optical_density", "category": "preprocessing"},
+                {
+                    "atom_id": "design",
+                    "operation": "build_design_matrix",
+                    "category": "analysis",
+                    "parameters": {"events": "task"},
+                },
+            ],
+            "execution_layers": [["od-a", "od-b"], ["design"]],
+            "edges": [
+                {"source": "od-a", "target": "design"},
+                {"source": "od-b", "target": "design"},
+            ],
+        }
+
+        with patch("fnirs_flow.adapters.backend_registry.get_registry", return_value=BranchRegistry()):
+            result = ExecutionService()._execute_run(
+                RunContext(run_id="run-1", data_path=str(data_path)),
+                {},
+                dag,
+                tmp_path,
+                continue_on_failure=False,
+            )
+
+        assert result.status == "failed"
+        assert result.failed_step == "design"
+        assert result.failed_error_code == "EXECUTION_VALIDATION_ERROR"
+
+    def test_group_core_backend_does_not_select_run_reader(self, tmp_path):
+        from fnirs_flow.execution.engine import RunContext
+
+        class RecordingRegistry:
+            def __init__(self):
+                self.adapter = TestDagBranchIsolation._Adapter()
+                self.backend_ids = []
+
+            def create(self, backend_id, **_kwargs):
+                self.backend_ids.append(backend_id)
+                return self.adapter
+
+        data_path = tmp_path / "run.snirf"
+        data_path.write_text("placeholder", encoding="utf-8")
+        dag = {
+            "atoms": [
+                {
+                    "atom_id": "group-design",
+                    "operation": "group_design_matrix",
+                    "execution_scope": "group",
+                    "backend_id": "core",
+                    "parameters": {},
+                },
+                {
+                    "atom_id": "design",
+                    "operation": "build_design_matrix",
+                    "category": "analysis",
+                    "execution_scope": "run",
+                    "parameters": {"events": "task"},
+                },
+            ],
+            "execution_layers": [["group-design"], ["design"]],
+            "edges": [],
+        }
+        registry = RecordingRegistry()
+
+        with patch("fnirs_flow.adapters.backend_registry.get_registry", return_value=registry):
+            result = ExecutionService()._execute_run(
+                RunContext(run_id="run-1", data_path=str(data_path)), {}, dag, tmp_path
+            )
+
+        assert result.status == "completed"
+        assert registry.backend_ids == ["mne_nirs"]
+
+    def test_group_only_dag_does_not_load_run_backend(self, tmp_path):
+        from fnirs_flow.execution.engine import RunContext
+
+        registry = MagicMock()
+        data_path = tmp_path / "run.snirf"
+        data_path.write_text("placeholder", encoding="utf-8")
+        dag = {
+            "atoms": [
+                {
+                    "atom_id": "group-design",
+                    "operation": "group_design_matrix",
+                    "execution_scope": "group",
+                    "backend_id": "core",
+                    "parameters": {},
+                }
+            ],
+            "execution_layers": [["group-design"]],
+            "edges": [],
+        }
+
+        with patch("fnirs_flow.adapters.backend_registry.get_registry", return_value=registry):
+            result = ExecutionService()._execute_run(
+                RunContext(run_id="run-1", data_path=str(data_path)), {}, dag, tmp_path
+            )
+
+        assert result.status == "completed"
+        assert result.atom_results == []
+        registry.create.assert_not_called()
 
     def test_failure_propagates_only_within_connected_branch(self, tmp_path):
         from fnirs_flow.execution.engine import RunContext
@@ -1096,11 +1539,8 @@ class TestDagBranchIsolation:
             )
 
         assert result.status == "completed"
-        assert result.channel_results == [
-            {"channel_idx": 1, "task_beta": 2.5, "source_atom_id": "channels"}
-        ]
+        assert result.channel_results == [{"channel_idx": 1, "task_beta": 2.5, "source_atom_id": "channels"}]
         assert (tmp_path / "derivatives/channel/sub-01_channel_results.csv").exists()
-
 
     def test_dual_channel_and_roi_outputs_are_accumulated_by_branch(self, tmp_path):
         from fnirs_flow.execution.engine import RunContext
@@ -1143,6 +1583,47 @@ class TestDagBranchIsolation:
         assert [row["source_atom_id"] for row in result.roi_results] == ["roi-a", "roi-b"]
         assert all("source_atom_id" not in row for value in registry.adapter.roi_inputs for row in value["channels"])
         assert (tmp_path / "derivatives/roi/sub-01_roi_results.csv").exists()
+
+    def test_structured_empty_roi_warning_is_preserved(self, tmp_path):
+        from fnirs_flow.execution.engine import RunContext
+
+        class EmptyRoiAdapter(TestDagBranchIsolation._Adapter):
+            def roi_output(self, channel_results, atlas="mni", roi_mapping=None, aggregation="mean"):
+                return {
+                    "rois": [],
+                    "n_rois": 0,
+                    "atlas": atlas,
+                    "warning": "No ROI mapping provided. Only channel-level results available.",
+                }
+
+        class EmptyRoiRegistry:
+            def create(self, _backend_id, **_kwargs):
+                return EmptyRoiAdapter()
+
+        data_path = tmp_path / "run.snirf"
+        data_path.write_text("placeholder", encoding="utf-8")
+        dag = {
+            "atoms": [
+                {
+                    "atom_id": "roi",
+                    "operation": "roi_output",
+                    "category": "output",
+                    "parameters": {"channel_results": {"channels": []}},
+                }
+            ],
+            "execution_layers": [["roi"]],
+            "edges": [],
+        }
+
+        with patch("fnirs_flow.adapters.backend_registry.get_registry", return_value=EmptyRoiRegistry()):
+            result = ExecutionService()._execute_run(
+                RunContext(run_id="sub-01", data_path=str(data_path)), {}, dag, tmp_path
+            )
+
+        roi = result.atom_results[0]
+        assert roi.status == "completed"
+        assert roi.output_handles["n_rois"] == 0
+        assert roi.warnings == ["No ROI mapping provided. Only channel-level results available."]
 
     def test_atom_progress_events_are_ordered_and_detailed(self, tmp_path):
         from fnirs_flow.execution.engine import RunContext
@@ -1245,6 +1726,89 @@ class TestDagBranchIsolation:
 
 
 class TestGroupScopeExecution:
+    @staticmethod
+    def _write_compiled_project(tmp_path, dag):
+        compiled = tmp_path / "compiled"
+        compiled.mkdir()
+        data_path = tmp_path / "sub-01.snirf"
+        data_path.write_text("placeholder", encoding="utf-8")
+        (compiled / "plan.json").write_text("{}", encoding="utf-8")
+        (compiled / "execution_dag.json").write_text(json.dumps(dag), encoding="utf-8")
+        (compiled / "data_manifest.json").write_text(
+            json.dumps({"subject_session_runs": [{"subject": "01", "task": "test", "path": str(data_path)}]}),
+            encoding="utf-8",
+        )
+
+    def test_group_summary_artifacts_are_in_final_manifest(self, tmp_path):
+        dag = {
+            "atoms": [
+                {
+                    "atom_id": "channels",
+                    "operation": "channel_output",
+                    "category": "output",
+                    "parameters": {"contrast_result": {"beta": 1.0}},
+                },
+                {
+                    "atom_id": "roi",
+                    "operation": "roi_output",
+                    "category": "output",
+                    "parameters": {},
+                },
+            ],
+            "execution_layers": [["channels"], ["roi"]],
+            "edges": [{"source": "channels", "target": "roi"}],
+        }
+        self._write_compiled_project(tmp_path, dag)
+
+        with patch(
+            "fnirs_flow.adapters.backend_registry.get_registry",
+            return_value=TestDagBranchIsolation._Registry(),
+        ):
+            result = ExecutionService().execute(
+                ExecutionRequest(project_dir=str(tmp_path), outdir=str(tmp_path), attempt_id="attempt-summary")
+            )
+
+        manifest = json.loads((tmp_path / "logs" / "artifact_manifest.json").read_text(encoding="utf-8"))
+        manifest_types = {item["artifact_type"] for item in manifest["artifacts"]}
+        result_types = {item["type"] for item in result.artifacts}
+        assert {"GroupSummaryTable", "GroupSummaryJson"} <= manifest_types
+        assert {"GroupSummaryTable", "GroupSummaryJson"} <= result_types
+
+    def test_group_atom_failures_are_written_to_failure_manifest(self, tmp_path):
+        dag = {
+            "atoms": [
+                {
+                    "atom_id": "bad-group",
+                    "operation": "unsupported_group_operation",
+                    "execution_scope": "group",
+                    "backend_id": "core",
+                    "parameters": {},
+                },
+                {
+                    "atom_id": "run-design",
+                    "operation": "build_design_matrix",
+                    "category": "analysis",
+                    "parameters": {"events": "task"},
+                },
+            ],
+            "execution_layers": [["bad-group"], ["run-design"]],
+            "edges": [],
+        }
+        self._write_compiled_project(tmp_path, dag)
+
+        with patch(
+            "fnirs_flow.adapters.backend_registry.get_registry",
+            return_value=TestDagBranchIsolation._Registry(),
+        ):
+            result = ExecutionService().execute(
+                ExecutionRequest(project_dir=str(tmp_path), outdir=str(tmp_path), attempt_id="attempt-group-failure")
+            )
+
+        failures = json.loads((tmp_path / "logs" / "failure_manifest.json").read_text(encoding="utf-8"))
+        assert result.failed_runs == 1
+        assert result.failure_ids == ["group"]
+        assert [(item["run"], item["atom_id"]) for item in failures] == [("group", "bad-group")]
+
     def test_group_scope_atoms_run_once_without_inflating_run_counts(self, tmp_path):
         compiled = tmp_path / "compiled"
         compiled.mkdir()
@@ -1341,6 +1905,11 @@ class TestGroupScopeExecution:
         summary = json.loads((tmp_path / "logs" / "execution_summary.json").read_text(encoding="utf-8"))
         assert summary["total_runs"] == 1
         assert summary["successful_runs"] == 1
+        run_summary = next(item for item in summary["run_results"] if item["run_id"] != "group")
+        assert run_summary["planned_steps"] == ["run-design"]
+        assert run_summary["completed_steps"] == ["run-design"]
+        assert run_summary["failed_error_code"] == ""
+        assert run_summary["failed_error"] == ""
         assert (compiled / "participant_table_manifest.json").exists()
 
     def test_localization_projection_import_runs_as_group_atom(self, tmp_path):
@@ -1798,7 +2367,7 @@ class TestGroupSummary:
         ]
 
     def test_group_summary_honors_participant_metadata_exclusions(self, tmp_path):
-        from fnirs_flow.data.participants import read_participant_table, write_participant_table_artifacts
+        from fnirs_flow.data.participant_tables import read_participant_table, write_participant_table_artifacts
         from fnirs_flow.execution.service import RunExecutionResult
 
         table_path = tmp_path / "participants.tsv"
@@ -1905,7 +2474,7 @@ class TestGroupSummary:
         ]
 
     def test_group_summary_writes_advanced_design_inference_artifacts(self, tmp_path):
-        from fnirs_flow.data.participants import read_participant_table, write_participant_table_artifacts
+        from fnirs_flow.data.participant_tables import read_participant_table, write_participant_table_artifacts
         from fnirs_flow.execution.service import RunExecutionResult
 
         table_path = tmp_path / "participants.tsv"

@@ -4,13 +4,17 @@ channels:
   - defaults
 dependencies:
   - python>=3.11,<3.14
-  - mne>=1.6,<2.0
+  - mne>=1.12.1,<1.13
   - mne-nirs>=0.7,<1.0
   - scipy>=1.10,<2.0
-  - numpy>=1.24,<2.0
+  # The default Conda environment follows the NumPy 2 runtime lane.
+  # Python 3.10 remains available through the pip legacy lane.
+  - numpy>=2.1,<3.0
   - pydantic>=2.0,<3.0
   - pip:
     - fnirs-flow[api,mne,ml-motion]
+    - networkx>=3.0,<4.0
+    - statsmodels>=0.14,<1.0
     - ruff
     - pytest
     - pytest-cov

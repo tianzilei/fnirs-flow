@@ -1,7 +1,7 @@
 # fnirs-flow Public API Contract
 
-Version: 1.0.0
-Generated: 2026-07-10
+Version: 1.3.0
+Updated: 2026-10-20
 
 This document defines the stable public surface of fnirs-flow. Any breaking change to these surfaces requires a schema version bump and changelog entry.
 
@@ -9,29 +9,31 @@ This document defines the stable public surface of fnirs-flow. Any breaking chan
 
 ### FlowGraph
 
-Top-level flow container. Schema version `0.2.0`.
+Top-level canonical flow container. Current schema version `0.3.0`.
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
-| `schema_version` | `string` | yes | Currently `"0.2.0"` |
+| `schema_version` | `string` | yes | Currently `"0.3.0"` |
 | `flow_id` | `string` | yes | Unique flow identifier |
 | `name` | `string` | yes | Human-readable name |
 | `description` | `string` | no | Free-text description |
-| `nodes` | `list[FlowAtom]` | yes | Legacy field (backward-compatible) |
-| `flow_atoms` | `list[FlowAtom] \| null` | no | MethodAtom-first field (dual-write with `nodes`) |
+| `flow_atoms` | `list[FlowAtom]` | yes | Canonical atom collection |
 | `edges` | `list[FlowEdge]` | yes | Directed edges between atoms |
 | `adapter_registry` | `list[AdapterDefinition]` | no | Registered adapters |
 | `metadata` | `FlowMetadata` | no | Author, tags, timestamps |
 
 ### FlowAtom
 
-Business-level flow atom instance (legacy alias: `FlowNode`).
+Business-level flow atom instance. `FlowNode` remains a public class alias, but
+its constructor and in-memory representation use the canonical fields below.
+Historical JSON fields are accepted only through
+`fnirs_flow.flow.serialization.load_canonical_flow()` and the schema loading
+helpers.
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | `id` | `string` | yes | Unique atom instance ID |
-| `type` | `string` | yes | Atom type (legacy) |
-| `atom_type` | `string \| null` | no | MethodAtom-first type (synced with `type`) |
+| `atom_type` | `string` | yes | Canonical MethodAtom type |
 | `template_id` | `string \| null` | no | Reference to atom library template |
 | `operation` | `string \| null` | no | Operation name |
 | `evidence_refs` | `list[string]` | no | Literature evidence references |
@@ -247,6 +249,40 @@ fnirs-flow dry-run <flow-or-package> --dataset <bids_dir> [--write-report]
 fnirs-flow reports-only <compiled_dir> [--subject-label ...]
 fnirs-flow export <compiled_dir> [--profile submission_package]
 ```
+
+## 11. HTTP Flow Saves
+
+`GET /api/projects/{project_id}/flow` returns the saved Flow as JSON and its
+quoted version in the `ETag` response header. The response uses
+`Cache-Control: no-store`. Send that exact quoted value in `If-Match` when
+calling `PUT /api/projects/{project_id}/flow` with `{"flow": <FlowGraph>}`.
+
+```python
+import httpx2 as httpx
+
+url = "http://127.0.0.1:8000/api/projects/PROJECT_ID/flow"
+with httpx.Client() as client:
+    current = client.get(url)
+    current.raise_for_status()
+    draft = current.json()
+    draft["name"] = "Updated analysis"
+    saved = client.put(url, headers={"If-Match": current.headers["ETag"]},
+                       json={"flow": draft})
+    saved.raise_for_status()
+    next_version = saved.headers["ETag"]
+```
+
+A successful update returns `{"status": "updated", "flow_version": "..."}`
+and the new quoted `ETag`. Missing or malformed `If-Match` returns 428 with
+`FLOW_VERSION_REQUIRED`. A stale version returns 409 with
+`FLOW_VERSION_CONFLICT` and leaves the saved Flow unchanged. Keep the local
+draft, reload the current Flow, and merge changes before retrying with its new
+ETag. The WebUI provides draft download and explicit reload actions for this
+case.
+
+HTTP request bodies are limited to 10 MiB of received bytes, including chunked
+requests; larger bodies return 413. Invalid `Content-Length` values return 400.
+The generated endpoint and DTO contract is shipped in `generated/openapi.json`.
 
 ## Versioning
 

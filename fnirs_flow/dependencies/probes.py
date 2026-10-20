@@ -14,6 +14,8 @@ import importlib.util
 import logging
 from typing import Any
 
+from fnirs_flow.dependencies.module_probe import module_exists
+
 logger = logging.getLogger(__name__)
 
 
@@ -44,8 +46,7 @@ def probe_package_availability(distribution: str, import_name: str) -> dict[str,
         return result
 
     # Check if import entry point exists
-    spec = importlib.util.find_spec(import_name)
-    if spec is not None:
+    if module_exists(import_name):
         result["importable"] = True
     else:
         result["error"] = f"Import '{import_name}' not found"
@@ -84,8 +85,8 @@ def probe_cedalion_capabilities() -> dict[str, Any]:
         "glm": "cedalion.models.glm",
         "dot": "cedalion.dot",
         "signal_decomposition": "cedalion.sigdecomp",
-        "extinction_coefficients": "cedalion.nirs.cw",
-        "channel_distances": "cedalion.nirs.cw",
+        "extinction_coefficients": "cedalion.nirs.common",
+        "channel_distances": "cedalion.nirs.common",
         "glm_basis_functions": "cedalion.models.glm",
         "glm_design_matrix": "cedalion.models.glm",
         "glm_fit_with_uncertainty": "cedalion.models.glm",
@@ -105,8 +106,7 @@ def probe_cedalion_capabilities() -> dict[str, Any]:
     }
 
     for capability, module_path in capability_checks.items():
-        spec = importlib.util.find_spec(module_path)
-        capabilities[capability] = spec is not None
+        capabilities[capability] = module_exists(module_path)
 
     return probe_details
 
@@ -154,8 +154,7 @@ def probe_mne_nirs_capabilities() -> dict[str, Any]:
     }
 
     for capability, module_path in capability_checks.items():
-        spec = importlib.util.find_spec(module_path)
-        capabilities[capability] = spec is not None
+        capabilities[capability] = module_exists(module_path)
 
     return probe_details
 

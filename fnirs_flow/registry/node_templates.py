@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from fnirs_flow.flow.atoms import AtomPort, BackendBinding, MethodAtomCategory
-from fnirs_flow.registry.node_library import MethodAtomTemplate
+from fnirs_flow.registry.acquisition_templates import ACQUISITION_TEMPLATES
+from fnirs_flow.registry.node_library import MethodAtomTemplate, discover_method_atom_templates
 
 COMMON_PARAMETER_OPTIONS = {
-    "aggregation": ["mean", "median", "sum", "min", "max"],
+    "aggregation": ["mean"],
     "baseline_correction": ["mean", "median", "linear", "none"],
     "coding": ["dummy", "effect", "helmert"],
     "covariance_structure": ["unstructured", "diagonal", "compound_symmetry", "autoregressive"],
@@ -43,11 +44,12 @@ COMMON_PARAMETER_SPECS = {
 
 PROBABILITY_PARAMETER_NAMES = {
     "alpha",
+    "cv_threshold",
     "dropout",
     "forgetting_factor",
     "icc_threshold",
-    "n_components",
     "power",
+    "sci_threshold",
     "significance_level",
 }
 
@@ -75,7 +77,7 @@ def infer_common_parameter_spec(name: str, value: object) -> dict[str, object]:
     if isinstance(value, int | float) and not isinstance(value, bool):
         spec: dict[str, object] = {"type": "number", "control": "number"}
         normalized_name = name.lower()
-        if normalized_name in PROBABILITY_PARAMETER_NAMES or normalized_name.endswith("_threshold"):
+        if normalized_name in PROBABILITY_PARAMETER_NAMES:
             spec.update({"minimum": 0, "maximum": 1})
         elif (
             normalized_name.endswith(("freq", "frequency", "hz"))
@@ -111,6 +113,7 @@ def attach_common_parameter_options(templates: list[MethodAtomTemplate]) -> None
             specs.setdefault(name, spec)
         template.parameter_options = options
         template.parameter_specs = specs
+
 
 # ============================================================================
 # DATA NODES
@@ -177,22 +180,169 @@ RUN_READER = MethodAtomTemplate(
     tags=["data", "bids", "snirf", "run"],
 )
 
+VENDOR_PROCESSED_HB_READER = MethodAtomTemplate(
+    template_id="read_vendor_processed_hb",
+    name="Read Vendor Processed Hb",
+    category=MethodAtomCategory.DATA,
+    atom_type="processed_hb_reader",
+    operation="read_vendor_processed_hb",
+    description="Read a vendor processed-haemoglobin _RE.TXT recording with strict provenance/QC",
+    default_config={"encoding": "auto", "data_branch": "vendor_processed_hb"},
+    ports=[
+        AtomPort(name="processed_hb_run", direction="in", schema="ProcessedHbRun"),
+        AtomPort(name="processed_hb_recording", direction="out", schema="ProcessedHbRecording"),
+        AtomPort(name="parser_qc", direction="out", schema="ParserQC"),
+    ],
+    tags=["data", "vendor_processed_hb", "provenance"],
+    implementation_module="fnirs_flow.execution.processed_hb_handlers",
+    implementation_callable="read_vendor_processed_hb_handler",
+)
+
+FROZEN_MANIFEST_DISCOVERY = MethodAtomTemplate(
+    template_id="frozen_manifest_discovery",
+    name="Frozen Processed-Hb Manifest Discovery",
+    category=MethodAtomCategory.DATA,
+    atom_type="processed_hb_discovery",
+    operation="frozen_manifest_discovery",
+    description="Join the four frozen project inputs by explicit fnirs_record_id",
+    default_config={"data_branch": "vendor_processed_hb"},
+    default_execution_scope="project",
+    ports=[
+        AtomPort(name="processed_hb_run", direction="out", schema="ProcessedHbRun"),
+        AtomPort(name="processed_hb_manifest", direction="out", schema="ProcessedHbManifest"),
+    ],
+    tags=["data", "vendor_processed_hb", "frozen_manifest"],
+    implementation_module="fnirs_flow.execution.processed_hb_handlers",
+    implementation_callable="frozen_manifest_discovery_handler",
+)
+
+FROZEN_EVENT_INGESTION = MethodAtomTemplate(
+    template_id="ingest_frozen_events",
+    name="Ingest Frozen Events",
+    category=MethodAtomCategory.DESIGN,
+    atom_type="processed_hb_events",
+    operation="ingest_frozen_events",
+    description="Load authoritative frozen events without deriving events from vendor Task/Mark columns",
+    default_config={"event_source": "fnirs_events.tsv"},
+    ports=[
+        AtomPort(name="processed_hb_run", direction="in", schema="ProcessedHbRun"),
+        AtomPort(name="frozen_event_set", direction="out", schema="FrozenEventSet"),
+    ],
+    tags=["design", "vendor_processed_hb", "frozen_events"],
+    implementation_module="fnirs_flow.execution.processed_hb_handlers",
+    implementation_callable="ingest_frozen_events_handler",
+)
+
+PROCESSED_HB_TIME_REGULARIZATION = MethodAtomTemplate(
+    template_id="regularize_processed_hb_time",
+    name="Regularize Processed-Hb Time",
+    category=MethodAtomCategory.DESIGN,
+    atom_type="processed_hb_time_regularization",
+    operation="regularize_processed_hb_time",
+    description="Audit native timestamps and explicitly create a regular sampling grid",
+    default_config={"target_sfreq_policy": "median_native", "interpolation_method": "linear"},
+    ports=[
+        AtomPort(name="processed_hb_recording", direction="in", schema="ProcessedHbRecording"),
+        AtomPort(name="regularized_hb_recording", direction="out", schema="RegularizedHbRecording"),
+    ],
+    tags=["design", "vendor_processed_hb", "timestamps"],
+    implementation_module="fnirs_flow.execution.processed_hb_handlers",
+    implementation_callable="regularize_processed_hb_time_handler",
+)
+
+PROCESSED_HB_DESIGN_COMPILER = MethodAtomTemplate(
+    template_id="compile_processed_hb_designs",
+    name="Compile Processed-Hb Designs",
+    category=MethodAtomCategory.DESIGN,
+    atom_type="processed_hb_design",
+    operation="compile_processed_hb_designs",
+    description="Compile condition, post-event FIR, and event-order GLMs from frozen events",
+    default_config={
+        "models": [
+            "glm_conditions_canonical_td_v1",
+            "fir_post_event_0_30_10s_v1",
+            "glm_event_order_linear_canonical_td_v1",
+        ]
+    },
+    ports=[
+        AtomPort(name="regularized_hb_recording", direction="in", schema="RegularizedHbRecording"),
+        AtomPort(name="frozen_event_set", direction="in", schema="FrozenEventSet"),
+        AtomPort(name="design_bundle_set", direction="out", schema="DesignBundleSet"),
+    ],
+    tags=["design", "vendor_processed_hb", "glm", "fir"],
+    implementation_module="fnirs_flow.execution.processed_hb_handlers",
+    implementation_callable="compile_processed_hb_designs_handler",
+)
+
+PROCESSED_HB_FIRST_LEVEL = MethodAtomTemplate(
+    template_id="fit_processed_hb_first_level",
+    name="Fit Processed-Hb First Level",
+    category=MethodAtomCategory.ANALYSIS,
+    atom_type="processed_hb_first_level",
+    operation="fit_processed_hb_first_level",
+    description="Fit requested OLS, AR(1), or AR(1)+Huber solver per channel and chromophore",
+    default_config={"solver_requested": "ar1_irls", "fallback_policy": "forbid"},
+    ports=[
+        AtomPort(name="regularized_hb_recording", direction="in", schema="RegularizedHbRecording"),
+        AtomPort(name="design_bundle_set", direction="in", schema="DesignBundleSet"),
+        AtomPort(name="first_level_fit_set", direction="out", schema="FirstLevelFitSet"),
+    ],
+    tags=["analysis", "vendor_processed_hb", "first_level", "covariance"],
+    implementation_module="fnirs_flow.execution.processed_hb_handlers",
+    implementation_callable="fit_processed_hb_first_level_handler",
+)
+
+PROCESSED_HB_CONTRASTS = MethodAtomTemplate(
+    template_id="estimate_full_contrasts",
+    name="Estimate Full Processed-Hb Contrasts",
+    category=MethodAtomCategory.ANALYSIS,
+    atom_type="processed_hb_contrasts",
+    operation="estimate_full_contrasts",
+    description="Estimate scalar t and multidimensional Wald/F contrasts from full beta covariance",
+    default_config={},
+    ports=[
+        AtomPort(name="first_level_fit_set", direction="in", schema="FirstLevelFitSet"),
+        AtomPort(name="contrast_set", direction="out", schema="ContrastSet"),
+    ],
+    tags=["analysis", "vendor_processed_hb", "contrast"],
+    implementation_module="fnirs_flow.execution.processed_hb_handlers",
+    implementation_callable="estimate_full_contrasts_handler",
+)
+
+PROCESSED_HB_DERIVATIVE_WRITER = MethodAtomTemplate(
+    template_id="write_processed_hb_derivatives",
+    name="Write Processed-Hb Derivatives",
+    category=MethodAtomCategory.OUTPUT,
+    atom_type="processed_hb_derivatives",
+    operation="write_processed_hb_derivatives",
+    description="Atomically write processed-Hb derivatives contract 1.0.0 and audit decisions",
+    default_config={"derivatives_contract": "1.0.0"},
+    default_execution_scope="project",
+    ports=[
+        AtomPort(name="contrast_set", direction="in", schema="ContrastSet"),
+        AtomPort(name="processed_hb_derivatives", direction="out", schema="ProcessedHbDerivatives"),
+    ],
+    tags=["output", "vendor_processed_hb", "derivatives", "audit"],
+    implementation_module="fnirs_flow.execution.processed_hb_handlers",
+    implementation_callable="write_processed_hb_derivatives_handler",
+)
+
 LOCALIZATION_PROJECTION_IMPORT = MethodAtomTemplate(
     template_id="localization_projection_import",
     name="Localization Projection Import",
     category=MethodAtomCategory.DATA,
     atom_type="localization_projection_import",
     operation="localization_projection_import",
-    description="Import a prepared localization/projection CSV as standardized MNI channel coordinates",
+    description="Import prepared CSV, registration JSON, or native NIRS-SPM MAT coordinates with stage and identity",
     default_config={
-        "path": (
-            "Sample/privatedata/定位/usable_projection_csv/"
-            "Protocol02_QYZ_optimized_10-20MNI_projection_coordinates.csv"
-        ),
-        "coordinate_set_id": "Protocol02_QYZ_optimized_10-20MNI",
+        "path": "",
+        "coordinate_set_id": "",
         "execution_scope": "group",
-        "readiness_status": "ready",
+        "readiness_status": "not_configured",
         "accuracy_caveat": "not_claimed_to_reproduce_nirsspm_accuracy",
+        "coordinate_stage": "unknown",
+        "template_id": "",
+        "channel_mapping_path": "",
         "method_note": "Imports prepared projection coordinates; does not implement NIRS-SPM/NFRI projection.",
     },
     ports=[
@@ -214,12 +364,10 @@ NIRS_SPM_SURFACE_PROJECTION = MethodAtomTemplate(
         "to cortical MNI coordinates using bundled NIRS-SPM surface references"
     ),
     default_config={
-        "path": (
-            "Sample/privatedata/定位/usable_projection_csv/"
-            "G1_shouzhen_ch01_ch42_projection_coordinates.csv"
-        ),
+        "path": "",
         "reference_dir": "References/NIRS_SPM_v4_r1",
-        "coordinate_set_id": "G1_shouzhen_ch01_ch42",
+        "coordinate_stage": "mni_head",
+        "coordinate_set_id": "",
         "head_coordinate_columns": {
             "x": "projected_head_x",
             "y": "projected_head_y",
@@ -244,6 +392,135 @@ NIRS_SPM_SURFACE_PROJECTION = MethodAtomTemplate(
     ],
     reference="NIRS-SPM v4 r1: projection_CS.m",
     tags=["data", "localization", "projection", "mni", "nirsspm", "group", "experimental"],
+)
+
+FNIRS_FILENAME_INVENTORY = MethodAtomTemplate(
+    template_id="fnirs_filename_inventory",
+    name="fNIRS Filename Inventory",
+    category=MethodAtomCategory.DATA,
+    atom_type="fnirs_filename_inventory",
+    operation="fnirs_filename_inventory",
+    description="Inventory fNIRS files and validate study-specific filename components without moving data",
+    default_config={
+        "path": "",
+        "filename_pattern": r"(\d{8})(\d{3})([A-Za-z]{4})(N|E|A|C|P|B|T)",
+        "extensions": [".snirf", ".nirs", ".txt", ".csv", ".omm"],
+        "recursive": True,
+        "execution_scope": "group",
+        "readiness_status": "needs_attention",
+    },
+    parameter_specs={
+        "path": COMMON_PARAMETER_SPECS["path"],
+        "filename_pattern": {"type": "text", "control": "text"},
+        "extensions": {"type": "text-list", "control": "text"},
+        "recursive": {"type": "boolean", "control": "checkbox"},
+    },
+    metadata={
+        "source_project": "tianzilei/MainCodeRepo",
+        "source_file": "fnirs_processing/fnirs_sorter.py",
+        "source_commit": "3d904b444c7965c3aad5dfde82dbbe91dfa4f647",
+        "source_license": "Apache-2.0",
+        "reuse_mode": "adapt",
+        "divergence_reason": "Removed pandas and console side effects; added deterministic, non-destructive artifacts.",
+    },
+    ports=[
+        AtomPort(name="source_directory", direction="in", schema="FilePath"),
+        AtomPort(name="filename_inventory", direction="out", schema="FnirsFilenameInventory"),
+        AtomPort(name="validation_tables", direction="out", schema="CSVFile"),
+    ],
+    reference="MainCodeRepo: fnirs_processing/fnirs_sorter.py (Apache-2.0)",
+    tags=["data", "fnirs", "filename", "inventory", "nirs_spm_tool_adaptation", "group"],
+)
+
+NIRS_SPM_HEADER_INSPECTION = MethodAtomTemplate(
+    template_id="nirs_spm_header_inspection",
+    name="NIRS-SPM Header Inspection",
+    category=MethodAtomCategory.VALIDATION,
+    atom_type="nirs_spm_header_inspection",
+    operation="nirs_spm_header_inspection",
+    description="Inspect NIRS-SPM-style text headers and report structural metadata without loading signals",
+    default_config={
+        "path": "",
+        "glob_pattern": "*.TXT",
+        "recursive": True,
+        "encoding": "utf-8-sig",
+        "include_subject_id": False,
+        "execution_scope": "group",
+        "readiness_status": "needs_attention",
+    },
+    parameter_specs={
+        "path": COMMON_PARAMETER_SPECS["path"],
+        "glob_pattern": {"type": "text", "control": "text"},
+        "recursive": {"type": "boolean", "control": "checkbox"},
+        "encoding": {"type": "text", "control": "text"},
+        "include_subject_id": {
+            "type": "boolean",
+            "control": "checkbox",
+            "description": "Off by default to keep direct identifiers out of derivatives.",
+        },
+    },
+    metadata={
+        "source_project": "tianzilei/MainCodeRepo",
+        "source_file": "fnirs_processing/nirs_to_snirf.py",
+        "source_commit": "3d904b444c7965c3aad5dfde82dbbe91dfa4f647",
+        "source_license": "Apache-2.0",
+        "reuse_mode": "adapt",
+        "divergence_reason": (
+            "Retained header inspection only; removed hard-coded demographic values and unvalidated SNIRF writing."
+        ),
+    },
+    ports=[
+        AtomPort(name="nirs_spm_text", direction="in", schema="FilePath"),
+        AtomPort(name="header_report", direction="out", schema="NirsspmHeaderInspection"),
+    ],
+    reference="MainCodeRepo: fnirs_processing/nirs_to_snirf.py (Apache-2.0)",
+    tags=["validation", "fnirs", "nirs_spm", "header", "nirs_spm_tool_adaptation", "group"],
+)
+
+PROBE_LAYOUT_SPLIT = MethodAtomTemplate(
+    template_id="probe_layout_split",
+    name="Probe Layout Split",
+    category=MethodAtomCategory.DATA,
+    atom_type="probe_layout_split",
+    operation="probe_layout_split",
+    description="Split a probe layout CSV into normalized source, detector, and channel coordinate tables",
+    default_config={
+        "path": "",
+        "label_column": "layout",
+        "coordinate_columns": ["x", "y", "z"],
+        "source_prefixes": ["T", "S"],
+        "detector_prefixes": ["R", "D"],
+        "channel_prefixes": ["CH"],
+        "coordinate_set_id": "probe_layout",
+        "execution_scope": "group",
+        "readiness_status": "needs_attention",
+    },
+    parameter_specs={
+        "path": COMMON_PARAMETER_SPECS["path"],
+        "label_column": {"type": "text", "control": "text"},
+        "coordinate_columns": {"type": "text-list", "control": "text"},
+        "source_prefixes": {"type": "text-list", "control": "text"},
+        "detector_prefixes": {"type": "text-list", "control": "text"},
+        "channel_prefixes": {"type": "text-list", "control": "text"},
+        "coordinate_set_id": {"type": "text", "control": "text"},
+    },
+    metadata={
+        "source_project": "tianzilei/MainCodeRepo",
+        "source_file": "fnirs_processing/nirs_to_snirf.py",
+        "source_commit": "3d904b444c7965c3aad5dfde82dbbe91dfa4f647",
+        "source_license": "Apache-2.0",
+        "reuse_mode": "adapt",
+        "divergence_reason": ("Made output paths explicit and parameterized column names and prefixes."),
+    },
+    ports=[
+        AtomPort(name="probe_layout", direction="in", schema="ProbeLayoutCSV"),
+        AtomPort(name="source_coordinates", direction="out", schema="SourceCoordinates"),
+        AtomPort(name="detector_coordinates", direction="out", schema="DetectorCoordinates"),
+        AtomPort(name="channel_coordinates", direction="out", schema="ChannelCoordinates"),
+        AtomPort(name="layout_manifest", direction="out", schema="ProbeLayoutManifest"),
+    ],
+    reference="MainCodeRepo: fnirs_processing/nirs_to_snirf.py (Apache-2.0)",
+    tags=["data", "fnirs", "probe", "coordinates", "nirs_spm_tool_adaptation", "group"],
 )
 
 NIRX_READER = MethodAtomTemplate(
@@ -402,6 +679,7 @@ OPTICAL_DENSITY = MethodAtomTemplate(
     default_config={},
     ports=[
         AtomPort(name="raw_data", direction="in", schema="RawData"),
+        AtomPort(name="geometry", direction="in", schema="ProbeGeometry", required=False),
         AtomPort(name="od_data", direction="out", schema="OpticalDensityData"),
     ],
     evidence_refs=["evidence-mne-od"],
@@ -596,7 +874,7 @@ BANDPASS_FILTER = MethodAtomTemplate(
     default_config={
         "l_freq": 0.01,
         "h_freq": 0.2,
-        "method": "fir",
+        "implementation": "fir",
         "fir_design": "firwin",
     },
     ports=[
@@ -604,7 +882,7 @@ BANDPASS_FILTER = MethodAtomTemplate(
         AtomPort(name="filtered_data", direction="out", schema="OpticalDensityData"),
     ],
     evidence_refs=["prep-bandpass-97"],
-    reference="MNE-Python: mne.filter.filter_data",
+    reference="MNE-Python: mne.io.Raw.filter",
     tags=["preprocessing", "filter", "bandpass"],
 )
 
@@ -617,7 +895,7 @@ NOTCH_FILTER = MethodAtomTemplate(
     description="Apply notch filter to remove line noise (13 studies report notch filtering)",
     default_config={
         "freqs": [50.0, 100.0],
-        "method": "fir",
+        "implementation": "fir",
         "notch_widths": 2.0,
     },
     ports=[
@@ -638,7 +916,7 @@ LOWPASS_FILTER = MethodAtomTemplate(
     description="Apply lowpass filter to fNIRS data (3 studies report lowpass filtering)",
     default_config={
         "h_freq": 0.5,
-        "method": "fir",
+        "implementation": "fir",
         "fir_design": "firwin",
     },
     ports=[
@@ -659,6 +937,8 @@ BEER_LAMBERT = MethodAtomTemplate(
     default_config={"ppf": 6.0},
     ports=[
         AtomPort(name="od_data", direction="in", schema="OpticalDensityData"),
+        AtomPort(name="geometry", direction="in", schema="ProbeGeometry", required=False),
+        AtomPort(name="pathlength", direction="in", schema="PathlengthFactors", required=False),
         AtomPort(name="haemoglobin", direction="out", schema="HaemoglobinData"),
     ],
     evidence_refs=["evidence-mne-mbll"],
@@ -792,7 +1072,7 @@ CV_CHECK = MethodAtomTemplate(
     atom_type="signal_qc",
     operation="cv_check",
     description="Coefficient of Variation quality assessment for signal stability",
-    default_config={"cv_threshold": 0.15, "window_size": 10},
+    default_config={"cv_threshold": 0.15},
     ports=[
         AtomPort(name="od_data", direction="in", schema="OpticalDensityData"),
         AtomPort(name="cv_values", direction="out", schema="FloatArray"),
@@ -809,7 +1089,7 @@ SNR_CHECK = MethodAtomTemplate(
     atom_type="signal_qc",
     operation="snr_check",
     description="Signal-to-Noise Ratio quality assessment",
-    default_config={"snr_threshold": 2.0, "method": "peak_snr"},
+    default_config={"snr_threshold": 2.0, "method": "spectral_power_ratio"},
     ports=[
         AtomPort(name="od_data", direction="in", schema="OpticalDensityData"),
         AtomPort(name="snr_values", direction="out", schema="FloatArray"),
@@ -912,6 +1192,7 @@ BLOCK_AVERAGING = MethodAtomTemplate(
         "response_window": [0, 20],
         "baseline_correction": "mean",
     },
+    parameter_options={"baseline_correction": ["mean", "zscore"]},
     ports=[
         AtomPort(name="haemoglobin", direction="in", schema="HaemoglobinData"),
         AtomPort(name="events", direction="in", schema="EventData"),
@@ -1327,8 +1608,8 @@ CHANNEL_OUTPUT = MethodAtomTemplate(
     category=MethodAtomCategory.OUTPUT,
     atom_type="data_export",
     operation="channel_output",
-    description="Export channel-level results to CSV",
-    default_config={"format": "csv"},
+    description="Prepare channel-level contrast results for report and file exporters",
+    default_config={},
     ports=[
         AtomPort(name="contrast_results", direction="in", schema="ContrastResults"),
         AtomPort(name="channel_csv", direction="out", schema="CSVFile"),
@@ -1342,8 +1623,8 @@ ROI_OUTPUT = MethodAtomTemplate(
     category=MethodAtomCategory.OUTPUT,
     atom_type="data_export",
     operation="roi_output",
-    description="Export ROI-level aggregated results",
-    default_config={"aggregation": "mean", "format": "csv"},
+    description="Aggregate channel-level results into user-supplied ROIs",
+    default_config={"aggregation": "mean"},
     ports=[
         AtomPort(name="contrast_results", direction="in", schema="ContrastResults"),
         AtomPort(name="roi_csv", direction="out", schema="CSVFile"),
@@ -1357,6 +1638,7 @@ GROUP_SUMMARY = MethodAtomTemplate(
     category=MethodAtomCategory.OUTPUT,
     atom_type="data_export",
     operation="group_summary",
+    default_execution_scope="group",
     description="Compute group-level statistics across subjects",
     default_config={"exclude_subjects": []},
     ports=[
@@ -1412,6 +1694,7 @@ PACKAGE_EXPORT = MethodAtomTemplate(
     category=MethodAtomCategory.EXPORT,
     atom_type="data_export",
     operation="package_export",
+    default_execution_scope="project",
     description="Export reproducibility package (.fnirsflow.zip)",
     default_config={"exclude_raw_data": True},
     ports=[
@@ -1487,6 +1770,7 @@ COMBAT_HARMONIZATION = MethodAtomTemplate(
     category=MethodAtomCategory.PREPROCESSING,
     atom_type="short_channel_regression",
     operation="combat_harmonization",
+    default_execution_scope="group",
     description="ComBat harmonization to remove site effects while preserving biological signals",
     default_config={
         "method": "combat",
@@ -1510,6 +1794,7 @@ LINEAR_MIXED_EFFECTS_GLM = MethodAtomTemplate(
     category=MethodAtomCategory.ANALYSIS,
     atom_type="first_level_glm",
     operation="linear_mixed_effects_glm",
+    default_execution_scope="group",
     description="GLM with site as random effect for multi-site studies",
     default_config={
         "random_effects": ["site"],
@@ -1534,6 +1819,7 @@ SITE_COVARIATE_GLM = MethodAtomTemplate(
     category=MethodAtomCategory.ANALYSIS,
     atom_type="first_level_glm",
     operation="site_covariate_glm",
+    default_execution_scope="group",
     description="GLM with site as fixed-effect covariate",
     default_config={
         "site_as_covariate": True,
@@ -1580,6 +1866,8 @@ ALL_NODE_TEMPLATES: list[MethodAtomTemplate] = [
     BIDS_IMPORT,
     SNIRF_READER,
     RUN_READER,
+    FROZEN_MANIFEST_DISCOVERY,
+    VENDOR_PROCESSED_HB_READER,
     NIRX_READER,
     HITACHI_READER,
     ISS_READER,
@@ -1587,10 +1875,16 @@ ALL_NODE_TEMPLATES: list[MethodAtomTemplate] = [
     KERNEL_READER,
     LOCALIZATION_PROJECTION_IMPORT,
     NIRS_SPM_SURFACE_PROJECTION,
+    FNIRS_FILENAME_INVENTORY,
+    NIRS_SPM_HEADER_INSPECTION,
+    PROBE_LAYOUT_SPLIT,
     # Design
     STUDY_DESIGN,
     EVENT_EXTRACTION,
     DESIGN_MATRIX,
+    FROZEN_EVENT_INGESTION,
+    PROCESSED_HB_DESIGN_COMPILER,
+    PROCESSED_HB_TIME_REGULARIZATION,
     # Preprocessing - Motion Correction
     OPTICAL_DENSITY,
     TDDR_MOTION,
@@ -1620,6 +1914,8 @@ ALL_NODE_TEMPLATES: list[MethodAtomTemplate] = [
     SNR_CHECK,
     # Analysis - GLM
     FIRST_LEVEL_GLM,
+    PROCESSED_HB_FIRST_LEVEL,
+    PROCESSED_HB_CONTRASTS,
     CONTRAST,
     MULTIPLE_COMPARISON_CORRECTION,
     NUISANCE_GLM,
@@ -1648,6 +1944,7 @@ ALL_NODE_TEMPLATES: list[MethodAtomTemplate] = [
     CHANNEL_OUTPUT,
     ROI_OUTPUT,
     GROUP_SUMMARY,
+    PROCESSED_HB_DERIVATIVE_WRITER,
     # Validation
     REPORTING_CHECKLIST,
     RISK_REGISTER,
@@ -1683,7 +1980,7 @@ CEDALION_SNIRF_READER = MethodAtomTemplate(
     tags=["data", "snirf", "cedalion"],
     backend_binding=BackendBinding(
         backend_id="cedalion",
-        operation="snirf_read",
+        operation="read_run",
         version_spec=">=26.5,<27",
     ),
 )
@@ -1704,7 +2001,7 @@ CEDALION_OPTICAL_DENSITY = MethodAtomTemplate(
     tags=["preprocessing", "optical_density", "cedalion"],
     backend_binding=BackendBinding(
         backend_id="cedalion",
-        operation="int2od",
+        operation="to_optical_density",
         version_spec=">=26.5,<27",
     ),
 )
@@ -1725,17 +2022,19 @@ CEDALION_BEER_LAMBERT = MethodAtomTemplate(
     tags=["preprocessing", "beer_lambert", "cedalion"],
     backend_binding=BackendBinding(
         backend_id="cedalion",
-        operation="od2conc",
+        operation="to_haemoglobin",
         version_spec=">=26.5,<27",
     ),
 )
 
 # Add Cedalion templates to ALL_NODE_TEMPLATES
-ALL_NODE_TEMPLATES.extend([
-    CEDALION_SNIRF_READER,
-    CEDALION_OPTICAL_DENSITY,
-    CEDALION_BEER_LAMBERT,
-])
+ALL_NODE_TEMPLATES.extend(
+    [
+        CEDALION_SNIRF_READER,
+        CEDALION_OPTICAL_DENSITY,
+        CEDALION_BEER_LAMBERT,
+    ]
+)
 
 
 # ============================================================================
@@ -1854,13 +2153,176 @@ OBSERVATION_PAIRING_PROJECTION = MethodAtomTemplate(
     tags=["metadata", "paired", "repeated_measures", "hyperscanning"],
 )
 
-ALL_NODE_TEMPLATES.extend([
-    PARTICIPANT_TABLE_INPUT,
-    PARTICIPANT_METADATA_VALIDATE,
-    GROUP_DESIGN_MATRIX,
-    PARTICIPANT_LABEL_PROJECTION,
-    PARTICIPANT_SITE_PROJECTION,
-    OBSERVATION_PAIRING_PROJECTION,
-])
+# Processed-Hb 1.3.0 frozen-window feature chain
+PROCESSED_HB_V130_TEMPLATES = [
+    MethodAtomTemplate(
+        template_id="ingest_frozen_window_set",
+        name="Ingest Frozen Window Set",
+        category=MethodAtomCategory.DESIGN,
+        atom_type="frozen_window_set",
+        operation="ingest_frozen_window_set",
+        default_config={"closure": "left"},
+        ports=[
+            AtomPort(name="config", direction="in", schema="WindowConfig"),
+            AtomPort(name="window_set", direction="out", schema="FrozenWindowSet"),
+        ],
+        tags=["vendor_processed_hb", "windows"],
+        implementation_module="fnirs_flow.execution.processed_hb_handlers",
+        implementation_callable="ingest_frozen_window_set_handler",
+    ),
+    MethodAtomTemplate(
+        template_id="join_channel_annotation_table",
+        name="Join Channel Annotation Table",
+        category=MethodAtomCategory.DATA,
+        atom_type="channel_annotation",
+        operation="join_channel_annotation_table",
+        default_config={},
+        ports=[
+            AtomPort(name="channels", direction="in", schema="Channels"),
+            AtomPort(name="annotations", direction="out", schema="ChannelAnnotationTable"),
+        ],
+        tags=["vendor_processed_hb", "spatial"],
+        implementation_module="fnirs_flow.execution.processed_hb_handlers",
+        implementation_callable="join_channel_annotation_table_handler",
+    ),
+    MethodAtomTemplate(
+        template_id="evaluate_processed_hb_window_qc",
+        name="Evaluate Processed-Hb Window QC",
+        category=MethodAtomCategory.VALIDATION,
+        atom_type="window_qc",
+        operation="evaluate_processed_hb_window_qc",
+        default_config={"min_valid_sample_fraction": 0.8, "max_artifact_duration_s": 10.0},
+        ports=[
+            AtomPort(name="processed_hb", direction="in", schema="ProcessedHb"),
+            AtomPort(name="qc", direction="out", schema="WindowQC"),
+        ],
+        tags=["vendor_processed_hb", "qc"],
+        implementation_module="fnirs_flow.execution.processed_hb_handlers",
+        implementation_callable="evaluate_processed_hb_window_qc_handler",
+    ),
+    MethodAtomTemplate(
+        template_id="aggregate_window_modality_availability",
+        name="Aggregate Window Availability",
+        category=MethodAtomCategory.VALIDATION,
+        atom_type="window_availability",
+        operation="aggregate_window_modality_availability",
+        default_config={"min_valid_channel_fraction": 0.5},
+        ports=[
+            AtomPort(name="qc", direction="in", schema="WindowQC"),
+            AtomPort(name="availability", direction="out", schema="WindowAvailability"),
+        ],
+        tags=["vendor_processed_hb", "qc"],
+        implementation_module="fnirs_flow.execution.processed_hb_handlers",
+        implementation_callable="aggregate_window_modality_availability_handler",
+    ),
+    MethodAtomTemplate(
+        template_id="extract_processed_hb_channel_window_features",
+        name="Extract Channel Window Features",
+        category=MethodAtomCategory.ANALYSIS,
+        atom_type="channel_window_features",
+        operation="extract_processed_hb_channel_window_features",
+        default_config={
+            "feature_names": ["mean", "sd", "median", "iqr", "min", "max", "linear_slope", "auc_abs_signal"]
+        },
+        ports=[
+            AtomPort(name="processed_hb", direction="in", schema="ProcessedHb"),
+            AtomPort(name="features", direction="out", schema="ChannelWindowFeatures"),
+        ],
+        tags=["vendor_processed_hb", "features"],
+        implementation_module="fnirs_flow.execution.processed_hb_handlers",
+        implementation_callable="extract_processed_hb_channel_window_features_handler",
+    ),
+    MethodAtomTemplate(
+        template_id="freeze_processed_hb_feature_artifacts",
+        name="Freeze Processed-Hb Feature Artifacts",
+        category=MethodAtomCategory.OUTPUT,
+        atom_type="feature_freeze",
+        operation="freeze_processed_hb_feature_artifacts",
+        default_config={"approval_status": "pending"},
+        ports=[
+            AtomPort(name="artifacts", direction="in", schema="Artifacts"),
+            AtomPort(name="freeze_manifest", direction="out", schema="FeatureFreezeManifest"),
+        ],
+        tags=["vendor_processed_hb", "freeze"],
+        implementation_module="fnirs_flow.execution.processed_hb_handlers",
+        implementation_callable="freeze_processed_hb_feature_artifacts_handler",
+    ),
+    MethodAtomTemplate(
+        template_id="write_processed_hb_ml_derivatives",
+        name="Write Processed-Hb ML Derivatives",
+        category=MethodAtomCategory.OUTPUT,
+        atom_type="ml_derivatives",
+        operation="write_processed_hb_ml_derivatives",
+        default_config={},
+        ports=[
+            AtomPort(name="features", direction="in", schema="ChannelWindowFeatures"),
+            AtomPort(name="derivatives", direction="out", schema="ProcessedHbDerivatives"),
+        ],
+        tags=["vendor_processed_hb", "derivatives"],
+        implementation_module="fnirs_flow.execution.processed_hb_handlers",
+        implementation_callable="write_processed_hb_ml_derivatives_handler",
+    ),
+    MethodAtomTemplate(
+        template_id="nested_grouped_regression",
+        name="Nested Grouped Regression",
+        category=MethodAtomCategory.ANALYSIS,
+        atom_type="nested_grouped_regression",
+        operation="nested_grouped_regression",
+        default_config={"inner_folds": 5, "preprocessing_in_fold": True},
+        ports=[
+            AtomPort(name="features", direction="in", schema="FeatureMatrix"),
+            AtomPort(name="predictions", direction="out", schema="OOFPredictions"),
+        ],
+        tags=["vendor_processed_hb", "machine_learning", "loso"],
+        implementation_module="fnirs_flow.execution.processed_hb_handlers",
+        implementation_callable="nested_grouped_regression_handler",
+    ),
+    MethodAtomTemplate(
+        template_id="validate_information_boundary",
+        name="Validate Information Boundary",
+        category=MethodAtomCategory.VALIDATION,
+        atom_type="information_boundary",
+        operation="validate_information_boundary",
+        default_config={},
+        ports=[
+            AtomPort(name="features", direction="in", schema="FeatureColumns"),
+            AtomPort(name="validated", direction="out", schema="FeatureColumns"),
+        ],
+        tags=["vendor_processed_hb", "leakage"],
+        implementation_module="fnirs_flow.execution.processed_hb_handlers",
+        implementation_callable="validate_information_boundary_handler",
+    ),
+    MethodAtomTemplate(
+        template_id="run_continuous_vas_models",
+        name="Continuous VAS M0/M3/M0-AR/M4",
+        category=MethodAtomCategory.ANALYSIS,
+        atom_type="continuous_vas_models",
+        operation="run_continuous_vas_models",
+        default_config={"inner_folds": 5, "n_permutations": 10000, "n_bootstrap": 2000},
+        ports=[
+            AtomPort(name="features", direction="in", schema="FeatureMatrix"),
+            AtomPort(name="predictions", direction="out", schema="OOFPredictions"),
+        ],
+        tags=["vendor_processed_hb", "continuous_vas", "m3", "m4", "loso"],
+        implementation_module="fnirs_flow.execution.processed_hb_handlers",
+        implementation_callable="run_continuous_vas_models_handler",
+    ),
+]
 
+ALL_NODE_TEMPLATES.extend(
+    [
+        PARTICIPANT_TABLE_INPUT,
+        PARTICIPANT_METADATA_VALIDATE,
+        GROUP_DESIGN_MATRIX,
+        PARTICIPANT_LABEL_PROJECTION,
+        PARTICIPANT_SITE_PROJECTION,
+        OBSERVATION_PAIRING_PROJECTION,
+        *PROCESSED_HB_V130_TEMPLATES,
+    ]
+)
+
+# Rebuild the legacy exported list from declarations so newly declared templates
+# are registered without also editing a second, error-prone manual list.
+ALL_NODE_TEMPLATES[:] = discover_method_atom_templates(globals())
+ALL_NODE_TEMPLATES.extend(ACQUISITION_TEMPLATES)
 attach_common_parameter_options(ALL_NODE_TEMPLATES)

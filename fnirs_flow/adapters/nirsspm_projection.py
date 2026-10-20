@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import csv
-import hashlib
 import json
 import math
 import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from fnirs_flow.acquisition.reference_data import resolve_nirsspm_reference_dir
 
 DEFAULT_REFERENCE_DIR = Path("References") / "NIRS_SPM_v4_r1"
 DEFAULT_STAGE = "head_surface_mni_to_cortical_surface_mni"
@@ -26,6 +27,7 @@ def run_nirsspm_surface_projection_csv(
     label_column: str = "",
     head_coordinate_columns: dict[str, str] | None = None,
     reference_coordinate_columns: dict[str, str] | None = None,
+    coordinate_stage: str = "mni_head",
 ) -> dict[str, Any]:
     """Run a Python rewrite of NIRS-SPM ``projection_CS.m`` on CSV coordinates.
 
@@ -40,6 +42,11 @@ def run_nirsspm_surface_projection_csv(
     rows = _read_csv_rows(source)
     if not rows:
         raise ValueError(f"NIRS-SPM projection input CSV has no data rows: {source}")
+    if coordinate_stage != "mni_head" or any(
+        row.get("coordinate_stage", "mni_head") not in {"", "mni_head"}
+        or row.get("projection_stage") == DEFAULT_STAGE for row in rows
+    ):
+        raise ValueError("NIRS_SPM_DOUBLE_PROJECTION: only declared MNI head coordinates can be projected")
 
     headers = set(rows[0].keys())
     label_col = _select_first_existing(headers, [label_column] if label_column else [
@@ -75,7 +82,7 @@ def run_nirsspm_surface_projection_csv(
         if any(value is None for value in head_xyz):
             skipped_missing_head += 1
             continue
-        input_points.append([float(value) for value in head_xyz])
+        input_points.append([float(value) for value in head_xyz if value is not None])
         source_row_indexes.append(source_row_index)
         input_metadata.append(row)
 
@@ -85,7 +92,7 @@ def run_nirsspm_surface_projection_csv(
     projector = NirsspmSurfaceProjector.from_reference_dir(reference_dir or DEFAULT_REFERENCE_DIR)
     projected_points = projector.project_head_to_cortex(input_points)
 
-    source_sha256 = _sha256(source)
+    source_stat = source.stat()
     coordinate_set = coordinate_set_id or _first_nonempty(rows, "group_id") or source.stem
     normalized_rows: list[dict[str, Any]] = []
     distances: list[float] = []
@@ -108,19 +115,21 @@ def run_nirsspm_surface_projection_csv(
             "projected_mni_z": float(projected_xyz[2]),
             "projection_algorithm": "NIRS-SPM_v4_r1_projection_CS_python_rewrite",
             "projection_stage": DEFAULT_STAGE,
-            "source_file_sha256": source_sha256,
+            "coordinate_stage": "mni_cortex",
+            "source_file_size": source_stat.st_size,
         }
         if ref_cols is not None:
             ref_xyz = [_parse_float(source_row.get(column, "")) for column in ref_cols]
             if not any(value is None for value in ref_xyz):
-                diff = [float(projected_xyz[i]) - float(ref_xyz[i]) for i in range(3)]
+                complete_ref = [float(value) for value in ref_xyz if value is not None]
+                diff = [float(projected_xyz[i]) - complete_ref[i] for i in range(3)]
                 distance = math.sqrt(sum(value * value for value in diff))
                 distances.append(distance)
                 output_row.update(
                     {
-                        "reference_mni_x": float(ref_xyz[0]),
-                        "reference_mni_y": float(ref_xyz[1]),
-                        "reference_mni_z": float(ref_xyz[2]),
+                        "reference_mni_x": complete_ref[0],
+                        "reference_mni_y": complete_ref[1],
+                        "reference_mni_z": complete_ref[2],
                         "diff_x_atom_minus_reference": diff[0],
                         "diff_y_atom_minus_reference": diff[1],
                         "diff_z_atom_minus_reference": diff[2],
@@ -143,7 +152,8 @@ def run_nirsspm_surface_projection_csv(
         "coordinate_set_id": coordinate_set,
         "atom_id": atom_id,
         "source_file": str(source),
-        "source_file_sha256": source_sha256,
+        "source_file_size": source_stat.st_size,
+        "source_file_modified": source_stat.st_mtime_ns,
         "reference_dir": str(projector.reference_dir),
         "source_rows": len(rows),
         "projected_rows": len(normalized_rows),
@@ -193,7 +203,8 @@ def run_nirsspm_surface_projection_csv(
         "warnings": warnings,
         "provenance": {
             "source_file": str(source),
-            "source_file_sha256": source_sha256,
+            "source_file_size": source_stat.st_size,
+            "source_file_modified": source_stat.st_mtime_ns,
             "reference_dir": str(projector.reference_dir),
             "projection_algorithm": "NIRS-SPM_v4_r1_projection_CS_python_rewrite",
             "projection_stage": DEFAULT_STAGE,
@@ -260,7 +271,7 @@ def projection_bs(surface_xyz: Any, point: Any) -> Any:
     if denominator == 0:
         foot_points = np.repeat(point_array[None, :], xyz_top.shape[0], axis=0)
     else:
-        t_values = ((xyz_top - point_array) @ point_vector) / denominator
+        t_values = np.einsum("ij,j->i", xyz_top - point_array, point_vector, optimize=False) / denominator
         foot_points = point_array + t_values[:, None] * point_vector
     rod_distances = np.sqrt(np.sum((xyz_top - foot_points) ** 2, axis=1))
 
@@ -286,14 +297,7 @@ def back_projection(surface_edge_xyz: Any, point: Any) -> Any:
 
 
 def _resolve_reference_dir(reference_dir: str | Path) -> Path:
-    path = Path(reference_dir)
-    if path.exists():
-        return path
-    repo_root = Path(__file__).resolve().parents[2]
-    candidate = repo_root / path
-    if candidate.exists():
-        return candidate
-    return path
+    return resolve_nirsspm_reference_dir(reference_dir)
 
 
 def _require_numpy() -> Any:
@@ -414,14 +418,6 @@ def _summarize_distances(distances: list[float]) -> dict[str, Any]:
         "within_10mm_count": sum(value <= 10 for value in sorted_distances),
         "within_15mm_count": sum(value <= 15 for value in sorted_distances),
     }
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _safe_stem(value: str) -> str:

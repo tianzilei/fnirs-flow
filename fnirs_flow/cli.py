@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import ipaddress
 import json
-import os
+import shutil
+import subprocess
 from collections.abc import Callable
+from importlib.resources import files
 from pathlib import Path
 from typing import cast
 
@@ -22,11 +25,15 @@ def _is_loopback_host(host: str) -> bool:
 
 
 def _webui_dir() -> Path:
-    """Return the WebUI source directory for source-tree and packaged layouts."""
+    """Return the source-only WebUI directory used by explicit dev mode."""
     repo_webui = Path(__file__).resolve().parent.parent / "webui"
     if repo_webui.is_dir():
         return repo_webui
-    return Path(__file__).resolve().parent / "webui"
+    raise RuntimeError("WebUI developer sources are unavailable in this installation")
+
+
+def _packaged_webui_ready() -> bool:
+    return files("fnirs_flow.resources.webui").joinpath("dist").joinpath("index.html").is_file()
 
 
 def cmd_backends(args: argparse.Namespace) -> int:
@@ -40,7 +47,9 @@ def cmd_backends(args: argparse.Namespace) -> int:
 
     for backend_id in registry.list_all():
         is_available = registry.is_available(backend_id)
-        status = "✓ Available" if is_available else "✗ Not Available"
+        # Keep CLI status output portable across Windows code pages (for
+        # example, the default GBK console used on Chinese Windows systems).
+        status = "[OK] Available" if is_available else "[--] Not Available"
         print(f"\n{backend_id}: {status}")
 
         if is_available:
@@ -49,14 +58,14 @@ def cmd_backends(args: argparse.Namespace) -> int:
                 backend_class = registry.get(backend_id)
                 if backend_class:
                     # Try to get capabilities
-                    if hasattr(backend_class, 'capabilities'):
+                    if hasattr(backend_class, "capabilities"):
                         caps = backend_class.capabilities
                         if isinstance(caps, dict):
                             print(f"  Version: {caps.get('version', 'unknown')}")
-                            ops = caps.get('supported_operations', [])
+                            ops = caps.get("supported_operations", [])
                             if ops:
                                 print(f"  Operations: {', '.join(ops)}")
-                            limitations = caps.get('limitations', [])
+                            limitations = caps.get("limitations", [])
                             if limitations:
                                 print(f"  Limitations: {', '.join(limitations)}")
             except Exception as e:
@@ -65,8 +74,102 @@ def cmd_backends(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_split_processed_hb(args: argparse.Namespace) -> int:
+    """Split a NIRS-SPM processed-Hb TXT by channels/time and export it."""
+    from fnirs_flow.adapters.processed_hb_split import save_split_processed_hb, split_processed_hb
+    from fnirs_flow.adapters.vendor_processed_hb import parse_vendor_processed_hb
+
+    try:
+        channels = None
+        if args.channels:
+            channels = [
+                int(value.strip()) if value.strip().isdigit() else value.strip()
+                for value in args.channels.split(",")
+                if value.strip()
+            ]
+        window = (args.start, args.end) if args.start is not None or args.end is not None else None
+        if window is not None and (args.start is None or args.end is None):
+            raise ValueError("--start and --end must be supplied together")
+        data, _qc = parse_vendor_processed_hb(args.source)
+        result = split_processed_hb(data, channels=channels, time_window_s=window)
+        output = save_split_processed_hb(result, args.output, fmt=args.format)
+        print(f"Processed-Hb split written to {output}")
+        print(f"  Channels: {result.n_channels}; samples: {result.n_samples}")
+        return 0
+    except (OSError, ValueError) as exc:
+        print(f"Error: {exc}")
+        return 1
+
+
+def cmd_run_continuous_vas(args: argparse.Namespace) -> int:
+    """Run the frozen project-level M0/M3/M0-AR/M4 specification."""
+    from fnirs_flow.processed_hb import run_continuous_vas_models
+
+    try:
+        payload = json.loads(Path(args.input).read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError("continuous VAS input must be a JSON object")
+        input_path = Path(args.input)
+        input_sha256 = __import__("hashlib").sha256(input_path.read_bytes()).hexdigest()
+        git_result = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=Path(__file__).resolve().parent.parent,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        git_commit = git_result.stdout.strip() if git_result.returncode == 0 else ""
+        command_parts = [
+            "fnirs-flow",
+            "run-continuous-vas",
+            "--input",
+            input_path.name,
+            "--outdir",
+            "<output>",
+            "--inner-folds",
+            str(args.inner_folds),
+            "--n-permutations",
+            str(args.n_permutations),
+            "--n-bootstrap",
+            str(args.n_bootstrap),
+            "--random-seed",
+            str(args.random_seed),
+            "--modality-pca-variance",
+            str(args.modality_pca_variance),
+        ]
+        for flag, value in (
+            ("--feature-selection-k", args.feature_selection_k),
+            ("--minimum-gain-mae", args.minimum_gain_mae),
+            ("--gain-alpha", args.gain_alpha),
+        ):
+            if value is not None:
+                command_parts.extend([flag, str(value)])
+        result = run_continuous_vas_models(
+            **payload,
+            inner_folds=args.inner_folds,
+            n_permutations=args.n_permutations,
+            n_bootstrap=args.n_bootstrap,
+            random_seed=args.random_seed,
+            modality_pca_variance=args.modality_pca_variance,
+            feature_selection_k=args.feature_selection_k,
+            minimum_gain_mae=args.minimum_gain_mae,
+            gain_alpha=args.gain_alpha,
+            input_sha256=input_sha256,
+            git_commit=git_commit,
+            execution_command=" ".join(command_parts),
+            outdir=args.outdir,
+        )
+        print(f"Continuous VAS derivatives written to {args.outdir}")
+        print(f"  Models: {', '.join(result['model_ids'])}")
+        print(f"  Config SHA-256: {result['config_hash']}")
+        return 0
+    except (OSError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        print(f"Error: {exc}")
+        return 1
+
+
 def cmd_validate(args: argparse.Namespace) -> int:
-    from fnirs_flow.validation.api import validate_flow
+    from fnirs_flow.application.flow_use_cases import validate_flow_payload
 
     flow_path = Path(args.flow_json)
     if not flow_path.exists():
@@ -74,7 +177,7 @@ def cmd_validate(args: argparse.Namespace) -> int:
         return 1
 
     flow_dict = json.loads(flow_path.read_text(encoding="utf-8"))
-    report = validate_flow(flow_dict)
+    report = validate_flow_payload(flow_dict)
 
     if report.is_valid and not report.has_fatal_risks:
         print(f"Flow '{flow_dict.get('flow_id', 'unknown')}' passed validation.")
@@ -103,7 +206,7 @@ def cmd_validate(args: argparse.Namespace) -> int:
 
 
 def cmd_compile(args: argparse.Namespace) -> int:
-    from fnirs_flow.compiler.compiler import compile_flow
+    from fnirs_flow.application.flow_use_cases import compile_flow_payload
 
     flow_path = Path(args.flow_json)
     if not flow_path.exists():
@@ -111,12 +214,11 @@ def cmd_compile(args: argparse.Namespace) -> int:
         return 1
 
     flow_dict = json.loads(flow_path.read_text(encoding="utf-8"))
-    result = compile_flow(flow_dict, args.outdir)
+    result = compile_flow_payload(flow_dict, args.outdir)
 
     print(f"Compiled flow '{result.flow_graph.flow_id}'")
-    print(f"  Flow hash: {result.flow_hash[:16]}...")
     print(f"  Output:    {result.outdir}")
-    print(f"  Steps:     {len(result.execution_dag.nodes)}")
+    print(f"  Steps:     {len(result.execution_dag.atoms)}")
     print(f"  Layers:    {len(result.execution_dag.execution_layers)}")
     print()
     print("Generated files:")
@@ -126,15 +228,77 @@ def cmd_compile(args: argparse.Namespace) -> int:
 
 
 def cmd_discover(args: argparse.Namespace) -> int:
-    from fnirs_flow.data.discovery import discover_dataset
+    if args.dataset_id == "vendor-processed-hb":
+        from fnirs_flow.data.frozen_manifest import discover_frozen_processed_hb
+
+        manifest_root = getattr(args, "manifest_root", None)
+        if not manifest_root:
+            print("Error: vendor-processed-hb requires --manifest-root")
+            return 1
+        root = Path(manifest_root)
+        try:
+            manifest = discover_frozen_processed_hb(
+                root / "fnirs_signal_provenance.csv",
+                root / "analysis_population_manifest.csv",
+                runtime_root=getattr(args, "data_root", None),
+                events_uri=str(root / "fnirs_events.tsv"),
+                contrast_matrix_uri=str(root / "contrast_matrix.csv"),
+            )
+            compiled = Path(args.outdir) / "compiled"
+            compiled.mkdir(parents=True, exist_ok=True)
+            frozen_dir = compiled / "frozen_inputs"
+            frozen_dir.mkdir(exist_ok=True)
+            preset_resource = files("fnirs_flow.resources.presets").joinpath("vendor_processed_hb_v1.json")
+            (compiled / "processed_hb_preset.json").write_text(
+                preset_resource.read_text(encoding="utf-8"), encoding="utf-8"
+            )
+            for name in ("analysis_population_manifest.csv", "fnirs_events.tsv", "contrast_matrix.csv"):
+                shutil.copy2(root / name, frozen_dir / name)
+            portable_signal = frozen_dir / "fnirs_signal_provenance.csv"
+            with (root / "fnirs_signal_provenance.csv").open(newline="", encoding="utf-8-sig") as source:
+                signal_rows = list(csv.DictReader(source))
+                fields = list(signal_rows[0]) if signal_rows else ["fnirs_record_id", "fnirs_signal_uri"]
+            for row in signal_rows:
+                signal_value = row.get("fnirs_signal_uri") or row.get("fnirs_signal_path", "")
+                portable_uri = f"external-data://vendor-processed-hb/{Path(signal_value).name}"
+                row["fnirs_signal_uri"] = portable_uri
+                if "fnirs_signal_path" in row:
+                    row["fnirs_signal_path"] = portable_uri
+            portable_by_id = {row.get("fnirs_record_id", ""): row["fnirs_signal_uri"] for row in signal_rows}
+            for run in manifest.runs:
+                if run.fnirs_record_id in portable_by_id:
+                    run.signal_uri = portable_by_id[run.fnirs_record_id]
+            if "fnirs_signal_uri" not in fields:
+                fields.append("fnirs_signal_uri")
+            with portable_signal.open("w", newline="", encoding="utf-8") as stream:
+                writer = csv.DictWriter(stream, fieldnames=fields, extrasaction="ignore")
+                writer.writeheader()
+                writer.writerows(signal_rows)
+            manifest.signal_provenance_uri = "frozen_inputs/fnirs_signal_provenance.csv"
+            manifest.population_manifest_uri = "frozen_inputs/analysis_population_manifest.csv"
+            manifest.events_uri = "frozen_inputs/fnirs_events.tsv"
+            manifest.contrast_matrix_uri = "frozen_inputs/contrast_matrix.csv"
+            (compiled / "data_manifest.json").write_text(json.dumps(manifest.model_dump(), indent=2), encoding="utf-8")
+            print(f"Dataset '{args.dataset_id}' discovered")
+            print(f"  Runs:       {len(manifest.runs)}")
+            print(f"  Output:     {compiled}")
+            return 0
+        except (OSError, ValueError) as exc:
+            print(f"Error: {exc}")
+            return 1
+    from fnirs_flow.application.data_use_cases import discover_dataset_to_workspace
 
     try:
-        manifest = discover_dataset(args.dataset_id, args.outdir)
+        manifest = discover_dataset_to_workspace(
+            args.dataset_id,
+            args.outdir,
+            data_root=getattr(args, "data_root", None),
+        )
         compiled_dir = Path(args.outdir) / "compiled"
         print(f"Dataset '{args.dataset_id}' discovered")
         print(f"  Files:      {len(manifest.files)}")
         print(f"  Runs:       {len(manifest.subject_session_runs)}")
-        print(f"  Local root: {manifest.local_root}")
+        print(f"  Local root: {manifest.runtime_local_root or manifest.local_root}")
         print(f"  Output:     {compiled_dir}")
         if not manifest.files:
             print()
@@ -147,10 +311,40 @@ def cmd_discover(args: argparse.Namespace) -> int:
 
 
 def cmd_dry_run(args: argparse.Namespace) -> int:
-    from fnirs_flow.execution.engine import dry_run
+    compiled = Path(args.plan_dir)
+    if not (compiled / "data_manifest.json").exists() and (compiled / "compiled" / "data_manifest.json").exists():
+        compiled = compiled / "compiled"
+    manifest_path = compiled / "data_manifest.json"
+    if manifest_path.exists():
+        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if payload.get("data_branch") == "vendor_processed_hb":
+            from fnirs_flow.execution.processed_hb_pipeline import dry_run_processed_hb
+
+            result = dry_run_processed_hb(
+                compiled,
+                data_root=getattr(args, "data_root", None),
+                fnirs_record_ids=getattr(args, "fnirs_record_id", None),
+                record_pair_ids=getattr(args, "record_pair_id", None),
+            )
+            report = Path(args.outdir) / "derivatives" / "processed_hb_first_level" / "dry_run.json"
+            report.parent.mkdir(parents=True, exist_ok=True)
+            report.write_text(json.dumps(result, indent=2), encoding="utf-8")
+            print(
+                f"Processed-Hb dry-run complete: {result['counts']['eligible']} eligible of {result['counts']['total']}"
+            )
+            print(f"  Report: {report}")
+            return 0
+    from fnirs_flow.application.execution_use_cases import dry_run_compiled_project
 
     try:
-        result = dry_run(args.plan_dir, outdir=args.outdir)
+        result = dry_run_compiled_project(
+            args.plan_dir,
+            outdir=args.outdir,
+            participant_labels=getattr(args, "participant_label", []) or [],
+            session_labels=getattr(args, "session_label", []) or [],
+            task_labels=getattr(args, "task_label", []) or [],
+            run_labels=getattr(args, "run_label", []) or [],
+        )
         report_path = Path(args.outdir) / "derivatives" / "reports" / "run_report.md"
         print(f"Dry-run complete for '{args.plan_dir}'")
         print(f"  Planned runs: {result.total_runs}")
@@ -168,10 +362,31 @@ def cmd_dry_run(args: argparse.Namespace) -> int:
 
 def cmd_run(args: argparse.Namespace) -> int:
     """Execute real analysis runs via ExecutionService."""
-    from fnirs_flow.execution.service import ExecutionRequest, ExecutionService
+    compiled = Path(args.plan_dir)
+    if not (compiled / "data_manifest.json").exists() and (compiled / "compiled" / "data_manifest.json").exists():
+        compiled = compiled / "compiled"
+    manifest_path = compiled / "data_manifest.json"
+    if manifest_path.exists():
+        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if payload.get("data_branch") == "vendor_processed_hb":
+            from fnirs_flow.execution.processed_hb_pipeline import run_processed_hb
+
+            result = run_processed_hb(
+                compiled,
+                args.outdir,
+                data_root=getattr(args, "data_root", None),
+                fnirs_record_ids=getattr(args, "fnirs_record_id", None),
+                record_pair_ids=getattr(args, "record_pair_id", None),
+            )
+            print("Processed-Hb execution complete")
+            print(f"  Successful record pairs: {result['successful_record_pairs']}")
+            print(f"  Exclusions:              {result['exclusions']}")
+            print(f"  Derivatives:             {result['derivatives']}")
+            return 0 if result["exclusions"] == 0 else 1
+    from fnirs_flow.application.execution_use_cases import execute_compiled_project
+    from fnirs_flow.execution.service import ExecutionRequest
 
     try:
-        service = ExecutionService()
         request = ExecutionRequest(
             project_dir=args.plan_dir,
             outdir=args.outdir,
@@ -182,7 +397,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             run_labels=getattr(args, "run_label", []) or [],
             continue_on_failure=getattr(args, "continue_on_failure", True),
         )
-        result = service.execute(request)
+        result = execute_compiled_project(request)
 
         # Print summary
         print(f"Execution complete for '{args.plan_dir}'")
@@ -213,7 +428,10 @@ def cmd_run(args: argparse.Namespace) -> int:
                     if ar.error:
                         print(f"        Error: {ar.error}")
 
-        return 0 if result.failed_runs == 0 else 1
+        # A skipped real-data run means the requested analysis did not execute
+        # (most commonly because --data-root is missing or invalid).  Do not
+        # expose that state as a successful CLI exit.
+        return 0 if result.failed_runs == 0 and result.skipped_runs == 0 else 1
     except FileNotFoundError as e:
         print(f"Error: {e}")
         return 1
@@ -264,7 +482,7 @@ def cmd_verify_package(args: argparse.Namespace) -> int:
     from fnirs_flow.exporters.package_verifier import verify_and_print
 
     package_path = Path(args.package_path)
-    expected_profile = args.profile if hasattr(args, 'profile') else None
+    expected_profile = args.profile if hasattr(args, "profile") else None
 
     return verify_and_print(package_path, expected_profile)
 
@@ -541,10 +759,11 @@ def cmd_deps_resolve(args: argparse.Namespace) -> int:
             return 1
     else:
         # Compile the flow first
-        from fnirs_flow.compiler.compiler import compile_flow
+        from fnirs_flow.application.flow_use_cases import compile_flow_payload
+
         flow_dict = json.loads(source.read_text(encoding="utf-8"))
         outdir = source.parent / "compiled"
-        result = compile_flow(flow_dict, outdir)
+        result = compile_flow_payload(flow_dict, outdir)
         dag_path = result.outdir / "execution_dag.json"
 
     # Load DAG and resolve
@@ -559,7 +778,7 @@ def cmd_deps_resolve(args: argparse.Namespace) -> int:
     print(f"Dependency Resolution: {plan.plan_id}")
     print(f"  Status:    {plan.status.value}")
     print(f"  Flow ID:   {plan.flow_id}")
-    print(f"  Fingerprint: {plan.plan_fingerprint[:16]}...")
+    print(f"  Revision:   {plan.revision}")
     print()
     print(f"  Requirements: {len(plan.requirements)}")
     for req in plan.requirements:
@@ -616,7 +835,8 @@ def cmd_deps_install(args: argparse.Namespace) -> int:
 
     # Check if approved
     policy_manager = get_policy_manager()
-    if not policy_manager.is_approved(plan.plan_fingerprint):
+    plan_key = f"{plan.plan_id}:{plan.revision}"
+    if not policy_manager.is_approved(plan_key):
         print("Plan is not approved.")
         if plan.requires_user_approval:
             print(f"  Requirements: {len(plan.requirements)}")
@@ -626,12 +846,12 @@ def cmd_deps_install(args: argparse.Namespace) -> int:
             if confirm not in ("y", "yes"):
                 print("Installation cancelled.")
                 return 1
-        policy_manager.approve_plan(plan.plan_fingerprint)
+        policy_manager.approve_plan(plan_key)
 
     # Create approval record
     approval = ApprovalRecord(
         plan_id=plan.plan_id,
-        plan_fingerprint=plan.plan_fingerprint,
+        plan_revision=plan.revision,
         decision=InstallPolicy.APPROVED_ONCE,
     )
 
@@ -668,7 +888,7 @@ def cmd_deps_status(args: argparse.Namespace) -> int:
                 print(f"Dependency Plan: {plan_id}")
                 print(f"  Status:      {data.get('status', 'unknown')}")
                 print(f"  Flow ID:     {data.get('flow_id', 'unknown')}")
-                print(f"  Fingerprint: {data.get('plan_fingerprint', '')[:16]}...")
+                print(f"  Revision:    {data.get('revision', 1)}")
                 print(f"  Requirements: {len(data.get('requirements', []))}")
                 print(f"  Requires approval: {data.get('requires_user_approval', False)}")
                 print(f"  Network required: {data.get('network_required', False)}")
@@ -705,7 +925,7 @@ def cmd_deps_env_list(args: argparse.Namespace) -> int:
         print(f"  {env['environment_id']}")
         print(f"    Status:  {env['status']}")
         print(f"    Path:    {env['path']}")
-        if env.get('created_at'):
+        if env.get("created_at"):
             print(f"    Created: {env['created_at']}")
         print()
 
@@ -720,7 +940,7 @@ def cmd_deps_env_remove(args: argparse.Namespace) -> int:
     parts = environment_id.split("/", 1)
     if len(parts) != 2:
         print(f"Error: Invalid environment_id format: {environment_id}")
-        print("Expected format: profile_id/lock_fingerprint")
+        print("Expected format: profile_id/environment_revision")
         return 1
 
     orchestrator = get_installation_orchestrator()
@@ -740,10 +960,11 @@ def cmd_webui(args: argparse.Namespace) -> int:
         import uvicorn
 
         from fnirs_flow.api.app import app
+        from fnirs_flow.settings import settings
 
         host = args.host or "127.0.0.1"
         port = args.port
-        if not _is_loopback_host(host) and not os.environ.get("FNIRS_API_KEY"):
+        if not _is_loopback_host(host) and not settings.api_key:
             print("Error: binding WebUI to a non-localhost host requires FNIRS_API_KEY.")
             print("Set FNIRS_API_KEY or use --host 127.0.0.1 for local-only access.")
             return 1
@@ -777,19 +998,10 @@ def cmd_webui(args: argparse.Namespace) -> int:
                 vite_proc.wait(timeout=5)
         else:
             # Production mode: serve built frontend from FastAPI
-            webui_dir = _webui_dir()
-            dist_dir = webui_dir / "dist"
-            if not dist_dir.exists():
-                print("Frontend not built. Building now...")
-                import subprocess
-                import sys
-
-                if not (webui_dir / "node_modules").exists():
-                    print("Installing frontend dependencies...")
-                    subprocess.run(["npm", "install"], cwd=webui_dir, check=True)
-                print("Building frontend...")
-                subprocess.run(["npm", "run", "build"], cwd=webui_dir, check=True)
-                print()
+            if not _packaged_webui_ready():
+                print("Error: packaged WebUI assets are missing from this installation.")
+                print("Reinstall fnirs-flow; npm/Vite are only invoked with --dev.")
+                return 1
 
             print(f"Starting fnirs-flow WebUI on http://{host}:{port}")
             print("Press Ctrl+C to stop")
@@ -830,6 +1042,56 @@ def cmd_rerun(args: argparse.Namespace) -> int:
         return 1
 
 
+def cmd_processed_hb_acceptance(args: argparse.Namespace) -> int:
+    from fnirs_flow.execution.processed_hb_acceptance import write_processed_hb_acceptance_report
+
+    target = write_processed_hb_acceptance_report(
+        args.project_dir,
+        args.output,
+        frozen_root=args.frozen_root,
+        package_path=args.package_path,
+    )
+    report = json.loads(target.read_text(encoding="utf-8"))
+    print(f"Processed-Hb acceptance report: {target}")
+    print(f"  Status:        {report['status']}")
+    print(f"  Release ready: {report['release_ready']}")
+    for blocker in report["blocked"]:
+        print(f"  Blocked:       {blocker['reason_code']}")
+    return 0 if report["release_ready"] else 2
+
+
+def cmd_run_fixed_event_processed_hb(args: argparse.Namespace) -> int:
+    """Run the standalone manifest-driven processed-Hb analysis."""
+    from fnirs_flow.processed_hb.pipeline import run_fixed_event_processed_hb_analysis
+
+    try:
+        summary = run_fixed_event_processed_hb_analysis(
+            provenance_csv=args.provenance,
+            population_csv=args.population,
+            events_tsv=args.events,
+            contrast_csv=args.contrasts,
+            outdir=args.outdir,
+            analysis_version=args.analysis_version,
+            solver=args.solver,
+            drift_order=args.drift_order,
+            condition_number_limit=args.condition_number_limit,
+            include_ineligible=args.include_ineligible,
+            record_ids=args.record_id,
+            max_records=args.max_records,
+            write_design_matrices=args.write_design_matrices,
+            overwrite=args.overwrite,
+        )
+    except (FileNotFoundError, FileExistsError, ValueError) as exc:
+        print(f"Error: {exc}")
+        return 1
+
+    output = Path(args.outdir).expanduser().resolve()
+    print("Processed-Hb analysis complete")
+    print(f"  Counts: {json.dumps(summary['counts'], sort_keys=True)}")
+    print(f"  Output: {output}")
+    return 0 if summary["counts"]["failed_records"] == 0 else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="fnirs-flow",
@@ -850,11 +1112,20 @@ def main(argv: list[str] | None = None) -> int:
     p_discover = subparsers.add_parser("discover", help="Discover a public dataset")
     p_discover.add_argument("dataset_id", help="Dataset identifier")
     p_discover.add_argument("--outdir", required=True, help="Output directory")
+    p_discover.add_argument("--data-root", help="Local root directory for BIDS-NIRS data")
+    p_discover.add_argument("--manifest-root", help="Directory containing frozen processed-Hb CSV/TSV inputs")
     p_discover.set_defaults(func=cmd_discover)
 
     p_dryrun = subparsers.add_parser("dry-run", help="Dry-run a compiled plan")
     p_dryrun.add_argument("plan_dir", help="Directory with compiled plan (or parent dir)")
     p_dryrun.add_argument("--outdir", required=True, help="Output directory")
+    p_dryrun.add_argument("--participant-label", nargs="*", help="Filter by participant label")
+    p_dryrun.add_argument("--session-label", nargs="*", help="Filter by session label")
+    p_dryrun.add_argument("--task-label", nargs="*", help="Filter by task label")
+    p_dryrun.add_argument("--run-label", nargs="*", help="Filter by run label")
+    p_dryrun.add_argument("--data-root", help="Local root for processed-Hb signal binding")
+    p_dryrun.add_argument("--fnirs-record-id", nargs="*", help="Filter exact frozen fNIRS record IDs")
+    p_dryrun.add_argument("--record-pair-id", nargs="*", help="Filter exact frozen record-pair IDs")
     p_dryrun.set_defaults(func=cmd_dry_run)
 
     p_run = subparsers.add_parser("run", help="Execute analysis runs via adapter")
@@ -865,6 +1136,8 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--session-label", nargs="*", help="Filter by session label")
     p_run.add_argument("--task-label", nargs="*", help="Filter by task label")
     p_run.add_argument("--run-label", nargs="*", help="Filter by run label")
+    p_run.add_argument("--fnirs-record-id", nargs="*", help="Filter exact frozen fNIRS record IDs")
+    p_run.add_argument("--record-pair-id", nargs="*", help="Filter exact frozen record-pair IDs")
     p_run.add_argument(
         "--continue-on-failure",
         action=argparse.BooleanOptionalAction,
@@ -919,6 +1192,88 @@ def main(argv: list[str] | None = None) -> int:
         help="Continue on failure (default: True)",
     )
     p_rerun.set_defaults(func=cmd_rerun)
+
+    p_acceptance = subparsers.add_parser(
+        "processed-hb-acceptance", help="Write machine-readable processed-Hb release acceptance evidence"
+    )
+    p_acceptance.add_argument("project_dir", help="Project or imported package directory")
+    p_acceptance.add_argument("--output", required=True, help="Acceptance JSON output path")
+    p_acceptance.add_argument("--frozen-root", help="Directory containing the four external frozen inputs")
+    p_acceptance.add_argument("--package-path", help="Optional reproducibility package to audit")
+    p_acceptance.set_defaults(func=cmd_processed_hb_acceptance)
+
+    fixed_event_pipeline = Path(__file__).resolve().parent / "processed_hb" / "pipeline.py"
+    if fixed_event_pipeline.is_file():
+        p_processed_hb = subparsers.add_parser(
+            "run-processed-hb",
+            help="Run the development-only fixed-event processed-Hb analysis",
+        )
+        p_processed_hb.add_argument("--provenance", required=True, help="Frozen signal-provenance CSV")
+        p_processed_hb.add_argument("--population", required=True, help="Frozen analysis-population CSV")
+        p_processed_hb.add_argument("--events", required=True, help="Frozen events TSV")
+        p_processed_hb.add_argument("--contrasts", help="Optional frozen contrast-matrix CSV")
+        p_processed_hb.add_argument("--outdir", required=True, help="Output directory")
+        p_processed_hb.add_argument("--analysis-version", default="processed_hb_v1", help="Analysis version label")
+        p_processed_hb.add_argument(
+            "--solver",
+            choices=["ols", "ar1", "ar1_irls"],
+            default="ar1_irls",
+            help="First-level solver (default: ar1_irls)",
+        )
+        p_processed_hb.add_argument("--drift-order", type=int, default=2, help="Polynomial drift order (default: 2)")
+        p_processed_hb.add_argument(
+            "--condition-number-limit",
+            type=float,
+            default=1e8,
+            help="Maximum accepted design condition number (default: 1e8)",
+        )
+        p_processed_hb.add_argument(
+            "--record-id",
+            action="append",
+            help="Exact fNIRS record or record-pair ID; may be repeated",
+        )
+        p_processed_hb.add_argument("--max-records", type=int, help="Maximum number of selected records")
+        p_processed_hb.add_argument(
+            "--include-ineligible",
+            action="store_true",
+            help="Include records that fail frozen eligibility gates",
+        )
+        p_processed_hb.add_argument(
+            "--no-design-matrices",
+            action="store_false",
+            dest="write_design_matrices",
+            help="Do not write per-record design matrices",
+        )
+        p_processed_hb.add_argument("--overwrite", action="store_true", help="Replace known outputs in the target")
+        p_processed_hb.set_defaults(func=cmd_run_fixed_event_processed_hb)
+
+    p_continuous_vas = subparsers.add_parser(
+        "run-continuous-vas",
+        help="Run leakage-safe continuous VAS M0/M3/M0-AR/M4 nested LOSO models",
+    )
+    p_continuous_vas.add_argument(
+        "--input",
+        required=True,
+        help="Frozen JSON matrices, schemas, record IDs, windows, targets and evaluation-mask provenance",
+    )
+    p_continuous_vas.add_argument("--outdir", required=True, help="Output derivative directory")
+    p_continuous_vas.add_argument("--inner-folds", type=int, default=5)
+    p_continuous_vas.add_argument("--n-permutations", type=int, default=10000)
+    p_continuous_vas.add_argument("--n-bootstrap", type=int, default=2000)
+    p_continuous_vas.add_argument("--random-seed", type=int, default=0)
+    p_continuous_vas.add_argument("--modality-pca-variance", type=float, default=0.95)
+    p_continuous_vas.add_argument("--feature-selection-k", type=int)
+    p_continuous_vas.add_argument(
+        "--minimum-gain-mae",
+        type=float,
+        help="Frozen minimum MAE improvement required before reporting supported gain",
+    )
+    p_continuous_vas.add_argument(
+        "--gain-alpha",
+        type=float,
+        help="Frozen paired-permutation alpha required before reporting supported gain",
+    )
+    p_continuous_vas.set_defaults(func=cmd_run_continuous_vas)
 
     # Backend adapter commands
     p_import_h3 = subparsers.add_parser(
@@ -1010,6 +1365,22 @@ def main(argv: list[str] | None = None) -> int:
     p_backends = subparsers.add_parser("backends", help="Show backend status and capabilities")
     p_backends.set_defaults(func=cmd_backends)
 
+    p_split = subparsers.add_parser(
+        "split-processed-hb",
+        help="Split a NIRS-SPM processed-Hb TXT by channels/time and export it",
+    )
+    p_split.add_argument("source", help="Input NIRS-SPM processed-Hb TXT file")
+    p_split.add_argument("--output", "-o", required=True, help="Output path")
+    p_split.add_argument(
+        "--format",
+        choices=["csv", "tsv", "txt", "json", "npz"],
+        help="Output format (defaults to extension)",
+    )
+    p_split.add_argument("--channels", help="Comma-separated channel numbers or names (e.g. 1,3,ch- 7)")
+    p_split.add_argument("--start", type=float, help="Inclusive start time in seconds")
+    p_split.add_argument("--end", type=float, help="Inclusive end time in seconds")
+    p_split.set_defaults(func=cmd_split_processed_hb)
+
     # Dependency management commands (§9.2)
     p_deps = subparsers.add_parser("deps", help="Dependency management commands")
     deps_subparsers = p_deps.add_subparsers(dest="deps_command", help="Dependency commands")
@@ -1035,7 +1406,7 @@ def main(argv: list[str] | None = None) -> int:
     p_env_list = env_subparsers.add_parser("list", help="List all environments")
     p_env_list.set_defaults(func=cmd_deps_env_list)
     p_env_remove = env_subparsers.add_parser("remove", help="Remove an environment")
-    p_env_remove.add_argument("environment_id", help="Environment ID (profile_id/lock_fingerprint)")
+    p_env_remove.add_argument("environment_id", help="Environment ID (profile_id/environment_revision)")
     p_env_remove.set_defaults(func=cmd_deps_env_remove)
 
     # Legacy aliases (backward compatibility)
@@ -1051,6 +1422,7 @@ def main(argv: list[str] | None = None) -> int:
     p_discover_legacy = subparsers.add_parser("discover-dataset", help="[Deprecated] Use 'discover'")
     p_discover_legacy.add_argument("dataset_id", help="Dataset identifier")
     p_discover_legacy.add_argument("--outdir", required=True, help="Output directory")
+    p_discover_legacy.add_argument("--data-root", help="Local root directory for BIDS-NIRS data")
     p_discover_legacy.set_defaults(func=cmd_discover)
 
     args = parser.parse_args(argv)

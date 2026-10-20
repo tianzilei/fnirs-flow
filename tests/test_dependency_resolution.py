@@ -17,6 +17,34 @@ import sys
 import pytest
 
 
+@pytest.mark.parametrize("python_minor,numpy_version", [(10, "1.26.4"), (11, "2.2.6"), (12, "2.2.6"), (13, "2.2.6")])
+def test_mne_profile_selects_requirements_for_python(monkeypatch, python_minor, numpy_version):
+    import fnirs_flow.dependencies.resolver as module
+
+    versions = {"mne": "1.12.1", "mne-nirs": "0.7.0", "numpy": numpy_version}
+    monkeypatch.setattr(module.sys, "version_info", (3, python_minor, 0))
+    monkeypatch.setattr(module.importlib.metadata, "version", versions.__getitem__)
+    monkeypatch.setattr(module.importlib.util, "find_spec", lambda name: object())
+    plan = module.DependencyResolver().resolve({"atoms": [{"atom_id": "read", "backend_id": "mne_nirs"}]})
+    requirements = {item.package.distribution: item for item in plan.requirements}
+    assert len(plan.requirements) == 3
+    assert requirements["numpy"].status == module.RequirementStatus.SATISFIED
+    assert requirements["mne"].status == module.RequirementStatus.SATISFIED
+    assert "<1.13" in requirements["mne"].package.version_specifier
+
+
+def test_mne_profile_rejects_unverified_snirf_reader(monkeypatch):
+    import fnirs_flow.dependencies.resolver as module
+
+    versions = {"mne": "1.13.2", "mne-nirs": "0.7.0", "numpy": "2.2.6"}
+    monkeypatch.setattr(module.sys, "version_info", (3, 12, 0))
+    monkeypatch.setattr(module.importlib.metadata, "version", versions.__getitem__)
+    monkeypatch.setattr(module.importlib.util, "find_spec", lambda name: object())
+    plan = module.DependencyResolver().resolve({"atoms": [{"atom_id": "read", "backend_id": "mne_nirs"}]})
+    requirement = next(item for item in plan.requirements if item.package.distribution == "mne")
+    assert requirement.status == module.RequirementStatus.INCOMPATIBLE_VERSION
+
+
 @pytest.mark.core
 class TestDependencyModels:
     """Test dependency data models (§15.1)."""
@@ -68,13 +96,10 @@ class TestDependencyModels:
             probe_module="test.probe",
         )
 
-        fp1 = profile.fingerprint()
-        fp2 = profile.fingerprint()
-        assert fp1 == fp2
-        assert len(fp1) == 64  # SHA-256 hex
+        assert profile.model_dump() == profile.model_copy().model_dump()
 
-    def test_dependency_plan_fingerprint_stable(self):
-        """Verify plan fingerprint is deterministic."""
+    def test_dependency_plan_revision_is_explicit(self):
+        """Verify dependency plans carry an explicit revision."""
         from fnirs_flow.dependencies.models import (
             DependencyPlan,
             PackageRequirement,
@@ -100,9 +125,7 @@ class TestDependencyModels:
             affected_atoms={"test-1.0": ["atom1"]},
         )
 
-        fp1 = plan.compute_fingerprint()
-        fp2 = plan.compute_fingerprint()
-        assert fp1 == fp2
+        assert plan.revision == 1
 
     def test_dependency_plan_is_satisfied(self):
         """Verify is_satisfied() correctly checks all requirements."""
@@ -179,7 +202,7 @@ class TestDependencyProfileRegistry:
         assert profile is not None
         assert profile.backend_id == "cedalion"
         assert profile.python_requires == ">=3.11,<3.13"
-        assert len(profile.packages) == 1
+        assert len(profile.packages) == 3
         assert profile.packages[0].distribution == "cedalion"
         assert profile.packages[0].version_specifier == "==26.5.1"
         assert "snirf_read" in profile.capabilities
@@ -299,13 +322,13 @@ class TestDependencyResolver:
 
         # Should have requirements for mne and mne-nirs
         assert len(plan.requirements) > 0
-        # Plan should have fingerprint
-        assert len(plan.plan_fingerprint) == 64
+        assert plan.revision == 1
 
     def test_resolve_cedalion_flow_without_cedalion(self):
         """Verify Cedalion Flow returns approval_required when Cedalion missing.
 
-        §15.2: 无 Cedalion 环境解析 Cedalion Flow，返回 approval_required
+        §15.2: Resolving a Cedalion Flow without a Cedalion environment returns
+        approval_required.
         """
         from fnirs_flow.dependencies.resolver import resolve_dependencies
 
@@ -333,7 +356,8 @@ class TestDependencyResolver:
     def test_resolver_never_imports_cedalion(self):
         """Verify resolver never imports cedalion.
 
-        §6: resolving 不得联网，也不得导入大型科学后端
+        §6: resolving must not access the network or import heavyweight
+        scientific backends.
         §15.3: assert "cedalion" not in sys.modules
         """
         # Remove cedalion from sys.modules if present
@@ -475,14 +499,15 @@ class TestProvenance:
 class TestNoBackendImportOnModuleLoad:
     """Verify that importing fnirs_flow modules does not import backends.
 
-    §15.3: Core 测试不需要 Cedalion
+    §15.3: Core tests do not require Cedalion.
     §15.3: assert "cedalion" not in sys.modules
     """
 
     def test_backend_registry_no_eager_import(self):
         """Verify backend registry doesn't eagerly import adapter classes.
 
-        §7.1: 注册表保存字符串入口点，不在注册时执行 import_module()
+        §7.1: The registry stores string entry points and does not call
+        import_module() during registration.
         """
         # Remove cedalion from sys.modules if present
         cedalion_keys = [k for k in sys.modules if k.startswith("cedalion")]
@@ -516,7 +541,8 @@ class TestNoBackendImportOnModuleLoad:
     def test_compiler_no_cedalion_import(self, tmp_path):
         """Verify compiler doesn't import cedalion.
 
-        §15.3: 非 Cedalion Flow 的编译不因 Cedalion profile 增加而明显上升
+        §15.3: Compiling a non-Cedalion Flow does not become noticeably slower
+        because a Cedalion profile exists.
         """
         # Remove cedalion from sys.modules if present
         cedalion_keys = [k for k in sys.modules if k.startswith("cedalion")]

@@ -18,6 +18,7 @@ dist/
 build/
 
 # Virtual environments
+.deps-full/
 .venv/
 .venv*/
 venv/
@@ -37,6 +38,7 @@ env/
 outputs/*
 !outputs/methodatom_library/
 *.html
+!webui/index.html
 *.htm
 *.xml
 *.pdf
@@ -55,6 +57,7 @@ pubmed_*.csv
 
 # Logs and temporary files
 *.log
+python-licenses.json
 *.tmp
 *.bak
 .tmp/
@@ -66,7 +69,15 @@ pubmed_*.csv
 # Node.js
 webui/node_modules/
 webui/dist/
+!fnirs_flow/resources/
+!fnirs_flow/resources/**
+# Re-apply generated/platform exclusions after unignoring packaged resources.
+fnirs_flow/resources/**/__pycache__/
+fnirs_flow/resources/**/*.py[cod]
+fnirs_flow/resources/**/._*
+fnirs_flow/resources/**/.DS_Store
 webui/.vite/
+webui/.e2e-state/
 webui/test-results/
 webui/playwright-report/
 

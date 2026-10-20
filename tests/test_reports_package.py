@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import warnings
 import zipfile
@@ -24,13 +25,13 @@ class TestReports:
             "name": "Test Flow",
             "description": "A test flow",
             "flow_hash": "abc123def456",
-            "preprocessing_chain": [
-                {"step_id": "od", "type": "optical_density", "parameters": {}},
+            "preprocessing_atoms": [
+                {"atom_id": "od", "atom_type": "optical_density", "parameters": {}},
             ],
-            "analysis_chain": [
+            "analysis_atoms": [
                 {
-                    "step_id": "glm",
-                    "type": "first_level_glm",
+                    "atom_id": "glm",
+                    "atom_type": "first_level_glm",
                     "parameters": {"hrf_model": "canonical"},
                 },
             ],
@@ -97,6 +98,72 @@ class TestPackageExportImport:
         assert len(result["extracted_files"]) > 0
         assert (import_dir / "plan.json").exists()
 
+    def test_package_copies_and_quarantines_local_atom_definition(self, tmp_path):
+        outdir = tmp_path / "local-atom-output"
+        atom_dir = outdir / "method_atoms"
+        atom_dir.mkdir(parents=True)
+        definition = {"template_id": "local_known_op", "operation": "optical_density"}
+        definition_bytes = json.dumps(definition, sort_keys=True).encode("utf-8")
+        definition_name = "local_known_op.json"
+        (atom_dir / definition_name).write_bytes(definition_bytes)
+        (outdir / "plan.json").write_text(
+            json.dumps(
+                {
+                    "preprocessing_atoms": [
+                        {
+                            "atom_id": "local-1",
+                            "operation": "optical_density",
+                            "origin": "imported",
+                            "execution_trust_level": "imported_custom",
+                            "security_status": "quarantined",
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        (outdir / "flow.json").write_text(
+            json.dumps({"flow_atoms": [{"id": "local-1", "security_status": "trusted"}]}),
+            encoding="utf-8",
+        )
+        (outdir / "execution_dag.json").write_text(
+            json.dumps({"atoms": [{"atom_id": "local-1", "security_status": "trusted"}]}),
+            encoding="utf-8",
+        )
+        (outdir / "method_atom_manifest.json").write_text(
+            json.dumps(
+                {
+                    "embedded_local_atoms": [
+                        {
+                            "template_id": "local_known_op",
+                            "path": f"method_atoms/{definition_name}",
+                            "sha256": hashlib.sha256(definition_bytes).hexdigest(),
+                        }
+                    ],
+                    "atoms": [{"atom_id": "local-1", "security_status": "trusted"}],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        package = tmp_path / "local.fnirsflow.zip"
+        export_package(outdir, package, profile_id="submission_package")
+        with zipfile.ZipFile(package) as archive:
+            assert "method_atom_manifest.json" in archive.namelist()
+            assert archive.read(f"method_atoms/{definition_name}") == definition_bytes
+
+        imported = tmp_path / "local-imported"
+        result = import_package(package, imported)
+        imported_plan = json.loads((imported / "plan.json").read_text(encoding="utf-8"))
+        imported_flow = json.loads((imported / "flow.json").read_text(encoding="utf-8"))
+        imported_manifest = json.loads(
+            (imported / "method_atom_manifest.json").read_text(encoding="utf-8")
+        )
+        assert result["quarantined_atoms"] == ["local-1"]
+        assert imported_plan["preprocessing_atoms"][0]["security_status"] == "quarantined"
+        assert imported_flow["flow_atoms"][0]["security_status"] == "quarantined"
+        assert imported_manifest["atoms"][0]["security_status"] == "quarantined"
+
     def test_fork_package_ignores_macos_metadata_sidecars(self, tmp_path):
         package_dir = tmp_path / "imported"
         package_dir.mkdir()
@@ -131,6 +198,24 @@ class TestPackageExportImport:
 
         with pytest.raises(ValueError, match="duplicate paths"):
             import_package(pkg_path, tmp_path / "imported")
+
+    def test_import_package_rejects_machine_local_paths_before_extraction(self, tmp_path):
+        pkg_path = tmp_path / "local-path.fnirsflow.zip"
+        with zipfile.ZipFile(pkg_path, "w") as archive:
+            archive.writestr("plan.json", "{}")
+            archive.writestr(
+                "data_manifest.json",
+                json.dumps({"local_root": "C:\\Users\\analyst\\dataset"}),
+            )
+
+        import_dir = tmp_path / "imported"
+        with pytest.raises(
+            ValueError,
+            match=r"Machine-local absolute path in data_manifest\.json: \$\.local_root",
+        ):
+            import_package(pkg_path, import_dir)
+
+        assert not (import_dir / "plan.json").exists()
 
     def test_import_with_relink(self, tmp_path):
         outdir = self._setup_output_dir(tmp_path)
@@ -231,6 +316,9 @@ class TestPackageExportImport:
         (outdir / "compiled" / "execution_dag.json").write_text("{}", encoding="utf-8")
         (outdir / "compiled" / "artifact_manifest.json").write_text('{"scope":"compile"}', encoding="utf-8")
         (outdir / "logs" / "artifact_manifest.json").write_text('{"scope":"runtime"}', encoding="utf-8")
+        (outdir / "logs" / "execution_summary.json").write_text(
+            '{"successful_runs":1,"failed_runs":0}', encoding="utf-8"
+        )
         result_path = outdir / "derivatives" / "channel" / "result.csv"
         result_path.write_text("beta\n1.0\n", encoding="utf-8")
         package = tmp_path / "runtime.fnirsflow.zip"
@@ -239,6 +327,7 @@ class TestPackageExportImport:
 
         with zipfile.ZipFile(package) as archive:
             assert json.loads(archive.read("artifact_manifest.json"))["scope"] == "runtime"
+            assert json.loads(archive.read("execution_summary.json"))["successful_runs"] == 1
             assert "derivatives/channel/result.csv" in archive.namelist()
 
     def test_reproducibility_package_includes_group_metadata_artifacts(self, tmp_path):

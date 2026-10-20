@@ -19,14 +19,22 @@ Included content:
 - Public source directories: `config/`, `configs/`, `fnirs_flow/`, `schemas/`,
   and `tests/`
 - WebUI release source: selected `webui/` package metadata, Vite/TypeScript
-  configuration, `webui/src/`, and `webui/e2e/`
+  configuration, `webui/src/`, `webui/tests/`, `webui/e2e/`, and the explicit
+  `webui/scripts/run-playwright.mjs` runner used by `npm run test:e2e`
+- Prebuilt WebUI runtime assets under `fnirs_flow/resources/webui/dist/`, which
+  are required for wheel packaging and API static serving
 - Public documentation: `docs/README.md`,
   `docs/specs/fnirs_flow_public_api.md`,
   `docs/specs/method_atom_parameter_ui_contract.md`,
   `docs/specs/package_profile_spec.md`, and
-  `docs/specs/mvp_task_glm_acceptance_checklist.md`
+  `docs/specs/mvp_task_glm_acceptance_checklist.md`, and
+  `docs/specs/vendor_processed_hb_analysis.md`
 - Public scripts listed in `PUBLIC_SCRIPT_FILES` inside
   `scripts/sync_public_release.py`
+- Public CI and release tools listed in `PUBLIC_TOOL_FILES` inside
+  `scripts/sync_public_release.py`
+- Generated OpenAPI contract `generated/openapi.json`, used to verify the
+  checked-in WebUI API types
 - Generated release metadata: `PUBLIC_RELEASE.md` and
   `PUBLIC_RELEASE_MANIFEST.json`
 
@@ -35,12 +43,53 @@ Excluded content must never be present in the public repository:
 - `.agents/`, `.mimocode/`, `.tmp/`
 - `References/`, `Sample/`, `audit/`
 - `docs/literature/`, `docs/manuscript/`
+- Development-only evidence-output and release-readiness tests whose required
+  `outputs/` artifacts and internal audit tools are intentionally excluded
+- Development-only real-data benchmark scripts, dataset-specific golden-path
+  configurations, and their integration/regression tests are intentionally
+  excluded; public examples and tests must use synthetic or domain-neutral data
+- Development CI governance tests; the public repository owns and validates
+  its preserved `.github/` policy independently
 - `legacy/`, `outputs/`
 - caches, virtual environments, build artifacts, logs, backups, and platform
   metadata files
 
 The public repository owns `.git/`, `.github/`, and `.gitattributes`; a clean
 sync preserves these paths.
+
+The public repository does not ship hosted CI/CD workflows. Maintainers run
+the documented validation commands locally and publish verified release
+artifacts manually. Other repository-owned configuration under `.github/` may
+be retained.
+
+## Language Policy
+
+The public repository uses English for all documentation and code comments.
+Public Markdown, reStructuredText, inline comments, block comments, and
+docstrings must not introduce Chinese text. If upstream private notes contain
+Chinese descriptions, translate them to clear English before syncing or
+committing the public repository.
+
+## Generic Naming Policy
+
+The public package is a general-purpose fNIRS analysis system. Public paths,
+identifiers, configuration values, examples, documentation, comments,
+docstrings, bundled evidence, generated assets, and user-facing strings must
+not contain names tied to a particular research project, dataset, intervention,
+condition sequence, clinical indication, or local analysis freeze.
+
+`scripts/sync_public_release.py` applies a case-insensitive naming denylist to
+both selected source paths and UTF-8 text before any target content is removed
+or written. The denylist is maintained in `FORBIDDEN_DOMAIN_TERMS`; prohibited
+terms are assembled from neutral fragments so the policy implementation does
+not reproduce them verbatim. A new project-specific naming leak must be removed
+from the source and added to this denylist with regression coverage.
+
+Generic terms such as `processed_hb`, `vendor_processed_hb`, `condition`,
+`participant`, `record_pair`, and standard method names are allowed when their
+semantics are reusable across studies. A method or preset that encodes one
+study's fixed condition labels, event count, timing, or contrast must be renamed
+and generalized before public release.
 
 ## Sync Command
 
@@ -53,6 +102,8 @@ python scripts/sync_public_release.py --target /path/to/public/fnirs-flow --clea
 
 Use `--dry-run` first on every sync. Use `--clean` for the actual sync so stale
 files are removed while `.git/`, `.github/`, and `.gitattributes` remain intact.
+Selected text is normalized to LF line endings before copying and hashing so
+the manifest remains valid after Git applies the public repository's attributes.
 
 Use `--init-git` only when creating a new public target directory. Do not use
 `--no-manifest` for a normal public release because the manifest is part of the
@@ -71,6 +122,11 @@ public verification surface.
   `THIRD_PARTY_NOTICES.md`.
 - Any claim about test counts, backend support, datasets, or limitations is
   current and supported by the latest validation run.
+- Documentation, comments, and docstrings in public files have been reviewed for
+  English-only wording.
+- Public filenames and selected source text pass the generic naming gate; no
+  research-specific project, dataset, intervention, condition, freeze, or model
+  name remains.
 
 ## Post-Sync Audit
 
@@ -92,6 +148,7 @@ Confirm these conditions:
   table, reference repository, local cache, or platform metadata file appears in
   `git status --short`.
 - `.github/` and `.gitattributes` were preserved from the public repository.
+- `.github/workflows/` does not contain hosted CI/CD workflows.
 - Public documentation links resolve to files that actually exist in the public
   tree.
 
@@ -99,7 +156,7 @@ Recommended validation commands:
 
 ```bash
 pytest -q
-ruff check cli.py fnirs_flow tests scripts
+ruff check cli.py fnirs_flow tests scripts tools
 cd webui && npm install && npm run test:unit && npm run build -- --mode development
 ```
 
@@ -137,6 +194,9 @@ Commit or push the public repository only when:
 
 - The post-sync audit is complete.
 - Required public Markdown has been reviewed and updated.
+- Public documentation and code comments use English only.
+- The case-insensitive generic naming gate passes for filenames, source text,
+  bundled evidence, and generated WebUI assets.
 - `git status --short` contains only intentional release changes.
 - The public repository can be understood without access to the private
   development repository.

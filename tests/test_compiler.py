@@ -8,30 +8,46 @@ from pathlib import Path
 import pytest
 
 from fnirs_flow.compiler.compiler import compile_flow
-from fnirs_flow.compiler.hashing import compute_flow_hash
+from fnirs_flow.compiler.matching import canonical_flow_snapshot, flows_match
 
 pytestmark = pytest.mark.core
 
 
-class TestFlowHash:
-    def test_same_input_same_hash(self):
-        d = {"a": 1, "b": 2}
-        h1 = compute_flow_hash(d)
-        h2 = compute_flow_hash(d)
-        assert h1 == h2
+class TestFlowMatching:
+    @staticmethod
+    def _demo_flow() -> dict:
+        path = Path(__file__).parent.parent / "configs" / "demo_task_flow.json"
+        return json.loads(path.read_text())
 
-    def test_different_input_different_hash(self):
-        h1 = compute_flow_hash({"a": 1})
-        h2 = compute_flow_hash({"a": 2})
-        assert h1 != h2
+    def test_normalized_snapshot_matches_equivalent_flow(self):
+        demo_flow_dict = self._demo_flow()
+        snapshot = canonical_flow_snapshot(demo_flow_dict)
+        assert flows_match(demo_flow_dict, snapshot)
 
-    def test_deterministic(self):
-        d = {"nodes": [{"id": "n1"}], "edges": []}
-        hashes = [compute_flow_hash(d) for _ in range(10)]
-        assert len(set(hashes)) == 1
+    def test_structural_change_does_not_match(self):
+        demo_flow_dict = self._demo_flow()
+        changed = {**demo_flow_dict, "name": "Changed name"}
+        assert not flows_match(demo_flow_dict, changed)
 
 
 class TestCompiler:
+    def test_study_design_contract_is_copied_into_executable_atoms(self, tmp_path):
+        path = Path(__file__).parent.parent / "configs" / "demo_task_glm_real.json"
+        result = compile_flow(json.loads(path.read_text(encoding="utf-8")), tmp_path / "output")
+        atoms = {atom.atom_id: atom for atom in result.execution_dag.atoms}
+
+        assert atoms["design_matrix"].parameters["conditions"] == [
+            "Tapping/Left",
+            "Tapping/Right",
+            "Control",
+        ]
+        assert atoms["design_matrix"].parameters["excluded_event_conditions"] == ["15.0"]
+        assert atoms["estimate_contrast"].parameters["contrasts"][0]["conditions"] == [
+            "Tapping/Left",
+            "Tapping/Right",
+            "Control",
+        ]
+
     def test_compile_demo_flow(self, tmp_path):
         demo_path = Path(__file__).parent.parent / "configs" / "demo_task_flow.json"
         flow_dict = json.loads(demo_path.read_text())
@@ -39,7 +55,7 @@ class TestCompiler:
 
         assert result.plan is not None
         assert result.execution_dag is not None
-        assert result.flow_hash
+        assert "flow_hash" not in result.plan
 
     def test_compile_flow_atoms_only_input(self, tmp_path):
         flow_dict = {
@@ -90,11 +106,12 @@ class TestCompiler:
         plan = json.loads(plan_path.read_text())
         assert plan["schema_version"] == "0.2.0"
         assert plan["flow_id"] == "demo-task-001"
-        assert "preprocessing_chain" in plan
-        assert "analysis_chain" in plan
-        # MethodAtom-first: dual-write chains
+        assert "preprocessing_chain" not in plan
+        assert "analysis_chain" not in plan
+        # MethodAtom-first chains are canonical.
         assert "preprocessing_atoms" in plan
         assert "analysis_atoms" in plan
+        assert len(plan["method_atoms"]) == len(result.execution_dag.atoms)
         assert len(plan["preprocessing_atoms"]) > 0
         first_atom = plan["preprocessing_atoms"][0]
         assert "atom_id" in first_atom
@@ -108,7 +125,8 @@ class TestCompiler:
         dag_path = result.outdir / "execution_dag.json"
         assert dag_path.exists()
         dag = json.loads(dag_path.read_text())
-        assert len(dag["nodes"]) > 0
+        assert len(dag["atoms"]) > 0
+        assert "nodes" not in dag
         assert len(dag["execution_layers"]) > 0
 
     def test_generates_manifests(self, tmp_path):
@@ -122,6 +140,50 @@ class TestCompiler:
         assert (result.outdir / "reporting_checklist.json").exists()
         assert (result.outdir / "artifact_manifest.json").exists()
         assert (result.outdir / "reproducibility_manifest.json").exists()
+        assert (result.outdir / "method_atom_manifest.json").exists()
+
+    def test_compilation_embeds_used_local_atom_declaration(self, tmp_path, minimal_flow_factory):
+        flow = minimal_flow_factory()
+        local_atom = flow["nodes"][1]
+        local_atom.update(
+            {
+                "template_id": "local_optical_density",
+                "origin": "imported",
+                "execution_trust_level": "imported_custom",
+                "security_status": "quarantined",
+                "capability_manifest": {
+                    "allowed_operations": ["optical_density"],
+                    "network": False,
+                    "shell": False,
+                },
+                "template_snapshot": {
+                    "template_id": "local_optical_density",
+                    "name": "Local optical density",
+                    "category": "preprocessing",
+                    "atom_type": "optical_density",
+                    "operation": "optical_density",
+                    "implementation_module": "workshop_atoms.optical_density",
+                    "implementation_callable": "execute",
+                    "metadata": {
+                        "local_atom_file": "C:/Users/example/.fnirsflow/atoms/local.py",
+                    },
+                },
+            }
+        )
+
+        result = compile_flow(flow, tmp_path / "local-output")
+        manifest = json.loads((result.outdir / "method_atom_manifest.json").read_text())
+        record = next(item for item in manifest["atoms"] if item["atom_id"] == "node-2")
+        definition_path = result.outdir / record["embedded_definition"]
+        definition = json.loads(definition_path.read_text(encoding="utf-8"))
+        plan = json.loads((result.outdir / "plan.json").read_text(encoding="utf-8"))
+        dag = json.loads((result.outdir / "execution_dag.json").read_text(encoding="utf-8"))
+
+        assert manifest["embedded_local_atom_count"] == 1
+        assert definition["implementation_module"] == "workshop_atoms.optical_density"
+        assert definition["metadata"]["local_atom_file"] == "local.py"
+        assert plan["preprocessing_atoms"][0]["execution_trust_level"] == "imported_custom"
+        assert dag["atoms"][1]["security_status"] == "quarantined"
 
     def test_deterministic_output(self, tmp_path):
         demo_path = Path(__file__).parent.parent / "configs" / "demo_task_flow.json"
@@ -130,7 +192,6 @@ class TestCompiler:
         r1 = compile_flow(flow_dict, tmp_path / "out1")
         r2 = compile_flow(flow_dict, tmp_path / "out2")
 
-        assert r1.flow_hash == r2.flow_hash
         plan1 = json.loads((r1.outdir / "plan.json").read_text())
         plan2 = json.loads((r2.outdir / "plan.json").read_text())
         assert plan1 == plan2
@@ -155,22 +216,20 @@ class TestCompiler:
                     f"Node {dag_node.step_id} (layer {node_layer}) depends on {dep} (layer {dep_layer})"
                 )
 
-    def test_ai_draft_pending_confirmation_blocks_compile(self, tmp_path, minimal_flow_dict):
-        flow = dict(minimal_flow_dict)
-        flow["metadata"] = {
+    def test_ai_draft_pending_confirmation_blocks_compile(self, tmp_path, minimal_flow_factory):
+        flow = minimal_flow_factory(metadata={
             "ai_generation": {
                 "requires_user_confirmation": ["contrast"],
                 "confirmed_parameters": [],
                 "not_used_for_execution": True,
             }
-        }
+        })
 
         with pytest.raises(ValueError, match="fatal risks"):
             compile_flow(flow, tmp_path / "blocked")
 
-    def test_ai_confirmation_and_metadata_are_preserved(self, tmp_path, minimal_flow_dict):
-        flow = dict(minimal_flow_dict)
-        flow["metadata"] = {
+    def test_ai_confirmation_and_metadata_are_preserved(self, tmp_path, minimal_flow_factory):
+        flow = minimal_flow_factory(metadata={
             "ai_generation": {
                 "model": "test-model",
                 "requires_user_confirmation": ["contrast"],
@@ -179,7 +238,7 @@ class TestCompiler:
                 "confirmed_at": "2026-07-13T12:00:00+08:00",
                 "not_used_for_execution": True,
             }
-        }
+        })
 
         result = compile_flow(flow, tmp_path / "confirmed")
         plan = json.loads((result.outdir / "plan.json").read_text())

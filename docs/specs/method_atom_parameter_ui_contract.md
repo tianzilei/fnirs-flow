@@ -1,6 +1,6 @@
 # MethodAtom Parameter UI Contract
 
-Last updated: 2026-07-20
+Last updated: 2026-09-02
 
 This document defines how MethodAtom templates control parameter editing in the WebUI. The goal is to keep parameter behavior owned by the atom registry, so adding or changing atoms does not require React component changes.
 
@@ -14,6 +14,9 @@ This document defines how MethodAtom templates control parameter editing in the 
 | `parameter_specs` | `dict[str, dict[str, Any]]` | Per-parameter UI/control metadata such as type, control, range, grouping, placeholder, and description. |
 
 The `/api/atom-templates` endpoint returns both fields for each template. When a template is dropped onto the canvas, the WebUI stores these fields in the atom metadata so the created atom carries its own parameter UI contract.
+
+Older template records may still expose `NodeTemplate`-era names through the
+compatibility layer, but new templates and docs should use `MethodAtomTemplate`.
 
 ## Parameter Options
 
@@ -102,4 +105,3 @@ When adding a MethodAtom, keep the UI contract beside the atom definition:
 2. Put fixed choices in `parameter_options`.
 3. Put control/range/grouping/help text in `parameter_specs`.
 4. Add or update tests if the parameter UI contract is important for that atom.
-

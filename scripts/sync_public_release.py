@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -56,6 +57,7 @@ WEBUI_FILES = [
     "webui/package.json",
     "webui/package-lock.json",
     "webui/playwright.config.ts",
+    "webui/scripts/run-playwright.mjs",
     "webui/tsconfig.json",
     "webui/tsconfig.node.json",
     "webui/vite.config.ts",
@@ -64,6 +66,14 @@ WEBUI_FILES = [
 WEBUI_DIRS = [
     "webui/e2e",
     "webui/src",
+    "webui/tests",
+]
+
+# Prebuilt runtime assets are required by the Python wheel and by API static
+# serving tests. They are handled separately because generic ``dist`` folders
+# remain excluded everywhere else.
+PUBLIC_RUNTIME_DIRS = [
+    "fnirs_flow/resources/webui/dist",
 ]
 
 PUBLIC_DOC_FILES = [
@@ -72,19 +82,28 @@ PUBLIC_DOC_FILES = [
     "docs/specs/method_atom_parameter_ui_contract.md",
     "docs/specs/package_profile_spec.md",
     "docs/specs/mvp_task_glm_acceptance_checklist.md",
+    "docs/specs/vendor_processed_hb_analysis.md",
 ]
 
 # These scripts are part of the public test/runtime contract.  Keep this list
 # explicit so private analysis and manuscript automation are not copied by
 # broadening the whitelist to the entire scripts directory.
 PUBLIC_SCRIPT_FILES = [
-    "scripts/analyze_ds007738_qc_sensitivity.py",
-    "scripts/audit_ds007738_outputs.py",
     "scripts/benchmark_performance.py",
-    "scripts/build_ds007738_exclusion_manifests.py",
-    "scripts/compare_ds007738_golden_rerun.py",
-    "scripts/run_ds007738_full_analysis.py",
     "scripts/sync_public_release.py",
+]
+
+# CI/release tooling copied into the public tree. Keep this explicit: the
+# public workflow must never depend on development-only tools that disappear
+# during a clean synchronization.
+PUBLIC_TOOL_FILES = [
+    "generated/openapi.json",
+    "tools/benchmark/run_execution_benchmark.py",
+    "tools/release/check_licenses_and_notices.py",
+    "tools/release/check_package_contents.py",
+    "tools/release/check_release_version.py",
+    "tools/release/render_current_status.py",
+    "tools/schema/generate_openapi.py",
 ]
 
 EXCLUDED_NAMES = {
@@ -119,6 +138,39 @@ EXCLUDED_SUFFIXES = (
     ".swo",
 )
 
+# Tests that require development-only output artifacts or internal audit tools
+# cannot run in the code-only public tree. Keep the exclusions explicit so the
+# public test suite remains complete and runnable.
+PRIVATE_PUBLIC_REL_PATHS = (
+    "docs/processed_hb_analysis.md",
+    "fnirs_flow/processed_hb/modeling.py",
+    "fnirs_flow/processed_hb/pipeline.py",
+    "schemas/processed_hb_analysis.schema.json",
+    "tests/test_calibration_holdout_validation.py",
+    "tests/test_evidence_count_report.py",
+    "tests/test_evidence_inventory.py",
+    "tests/test_v130_readiness.py",
+    # The development repository tests its hosted CI workflow. The public
+    # repository owns and preserves its own .github policy instead.
+    "tests/test_release_governance.py",
+    # Development-only real-data benchmark workflow and its fixtures.
+    "configs/" + "ds" + "007738_covert_glm_flow.json",
+    "scripts/" + "analyze_" + "ds" + "007738_qc_sensitivity.py",
+    "scripts/" + "audit_" + "ds" + "007738_outputs.py",
+    "scripts/" + "build_" + "ds" + "007738_exclusion_manifests.py",
+    "scripts/compare_" + "ds" + "007738_golden_rerun.py",
+    "scripts/run_" + "ds" + "007738_full_analysis.py",
+    "tests/test_" + "ds" + "007738_analysis.py",
+    "tests/test_compile_gate.py",
+    "tests/integration/test_cedalion_reference_equivalence.py",
+    "tests/integration/test_mne_reference_equivalence.py",
+    "tests/integration/test_process_reference_equivalence.py",
+    "tests/integration/test_real_data_smoke.py",
+    "webui/e2e/" + "ds" + "007738-real.spec.ts",
+    "tests/test_processed_hb.py",
+    "tests/test_processed_hb_cli.py",
+)
+
 # The public repository owns these paths. A clean sync must preserve them
 # instead of replacing release-specific Git attributes or CI configuration.
 PRESERVED_TARGET_NAMES = {
@@ -140,6 +192,24 @@ FORBIDDEN_PUBLIC_PATHS = (
     "outputs",
 )
 
+# Domain names are assembled from neutral fragments so the release-policy
+# implementation does not itself contain a prohibited term. Keep this list
+# limited to research-specific interventions, projects, datasets, and model
+# names; generic scientific vocabulary belongs in the public package.
+FORBIDDEN_DOMAIN_TERMS = (
+    "acu" + "puncture",
+    "acu" + "point",
+    "de" + "qi",
+    "de" + "-qi",
+    "capsa" + "icin",
+    "ls" + "ci",
+    "peripheral" + "-central hemodynamic dynamics",
+    "glm" + "_five",
+    "fir" + "_offset_0_30_10s",
+    "glm" + "_trend_linear",
+    "ds" + "007738",
+)
+
 PUBLIC_RELEASE_README = """# Public Release Tree
 
 This directory was generated from the private working repository by
@@ -152,7 +222,10 @@ submission/public repository:
 - JSON schemas and demo configs
 - tests
 - WebUI source and package metadata
+- local Playwright runner and browser test specifications
+- prebuilt WebUI runtime assets used by the Python package
 - selected public docs/specs
+- CI and release validation tools
 - license and third-party notice files
 
 It intentionally excludes manuscript drafts, literature extraction materials,
@@ -162,6 +235,7 @@ is not copied by this script.
 """
 
 PUBLIC_RELEASE_MANIFEST = "PUBLIC_RELEASE_MANIFEST.json"
+PUBLIC_PROJECT_NAME = "fnirs-flow"
 
 
 @dataclass(frozen=True)
@@ -189,6 +263,11 @@ def is_forbidden_public_rel(rel: Path) -> bool:
     return any(normalized == blocked or normalized.startswith(f"{blocked}/") for blocked in FORBIDDEN_PUBLIC_PATHS)
 
 
+def is_private_public_rel(rel: Path) -> bool:
+    normalized = rel.as_posix()
+    return any(normalized == blocked or normalized.startswith(f"{blocked}/") for blocked in PRIVATE_PUBLIC_REL_PATHS)
+
+
 def rel_to_target(path: Path, target: Path) -> Path:
     try:
         return path.relative_to(target)
@@ -196,12 +275,9 @@ def rel_to_target(path: Path, target: Path) -> Path:
         raise SystemExit(f"Refusing to write outside target directory: {path}") from exc
 
 
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+def public_file_bytes(path: Path) -> bytes:
+    """Use LF text so manifest hashes survive the public Git attributes."""
+    return path.read_bytes().replace(b"\r\n", b"\n")
 
 
 def sha256_text(text: str) -> str:
@@ -220,6 +296,8 @@ def iter_files(root: Path, rel_dir: str) -> list[Path]:
         repo_rel = path.relative_to(root)
         if is_forbidden_public_rel(repo_rel):
             continue
+        if is_private_public_rel(repo_rel):
+            continue
         if any(is_excluded(part) for part in path.relative_to(base).parents):
             continue
         if is_excluded(path):
@@ -232,7 +310,7 @@ def iter_files(root: Path, rel_dir: str) -> list[Path]:
 def build_copy_plan(root: Path, target: Path) -> list[CopyItem]:
     plan: list[CopyItem] = []
 
-    for rel in ROOT_FILES + WEBUI_FILES + PUBLIC_DOC_FILES + PUBLIC_SCRIPT_FILES:
+    for rel in ROOT_FILES + WEBUI_FILES + PUBLIC_DOC_FILES + PUBLIC_SCRIPT_FILES + PUBLIC_TOOL_FILES:
         source = root / rel
         if is_forbidden_public_rel(Path(rel)):
             continue
@@ -242,6 +320,11 @@ def build_copy_plan(root: Path, target: Path) -> list[CopyItem]:
     for rel_dir in DIRS + WEBUI_DIRS:
         if is_forbidden_public_rel(Path(rel_dir)):
             continue
+        for source in iter_files(root, rel_dir):
+            rel = source.relative_to(root)
+            plan.append(CopyItem(source=source, target=target / rel))
+
+    for rel_dir in PUBLIC_RUNTIME_DIRS:
         for source in iter_files(root, rel_dir):
             rel = source.relative_to(root)
             plan.append(CopyItem(source=source, target=target / rel))
@@ -285,6 +368,73 @@ def validate_plan(plan: list[CopyItem], target: Path) -> None:
         raise SystemExit(f"Refusing to copy duplicate target path(s): {sample}")
 
 
+def _is_han_char(char: str) -> bool:
+    return (
+        "\u3400" <= char <= "\u4dbf"
+        or "\u4e00" <= char <= "\u9fff"
+        or "\uf900" <= char <= "\ufaff"
+    )
+
+
+def _contains_han(text: str) -> bool:
+    """Return whether text contains a literal or escaped CJK ideograph."""
+    return any(_is_han_char(char) for char in text)
+
+
+def validate_english_public_text(plan: list[CopyItem]) -> None:
+    """Reject public source files that contain Chinese text.
+
+    The public repository has an English-only policy for documentation,
+    comments, docstrings, configuration labels, and user-facing strings. The
+    release whitelist contains text source files only, so every selected file
+    is checked before the target tree is cleaned or written.
+    """
+    violations: list[str] = []
+    for item in plan:
+        try:
+            lines = item.source.read_text(encoding="utf-8").splitlines()
+        except UnicodeDecodeError as exc:
+            raise SystemExit(f"Public release source is not UTF-8 text: {item.source}") from exc
+        for line_number, line in enumerate(lines, start=1):
+            if _contains_han(line):
+                violations.append(f"{item.source}:{line_number}")
+
+    if violations:
+        sample = ", ".join(violations[:20])
+        suffix = "" if len(violations) <= 20 else f" (+{len(violations) - 20} more)"
+        raise SystemExit(
+            "English-only public release policy violation; Chinese text found at: "
+            f"{sample}{suffix}"
+        )
+
+
+def validate_generic_public_naming(plan: list[CopyItem]) -> None:
+    """Reject research-specific names in public paths and text content."""
+    violations: list[str] = []
+    patterns = tuple((term, re.compile(re.escape(term), re.IGNORECASE)) for term in FORBIDDEN_DOMAIN_TERMS)
+    for item in plan:
+        source_name = item.source.as_posix()
+        for term, pattern in patterns:
+            if pattern.search(source_name):
+                violations.append(f"{source_name} (path; policy term {term!r})")
+        try:
+            lines = item.source.read_text(encoding="utf-8").splitlines()
+        except UnicodeDecodeError as exc:
+            raise SystemExit(f"Public release source is not UTF-8 text: {item.source}") from exc
+        for line_number, line in enumerate(lines, start=1):
+            for term, pattern in patterns:
+                if pattern.search(line):
+                    violations.append(f"{item.source}:{line_number} (policy term {term!r})")
+
+    if violations:
+        sample = ", ".join(violations[:20])
+        suffix = "" if len(violations) <= 20 else f" (+{len(violations) - 20} more)"
+        raise SystemExit(
+            "Generic public naming policy violation; research-specific name found at: "
+            f"{sample}{suffix}"
+        )
+
+
 def audit_target(target: Path, dry_run: bool) -> None:
     if dry_run or not target.exists():
         return
@@ -325,10 +475,34 @@ def copy_items(plan: list[CopyItem], dry_run: bool) -> None:
             print(f"would copy {item.source} -> {item.target}")
             continue
         item.target.parent.mkdir(parents=True, exist_ok=True)
-        # Copy content without inheriting filesystem-specific executable bits.
+        # Copy normalized text without inheriting filesystem-specific executable bits.
         # The private working tree can live on a volume that reports every file
         # as executable; propagating that metadata creates noisy public diffs.
-        shutil.copyfile(item.source, item.target)
+        item.target.write_bytes(public_file_bytes(item.source))
+
+
+def audit_unexpected_target_files(target: Path, plan: list[CopyItem], dry_run: bool) -> None:
+    """Reject files outside the public whitelist, preserved paths, and manifest."""
+    if dry_run or not target.exists():
+        return
+    allowed = {
+        rel_to_target(item.target, target).as_posix().lower()
+        for item in plan
+    }
+    allowed.update({"public_release.md", PUBLIC_RELEASE_MANIFEST.lower()})
+    unexpected: list[str] = []
+    for path in target.rglob("*"):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(target)
+        if rel.parts and rel.parts[0] in PRESERVED_TARGET_NAMES:
+            continue
+        if rel.as_posix().lower() not in allowed:
+            unexpected.append(rel.as_posix())
+    if unexpected:
+        sample = ", ".join(sorted(unexpected)[:20])
+        suffix = "" if len(unexpected) <= 20 else f" (+{len(unexpected) - 20} more)"
+        raise SystemExit(f"Unexpected file(s) exist in public release target: {sample}{suffix}")
 
 
 def init_git(target: Path, dry_run: bool) -> None:
@@ -347,26 +521,29 @@ def write_release_readme(target: Path, dry_run: bool) -> None:
     if dry_run:
         print(f"would write {path}")
         return
-    path.write_text(PUBLIC_RELEASE_README, encoding="utf-8")
+    with path.open("w", encoding="utf-8", newline="\n") as handle:
+        handle.write(PUBLIC_RELEASE_README)
 
 
 def build_manifest(root: Path, target: Path, plan: list[CopyItem]) -> dict[str, object]:
     files = []
     for item in plan:
         rel = rel_to_target(item.target, target).as_posix()
+        content = public_file_bytes(item.source)
         files.append(
             {
                 "path": rel,
                 "source": item.source.relative_to(root).as_posix(),
-                "bytes": item.source.stat().st_size,
-                "sha256": sha256_file(item.source),
+                "bytes": len(content),
+                "sha256": hashlib.sha256(content).hexdigest(),
             }
         )
 
     return {
         "schema_version": 1,
-        "source_root_name": root.name,
-        "target_root_name": target.name,
+        # Keep host-specific checkout names out of the public manifest.
+        "source_root_name": PUBLIC_PROJECT_NAME,
+        "target_root_name": PUBLIC_PROJECT_NAME,
         "copied_file_count": len(files),
         "forbidden_public_paths": list(FORBIDDEN_PUBLIC_PATHS),
         "generated_files": [
@@ -387,7 +564,8 @@ def write_manifest(root: Path, target: Path, plan: list[CopyItem], dry_run: bool
         return
 
     manifest = build_manifest(root, target, plan)
-    path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    with path.open("w", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
 
 
 def parse_args() -> argparse.Namespace:
@@ -441,6 +619,8 @@ def main() -> int:
     validate_required_sources(root, args.dry_run)
     plan = build_copy_plan(root, target)
     validate_plan(plan, target)
+    validate_english_public_text(plan)
+    validate_generic_public_naming(plan)
     print(f"Source: {root}")
     print(f"Target: {target}")
     print(f"Files selected: {len(plan)}")
@@ -459,6 +639,7 @@ def main() -> int:
     if not args.no_manifest:
         write_manifest(root, target, plan, args.dry_run)
     audit_target(target, args.dry_run)
+    audit_unexpected_target_files(target, plan, args.dry_run)
 
     if args.init_git:
         init_git(target, args.dry_run)

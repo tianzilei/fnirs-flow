@@ -52,7 +52,7 @@ def execute_run_with_adapter(
             return run_ctx
 
         # Execute preprocessing chain using atom operation dispatch
-        for step in plan.get("preprocessing_chain", plan.get("preprocessing_atoms", [])):
+        for step in plan.get("preprocessing_atoms", []):
             operation = _get_operation(step)
             params = step.get("parameters", {})
 
@@ -65,6 +65,13 @@ def execute_run_with_adapter(
                     raw,
                     l_freq=params.get("l_freq", 0.01),
                     h_freq=params.get("h_freq", 0.2),
+                    filter_type=params.get("filter_type", "bandpass"),
+                    implementation=params.get("implementation", params.get("method", "fir")),
+                    **{
+                        key: value
+                        for key, value in params.items()
+                        if key not in {"l_freq", "h_freq", "filter_type", "implementation", "method"}
+                    },
                 )
             elif operation == "beer_lambert_law":
                 raw = adapter.to_haemoglobin(raw, ppf=params.get("ppf", 6.0))
@@ -139,7 +146,7 @@ def run_batch_with_adapter(
         failure_store.write_json(outdir)
 
     # Write artifact manifest from shared store
-    manifest = shared_artifacts.to_manifest(plan_sha256=plan.get("flow_hash", ""))
+    manifest = shared_artifacts.to_manifest()
     write_artifact_manifest(manifest, outdir)
 
     # Write provenance from shared store
