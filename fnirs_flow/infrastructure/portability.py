@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import io
 import json
 import re
 import zipfile
@@ -144,10 +145,14 @@ def find_absolute_path_records(path: Path, *, content: bytes | None = None) -> l
         _original_limit = csv.field_size_limit()
         csv.field_size_limit(max(_original_limit, 10 * 1024**2))
         try:
-            for row_number, row in enumerate(csv.reader(text.splitlines(), delimiter=delimiter), start=1):
+            header: list[str] = []
+            for row_number, row in enumerate(csv.reader(io.StringIO(text, newline=""), delimiter=delimiter), start=1):
+                if row_number == 1:
+                    header = row
                 for column_number, value in enumerate(row, start=1):
                     if is_absolute_local_path(value) or _EMBEDDED_LOCAL_PATH.search(value):
-                        findings.append(f"row {row_number}, column {column_number}")
+                        label = f" ({header[column_number - 1]})" if column_number <= len(header) else ""
+                        findings.append(f"row {row_number}, column {column_number}{label}")
         finally:
             csv.field_size_limit(_original_limit)
         return findings

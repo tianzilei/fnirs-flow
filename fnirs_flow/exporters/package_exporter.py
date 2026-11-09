@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import fnmatch
 import hashlib
 import io
 import json
@@ -11,19 +12,24 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, cast
+from urllib.parse import unquote, urlsplit
 
 from pydantic import BaseModel, Field
 
 import fnirs_flow
+from fnirs_flow.exporters.package_policy import (
+    MAX_MEMBER_BYTES,
+    MAX_PACKAGE_BYTES,
+    SizePolicy,
+)
 from fnirs_flow.infrastructure.filesystem import is_macos_metadata_path, is_visible_data_file
 from fnirs_flow.infrastructure.portability import (
     SIGNAL_OR_WORK_EXTENSIONS,
     TRACKABLE_EXTENSIONS,
     find_absolute_path_records,
+    is_absolute_local_path,
 )
 from fnirs_flow.infrastructure.uri import ProjectURI, create_external_data_uri, create_project_uri
-
-MAX_PACKAGE_BYTES = 10 * 1024**2
 
 
 class PackageProfile(BaseModel):
@@ -249,12 +255,87 @@ def _portable_project_json(value: Any, project_root: Path) -> Any:
     return value
 
 
+def _local_basename(value: str) -> str:
+    value = value.strip()
+    if value.startswith("file://"):
+        value = unquote(urlsplit(value).path)
+    basename = value.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+    return basename if basename not in {"", ".", ".."} else "local-path"
+
+
+def portable_tabular_bytes(source: Path, project_root: Path) -> tuple[bytes, list[dict]]:
+    """Rewrite local path cells without changing headers or quoted/multiline values.
+
+    Legacy provenance fields are handled first; rewrite records contain hashes
+    and basenames only, never the original machine-local path.
+    """
+    delimiter = "\t" if source.suffix.lower() == ".tsv" else ","
+    root = project_root.resolve()
+    rewrites: list[dict] = []
+    output = io.StringIO(newline="")
+    original_limit = csv.field_size_limit()
+    csv.field_size_limit(max(original_limit, 10 * 1024**2))
+    try:
+        with source.open(newline="", encoding="utf-8-sig") as stream:
+            first_line = stream.readline()
+            stream.seek(0)
+            newline = "\r\n" if first_line.endswith("\r\n") else "\r" if first_line.endswith("\r") else "\n"
+            reader = csv.reader(stream, delimiter=delimiter)
+            writer = csv.writer(output, delimiter=delimiter, lineterminator=newline)
+            header = next(reader, None)
+            if header is None:
+                return b"", []
+            writer.writerow(header)
+            legacy = source.name in {"input_provenance.csv", "run_manifest.csv", "input_manifest.csv"}
+            for row in reader:
+                for index, original in enumerate(row):
+                    column = header[index] if index < len(header) else f"column {index + 1}"
+                    value = original
+                    if legacy and column == "local_path":
+                        value = ""
+                    elif (
+                        (source.name == "input_provenance.csv" and column == "input_uri")
+                        or (source.name == "run_manifest.csv" and column == "fnirs_signal_uri")
+                    ) and value and not value.startswith(("project://", "external-data://")):
+                        value = str(create_external_data_uri("vendor-processed-hb", _local_basename(value)))
+                    if value and not value.startswith(("project://", "external-data://")):
+                        if is_absolute_local_path(value):
+                            relative = None
+                            if not value.strip().startswith("file://"):
+                                path = Path(value.strip()).expanduser()
+                                if path.is_absolute():
+                                    try:
+                                        relative = path.resolve().relative_to(root)
+                                    except (OSError, ValueError):
+                                        pass
+                            value = (
+                                str(create_project_uri("/".join(("outputs", *relative.parts))))
+                                if relative is not None
+                                else str(create_external_data_uri("local", _local_basename(value)))
+                            )
+                    if value != original:
+                        row[index] = value
+                        rewrites.append({
+                            "column": column,
+                            "original_sha256": hashlib.sha256(original.encode("utf-8")).hexdigest(),
+                            "original_basename": _local_basename(original),
+                            "replacement": value,
+                        })
+                writer.writerow(row)
+    finally:
+        csv.field_size_limit(original_limit)
+    return output.getvalue().encode("utf-8"), rewrites
+
+
 def export_package(
     outdir: str | Path,
     package_path: str | Path,
     profile_id: str = "reproducibility_package",
     exclude_raw_data: bool = True,
     *,
+    max_package_bytes: int | None = None,
+    max_member_bytes: int | None = None,
+    exclude_members: Sequence[str] = (),
     selected_snapshot: Mapping[str, Any] | None = None,
     selected_attempt: Mapping[str, Any] | None = None,
     snapshot_history: Sequence[Mapping[str, Any]] = (),
@@ -267,6 +348,9 @@ def export_package(
         package_path: Output path for the .zip file
         profile_id: Package profile to use (default: reproducibility_package)
         exclude_raw_data: Always True for v1
+        max_package_bytes: Compressed and extracted size limit (default: 10 MiB)
+        max_member_bytes: Per-member extracted size limit (default: 8 MiB)
+        exclude_members: Basenames or fnmatch patterns of members to omit and record
         selected_snapshot: Current or explicitly selected immutable design snapshot
         selected_attempt: Explicitly selected execution attempt metadata
         snapshot_history: Snapshot records included only for a history export
@@ -281,49 +365,46 @@ def export_package(
     outdir = Path(outdir)
     package_path = Path(package_path)
     profile = get_package_profile(profile_id)
+    size_limit = MAX_PACKAGE_BYTES if max_package_bytes is None else max_package_bytes
+    size_policy = SizePolicy(
+        max_package_bytes=size_limit,
+        max_member_bytes=MAX_MEMBER_BYTES if max_member_bytes is None else max_member_bytes,
+        max_uncompressed_bytes=size_limit,
+    )
+    excluded: dict[str, dict[str, Any]] = {}
+    path_rewrites: list[dict] = []
     if not exclude_raw_data:
         raise ValueError("Raw signal data cannot be embedded in a .fnirsflow package")
 
+    def is_excluded(arcname: str, size_bytes: int) -> bool:
+        if any(
+            fnmatch.fnmatchcase(arcname, pattern) or fnmatch.fnmatchcase(Path(arcname).name, pattern)
+            for pattern in exclude_members
+        ):
+            excluded[arcname] = {"name": arcname, "size_bytes": size_bytes, "reason": "user_excluded"}
+            return True
+        return False
+
+    def write_generated(zf: zipfile.ZipFile, arcname: str, content: str) -> None:
+        if not is_excluded(arcname, len(content.encode("utf-8"))):
+            zf.writestr(arcname, content)
+
     def add_portable_file(zf: zipfile.ZipFile, source: Path, arcname: str) -> None:
-        if source.name.upper().endswith("_RE.TXT"):
-            return
-        if source.name in {"input_provenance.csv", "run_manifest.csv", "input_manifest.csv"}:
-            with source.open(newline="", encoding="utf-8-sig") as stream:
-                reader = csv.DictReader(stream)
-                rows = list(reader)
-                fieldnames = list(reader.fieldnames or [])
-            for row in rows:
-                if "local_path" in row:
-                    row["local_path"] = ""
-                for key, value in list(row.items()):
-                    if not value or str(value).startswith(("project://", "external-data://")):
-                        continue
-                    try:
-                        if Path(str(value)).expanduser().is_absolute():
-                            row[key] = ""
-                    except (OSError, ValueError):
-                        continue
-                if source.name == "input_provenance.csv" and row.get("input_uri"):
-                    value = row["input_uri"]
-                    if not value.startswith("external-data://"):
-                        row["input_uri"] = str(
-                            create_external_data_uri("vendor-processed-hb", Path(value).name)
-                        )
-                if source.name == "run_manifest.csv" and row.get("fnirs_signal_uri"):
-                    value = row["fnirs_signal_uri"]
-                    if not value.startswith("external-data://"):
-                        row["fnirs_signal_uri"] = str(
-                            create_external_data_uri("vendor-processed-hb", Path(value).name)
-                        )
-            output = io.StringIO(newline="")
-            writer = csv.DictWriter(output, fieldnames=fieldnames)
-            writer.writeheader()
-            writer.writerows(rows)
-            zf.writestr(arcname, output.getvalue())
+        if not source.is_file() or source.name.upper().endswith("_RE.TXT"):
             return
         if source.suffix.lower() in SIGNAL_OR_WORK_EXTENSIONS:
             return
         if source.suffix.lower() not in TRACKABLE_EXTENSIONS:
+            return
+        if is_excluded(arcname, source.stat().st_size):
+            return
+        if source.suffix.lower() in {".csv", ".tsv"}:
+            content, rewrites = portable_tabular_bytes(source, outdir)
+            findings = find_absolute_path_records(source, content=content)
+            if findings:
+                raise ValueError(f"Package file contains a machine-local path: {arcname}: {findings[0]}")
+            zf.writestr(arcname, content)
+            path_rewrites.extend({"member": arcname, **rewrite} for rewrite in rewrites)
             return
         if source.suffix.lower() == ".json":
             try:
@@ -331,32 +412,38 @@ def export_package(
             except json.JSONDecodeError:
                 pass
             else:
-                zf.writestr(arcname, json.dumps(_portable_project_json(payload, outdir), indent=2))
+                if source.name == "data_manifest.json":
+                    payload = _portable_data_manifest(payload)
+                content = json.dumps(_portable_project_json(payload, outdir), indent=2).encode("utf-8")
+                findings = find_absolute_path_records(source, content=content)
+                if findings:
+                    raise ValueError(f"Package file contains a machine-local path: {arcname}: {findings[0]}")
+                zf.writestr(arcname, content)
                 return
         findings = find_absolute_path_records(source)
         if findings:
-            raise ValueError(f"Package file contains a machine-local path: {source.name}")
+            raise ValueError(f"Package file contains a machine-local path: {arcname}: {findings[0]}")
         zf.write(source, arcname)
 
     with zipfile.ZipFile(package_path, "w", zipfile.ZIP_DEFLATED) as zf:
         if selected_snapshot is not None:
             portable_snapshot = _portable_project_json(dict(selected_snapshot), outdir)
-            zf.writestr("flow_snapshot.json", json.dumps(portable_snapshot, indent=2))
+            write_generated(zf, "flow_snapshot.json", json.dumps(portable_snapshot, indent=2))
         if selected_attempt is not None:
             portable_attempt = _portable_project_json(dict(selected_attempt), outdir)
-            zf.writestr("action_attempt.json", json.dumps(portable_attempt, indent=2))
+            write_generated(zf, "action_attempt.json", json.dumps(portable_attempt, indent=2))
         if snapshot_history:
             snapshot_lines = [
                 json.dumps(_portable_project_json(dict(snapshot), outdir), sort_keys=True)
                 for snapshot in snapshot_history
             ]
-            zf.writestr("history/snapshots.jsonl", "\n".join(snapshot_lines) + "\n")
+            write_generated(zf, "history/snapshots.jsonl", "\n".join(snapshot_lines) + "\n")
         if attempt_history:
             attempt_lines = [
                 json.dumps(_portable_project_json(dict(attempt), outdir), sort_keys=True)
                 for attempt in attempt_history
             ]
-            zf.writestr("history/attempts.jsonl", "\n".join(attempt_lines) + "\n")
+            write_generated(zf, "history/attempts.jsonl", "\n".join(attempt_lines) + "\n")
 
         # Add profile-specified files (check both root and compiled/ subdirectory)
         for pattern in profile.include_patterns:
@@ -367,17 +454,7 @@ def export_package(
             ]
             for candidate in candidates:
                 if candidate.exists():
-                    if pattern == "data_manifest.json":
-                        manifest_data = json.loads(candidate.read_text(encoding="utf-8"))
-                        zf.writestr(candidate.name, json.dumps(_portable_data_manifest(manifest_data), indent=2))
-                    elif pattern == "artifact_manifest.json":
-                        artifact_data = json.loads(candidate.read_text(encoding="utf-8"))
-                        zf.writestr(
-                            candidate.name,
-                            json.dumps(_portable_project_json(artifact_data, outdir), indent=2),
-                        )
-                    else:
-                        add_portable_file(zf, candidate, candidate.name)
+                    add_portable_file(zf, candidate, candidate.name)
                     break
 
         # Reproducibility and reviewer packages carry realized tabular results,
@@ -416,14 +493,17 @@ def export_package(
             for definition in sorted(atom_root.rglob("*.json")):
                 if not is_visible_data_file(definition, root=atom_root):
                     continue
+                member = f"method_atoms/{definition.relative_to(atom_root).as_posix()}"
+                if is_excluded(member, definition.stat().st_size):
+                    continue
                 findings = find_absolute_path_records(definition)
                 if findings:
                     raise ValueError(
-                        f"Local MethodAtom definition contains a machine-local path: {definition.name}"
+                        f"Local MethodAtom definition contains a machine-local path: {member}: {findings[0]}"
                     )
                 zf.write(
                     definition,
-                    f"method_atoms/{definition.relative_to(atom_root).as_posix()}",
+                    member,
                 )
             break
 
@@ -455,11 +535,7 @@ def export_package(
             ]
             for candidate in candidates:
                 if candidate.exists():
-                    provenance_data = json.loads(candidate.read_text(encoding="utf-8"))
-                    zf.writestr(
-                        candidate.name,
-                        json.dumps(_portable_project_json(provenance_data, outdir), indent=2),
-                    )
+                    add_portable_file(zf, candidate, candidate.name)
                     break
 
         # Add failure manifest if profile includes it
@@ -516,12 +592,22 @@ def export_package(
                     pass
                 break
 
-        zf.writestr("RELINK_INSTRUCTIONS.json", json.dumps(relink_content, indent=2))
+        write_generated(zf, "RELINK_INSTRUCTIONS.json", json.dumps(relink_content, indent=2))
+        if path_rewrites:
+            output = io.StringIO(newline="")
+            writer = csv.DictWriter(
+                output,
+                fieldnames=["member", "column", "original_sha256", "original_basename", "replacement"],
+            )
+            writer.writeheader()
+            writer.writerows(path_rewrites)
+            # Policy and audit records always accompany the exported members.
+            zf.writestr("portable_path_rewrites.csv", output.getvalue())
 
     # Write an authoritative package manifest after all profile files are known.
     with zipfile.ZipFile(package_path, "r") as zf:
         file_manifest = {
-            name: {"sha256": hashlib.sha256(zf.read(name)).hexdigest()}
+            name: {"sha256": _hash_member(zf, name)}
             for name in zf.namelist()
             if name != "manifest.json"
         }
@@ -530,17 +616,44 @@ def export_package(
         "schema_version": "1.0.0",
         "profile": profile_id,
         "files": file_manifest,
+        "size_policy": size_policy.to_dict(),
+        "excluded_members": list(excluded.values()),
     }
     with zipfile.ZipFile(package_path, "a", zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("manifest.json", json.dumps(manifest, indent=2))
 
     with zipfile.ZipFile(package_path, "r") as zf:
-        uncompressed_size = sum(info.file_size for info in zf.infolist())
-    if package_path.stat().st_size > MAX_PACKAGE_BYTES or uncompressed_size > MAX_PACKAGE_BYTES:
+        infos = zf.infolist()
+        uncompressed_size = sum(info.file_size for info in infos)
+    exceeded = ""
+    if (
+        package_path.stat().st_size > size_policy.max_package_bytes
+        or uncompressed_size > size_policy.max_uncompressed_bytes
+    ):
+        exceeded = f"{size_policy.max_package_bytes / 1024**2:g} MiB package/extracted-size limit"
+    elif any(info.file_size > size_policy.max_member_bytes for info in infos):
+        exceeded = f"{size_policy.max_member_bytes / 1024**2:g} MiB member size limit"
+    if exceeded:
+        largest = "; ".join(
+            f"{info.filename} ({info.file_size} bytes)"
+            for info in sorted(infos, key=lambda info: info.file_size, reverse=True)[:5]
+        )
         package_path.unlink(missing_ok=True)
-        raise ValueError("Export package exceeds the 10 MiB size limit")
+        raise ValueError(
+            f"Export package exceeds the declared size policy: {exceeded}. "
+            f"Largest 5 members: {largest}. "
+            "Use --max-size-mb / --max-member-mb to raise limits or --exclude-name to omit members."
+        )
 
     return package_path
+
+
+def _hash_member(zf: zipfile.ZipFile, member: str) -> str:
+    digest = hashlib.sha256()
+    with zf.open(member) as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def get_package_contents(package_path: str | Path) -> list[str]:

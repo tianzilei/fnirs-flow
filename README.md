@@ -190,6 +190,23 @@ python cli.py export outputs/demo --outdir outputs/demo --profile submission_pac
 python cli.py export outputs/demo --outdir outputs/demo --profile reviewer_package
 ```
 
+Packages default to 10 MiB for both the archive and extracted contents, and
+8 MiB per member. For larger derivative tables, set explicit limits and omit
+selected members by basename or shell-style pattern (repeat `--exclude-name`):
+
+```bash
+python cli.py export outputs/demo --outdir outputs/demo --profile reproducibility_package \
+  --max-size-mb 300 --max-member-mb 16 \
+  --exclude-name first_level_glm_covariance.csv --exclude-name first_level_glm_estimates.csv
+```
+
+`manifest.json` records `size_policy` and each `excluded_members` entry with its
+source size and `user_excluded` reason. Verification and import enforce the
+declared limits; older packages retain the defaults. An 8 GiB absolute limit,
+the extracted-size limit, and compression-ratio protection still apply.
+CSV and TSV local path cells become portable project or external-data URIs;
+`portable_path_rewrites.csv` records each change using a hash and basename.
+
 ---
 
 ## Generative AI Integration

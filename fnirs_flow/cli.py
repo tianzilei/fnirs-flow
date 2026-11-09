@@ -6,8 +6,10 @@ import argparse
 import csv
 import ipaddress
 import json
+import math
 import shutil
 import subprocess
+import zipfile
 from collections.abc import Callable
 from importlib.resources import files
 from pathlib import Path
@@ -467,14 +469,41 @@ def cmd_export(args: argparse.Namespace) -> int:
 
     try:
         export_root = compiled_dir.parent if compiled_dir.name == "compiled" else compiled_dir
-        export_package(export_root, pkg_path, profile_id=profile_id)
+        max_size_mb = getattr(args, "max_size_mb", None)
+        max_member_mb = getattr(args, "max_member_mb", None)
+        export_package(
+            export_root,
+            pkg_path,
+            profile_id=profile_id,
+            max_package_bytes=None if max_size_mb is None else int(max_size_mb * 1024**2),
+            max_member_bytes=None if max_member_mb is None else int(max_member_mb * 1024**2),
+            exclude_members=getattr(args, "exclude_name", ()),
+        )
+        with zipfile.ZipFile(pkg_path) as archive:
+            manifest = json.loads(archive.read("manifest.json"))
+            member_count = len(archive.infolist())
         print(f"Package exported: {pkg_path}")
         print(f"  Profile:  {profile.name}")
         print(f"  Size:     {pkg_path.stat().st_size} bytes")
+        print(f"  Members:  {member_count}")
+        exclusions = manifest.get("excluded_members", [])
+        print(f"  Excluded: {len(exclusions)}")
+        for member in exclusions:
+            print(f"    {member['name']} ({member['size_bytes']} bytes; {member['reason']})")
         return 0
     except Exception as e:
         print(f"Error: {e}")
         return 1
+
+
+def _positive_package_mb(value: str) -> float:
+    try:
+        number = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("Size must be a positive finite number of MiB") from exc
+    if not math.isfinite(number) or number < 1 / 1024**2:
+        raise argparse.ArgumentTypeError("Size must be finite and at least one byte (in MiB)")
+    return number
 
 
 def cmd_verify_package(args: argparse.Namespace) -> int:
@@ -1155,6 +1184,18 @@ def main(argv: list[str] | None = None) -> int:
         default="reproducibility_package",
         choices=["reproducibility_package", "submission_package", "reviewer_package"],
         help="Package profile (default: reproducibility_package)",
+    )
+    p_export.add_argument(
+        "--max-size-mb", type=_positive_package_mb, metavar="FLOAT",
+        help="Maximum compressed and extracted package size in MiB (default: 10)",
+    )
+    p_export.add_argument(
+        "--max-member-mb", type=_positive_package_mb, metavar="FLOAT",
+        help="Maximum extracted member size in MiB (default: 8)",
+    )
+    p_export.add_argument(
+        "--exclude-name", action="append", default=[], metavar="NAME",
+        help="Exclude a member basename or fnmatch pattern; repeat to exclude more members",
     )
     p_export.set_defaults(func=cmd_export)
 

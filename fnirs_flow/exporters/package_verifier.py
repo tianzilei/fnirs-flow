@@ -10,18 +10,16 @@ from pathlib import Path, PurePosixPath
 
 from pydantic import BaseModel, Field
 
+from fnirs_flow.exporters.package_policy import (
+    ABSOLUTE_MAX_PACKAGE_BYTES,
+    MAX_MANIFEST_BYTES,
+    validate_archive_size,
+)
 from fnirs_flow.infrastructure.filesystem import is_macos_metadata_path
 from fnirs_flow.infrastructure.portability import (
     find_archive_absolute_path_records,
     format_archive_portability_error,
 )
-
-MAX_PACKAGE_BYTES = 10 * 1024**2
-MAX_UNCOMPRESSED_BYTES = 10 * 1024**2
-MAX_MEMBER_BYTES = 8 * 1024**2
-MAX_PACKAGE_FILES = 5_000
-MAX_COMPRESSION_RATIO = 1_000
-MAX_MANIFEST_BYTES = 1024**2
 
 
 class VerificationResult(BaseModel):
@@ -60,13 +58,19 @@ def verify_package(package_path: str | Path, expected_profile: str | None = None
         result.errors.append(f"Package must be a .zip file: {package_path}")
         return result
 
-    if package_path.stat().st_size > MAX_PACKAGE_BYTES:
+    if package_path.stat().st_size > ABSOLUTE_MAX_PACKAGE_BYTES:
         result.valid = False
-        result.errors.append("Package exceeds the 10 MiB size limit")
+        result.errors.append("Package exceeds the absolute limit of 8 GiB")
         return result
 
     try:
         with zipfile.ZipFile(package_path, "r") as zf:
+            try:
+                validate_archive_size(zf, package_path.stat().st_size)
+            except ValueError as exc:
+                result.valid = False
+                result.errors.append(str(exc))
+                return result
             if not _validate_archive_bounds(zf, result):
                 result.valid = False
                 return result
@@ -204,15 +208,6 @@ def _is_safe_member_path(name: str) -> bool:
 
 def _validate_archive_bounds(zf: zipfile.ZipFile, result: VerificationResult) -> bool:
     infos = zf.infolist()
-    names = [info.filename for info in infos]
-    if len(names) != len(set(names)):
-        result.errors.append("Package contains duplicate paths")
-        return False
-    if len(names) > MAX_PACKAGE_FILES:
-        result.errors.append("Package contains too many files")
-        return False
-
-    total_uncompressed = 0
     for info in infos:
         if not _is_safe_member_path(info.filename):
             result.errors.append(f"Unsafe zip entry: {info.filename}")
@@ -220,21 +215,6 @@ def _validate_archive_bounds(zf: zipfile.ZipFile, result: VerificationResult) ->
         mode = info.external_attr >> 16
         if stat.S_ISLNK(mode):
             result.errors.append(f"Symbolic links are not allowed: {info.filename}")
-            return False
-        if info.is_dir():
-            continue
-        if info.file_size > MAX_MEMBER_BYTES:
-            result.errors.append(f"Package member exceeds the 8 MiB size limit: {info.filename}")
-            return False
-        total_uncompressed += info.file_size
-        if total_uncompressed > MAX_UNCOMPRESSED_BYTES:
-            result.errors.append("Package exceeds the 10 MiB extracted-size limit")
-            return False
-        if info.file_size and info.compress_size == 0:
-            result.errors.append(f"Package member has an invalid compressed size: {info.filename}")
-            return False
-        if info.compress_size and info.file_size / info.compress_size > MAX_COMPRESSION_RATIO:
-            result.errors.append(f"Package member compression ratio is too high: {info.filename}")
             return False
     return True
 
