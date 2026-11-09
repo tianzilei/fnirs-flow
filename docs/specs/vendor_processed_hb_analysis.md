@@ -37,6 +37,21 @@ The event and contrast tables are authoritative inputs. Unknown columns,
 duplicate identifiers, non-finite timing, missing model definitions, and
 non-estimable contrasts fail closed.
 
+## Channel identity and record-specific windows
+
+Annotation IDs and artifact-mask headers align by positive vendor channel
+number. Aliases such as `ch-1`, `ch_1`, `ch001`, `channel 1` and `通道1` identify
+the same channel. Annotation output IDs retain the recording's names, and mask
+columns follow the recording's order. Duplicate, unknown, missing or conflicting
+identities fail closed rather than falling back to column position.
+
+The population or signal table can specify `window_set_uri` (alias
+`window_set_path`), with population values taking precedence. A nonempty value
+loads a frozen window-set JSON for that recording and overrides the preset's
+static `windows`. Empty values retain the static-window behavior. An unreadable
+or invalid window set emits `WINDOW_SET_INVALID` at stage `window_qc`, excludes
+that record, and permits the remaining batch to run.
+
 ## Generic design models
 
 The default experimental preset provides three reusable model structures:

@@ -59,6 +59,7 @@ def discover_frozen_processed_hb(
                     subject_id=pop.get("subject_id", ""),
                     session_id=pop.get("session_id", ""),
                     signal_uri=pop.get("fnirs_signal_uri", pop.get("fnirs_signal_path", "")),
+                    window_set_uri=pop.get("window_set_uri") or pop.get("window_set_path", ""),
                     artifact_mask_uri=pop.get("artifact_mask_uri", ""),
                     artifact_mask_sha256=pop.get("artifact_mask_sha256", ""),
                     runtime_signal_path="",
@@ -86,6 +87,10 @@ def discover_frozen_processed_hb(
                 subject_id=pop.get("subject_id", signal.get("subject_id", "")),
                 session_id=pop.get("session_id", signal.get("session_id", "")),
                 signal_uri=source,
+                window_set_uri=(
+                    pop.get("window_set_uri") or pop.get("window_set_path")
+                    or signal.get("window_set_uri") or signal.get("window_set_path", "")
+                ),
                 artifact_mask_uri=pop.get("artifact_mask_uri", signal.get("artifact_mask_uri", "")),
                 artifact_mask_sha256=pop.get(
                     "artifact_mask_sha256", signal.get("artifact_mask_sha256", "")

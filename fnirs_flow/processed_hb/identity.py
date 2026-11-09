@@ -1,0 +1,29 @@
+"""Vendor channel identity shared by processed-Hb input boundaries."""
+
+from __future__ import annotations
+
+import re
+from numbers import Integral
+from typing import Any
+
+
+def parse_channel_number(value: Any) -> int | None:
+    """Parse a positive vendor number; reject partial or ambiguous labels."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, Integral):
+        return int(value) if value > 0 else None
+    if not isinstance(value, str):
+        return None
+    match = re.fullmatch(r"(?:ch(?:annel)?[\s_-]*|通道\s*)?(\d+)", value.strip(), re.IGNORECASE)
+    if match is None:
+        return None
+    number = int(match.group(1))
+    return number if number > 0 else None
+
+
+def canonical_channel_id(number: int) -> str:
+    """Format a positive vendor channel number as ``ch001``."""
+    if isinstance(number, bool) or not isinstance(number, Integral) or number <= 0:
+        raise ValueError("channel number must be a positive integer")
+    return f"ch{number:03d}"

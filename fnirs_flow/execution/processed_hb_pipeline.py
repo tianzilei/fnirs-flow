@@ -484,15 +484,35 @@ def run_processed_hb(
             # P0 frozen-window QC/feature branch.  Keep this separate from the
             # first-level GLM rows so failures remain auditable and do not
             # alter model eligibility.
-            window_cfg = preset.get("windows")
-            if window_cfg:
-                window_set = ingest_frozen_window_set(
+            window_set = None
+            try:
+                if run.window_set_uri:
+                    window_set = ingest_frozen_window_set(
+                        _resolve_manifest_artifact(run.window_set_uri, compiled, data_root)
+                    )
+                elif preset.get("windows"):
+                    window_set = ingest_frozen_window_set(
+                        {
+                            "window_set_version": preset.get("window_set_version", ""),
+                            "closure": preset.get("window_closure", "left"),
+                            "windows": preset["windows"],
+                        }
+                    )
+            except Exception as exc:
+                rows["exclusions"].append(
                     {
-                        "window_set_version": preset.get("window_set_version", ""),
-                        "closure": preset.get("window_closure", "left"),
-                        "windows": window_cfg,
+                        **base,
+                        "stage": "window_qc",
+                        "scope_type": "record",
+                        "scope_id": run.fnirs_record_id,
+                        "status": "fail",
+                        "reason_code": "WINDOW_SET_INVALID",
+                        "message": str(exc),
+                        "source_artifact": run.window_set_uri,
                     }
                 )
+                continue
+            if window_set is not None:
                 # Channel annotation is a required analysis input; a missing
                 # or invalid mapping closes this record before feature output.
                 mapping_path = preset.get("channel_annotation_path") or preset.get("channel_mapping_path")

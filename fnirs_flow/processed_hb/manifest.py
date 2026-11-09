@@ -169,11 +169,10 @@ def join_channel_annotation_table(
     else:
         rows = [dict(r) for r in channel_data]
         digest = hashlib.sha256(repr(rows).encode()).hexdigest()
-    def key(row: Mapping[str, Any]) -> str:
-        return str(row.get("channel_id", row.get("vendor_channel_number", ""))).strip()
-    index: dict[str, dict[str, Any]] = {}
-    vendor_index: dict[str, dict[str, Any]] = {}
-    vendor_numbers: set[str] = set()
+    from .identity import parse_channel_number
+
+    vendor_index: dict[int, dict[str, Any]] = {}
+    vendor_numbers: set[int] = set()
     source_detector_pairs: set[str] = set()
     for source_row in rows:
         missing = [f for f in required_fields if not str(source_row.get(f, "")).strip()]
@@ -184,38 +183,45 @@ def join_channel_annotation_table(
             missing.append("mni_x/mni_y/mni_z")
         if missing:
             raise ValueError(f"channel annotation missing required fields: {missing}")
-        k = key(source_row)
-        if not k or k in index:
-            raise ValueError(f"duplicate or blank channel annotation: {k!r}")
-        vendor_number = str(source_row["vendor_channel_number"]).strip()
+        vendor_number = parse_channel_number(source_row["vendor_channel_number"])
+        channel_number = parse_channel_number(source_row["channel_id"])
+        if vendor_number is None or channel_number != vendor_number:
+            raise ValueError("channel annotation identity is unknown or ambiguous")
         if vendor_number in vendor_numbers:
             raise ValueError(f"duplicate vendor channel number: {vendor_number!r}")
         pair = str(source_row["source_detector_pair"]).strip()
         if pair in source_detector_pairs:
             raise ValueError(f"duplicate source-detector pair: {pair!r}")
-        index[k] = source_row
         vendor_index[vendor_number] = source_row
         vendor_numbers.add(vendor_number)
         source_detector_pairs.add(pair)
+    channels = list(channels)
     names = [str(getattr(c, "channel", c)) for c in channels]
+    numbers = [parse_channel_number(name) for name in names]
+    if None in numbers or len(set(numbers)) != len(numbers):
+        raise ValueError("channel identities are unknown or not one-to-one")
+    for channel, number in zip(channels, numbers):
+        declared = getattr(channel, "vendor_channel_number", number)
+        if parse_channel_number(declared) != number:
+            raise ValueError("channel identity is ambiguous")
     if expected_channel_count is not None and len(names) != expected_channel_count:
         raise ValueError(f"expected {expected_channel_count} channels, observed {len(names)}")
     if expected_channel_count is not None and len(rows) != expected_channel_count:
         raise ValueError(f"expected {expected_channel_count} channel annotations, observed {len(rows)}")
     joined: list[dict[str, Any]] = []
     allowed = set(allowed_probe_roles)
-    for i, name in enumerate(names, 1):
-        row: dict[str, Any] | None = index.get(name)
-        if row is None:
-            row = vendor_index.get(str(i))
+    if set(vendor_index) - set(numbers):
+        raise ValueError("channel annotation contains unknown channels")
+    for number, name in zip(numbers, names):
+        row: dict[str, Any] | None = vendor_index.get(number)
         if row is None:
             raise ValueError(f"missing channel annotation for {name}")
         role = row.get("probe_role", "subject_re")
         if role not in allowed:
             raise ValueError(f"probe role not allowed for channel {name}: {role}")
         item: dict[str, Any] = dict(row)
-        item.setdefault("channel_id", name)
-        item.setdefault("vendor_channel_number", i)
+        item["channel_id"] = name
+        item["vendor_channel_number"] = number
         item["mapping_sha256"] = digest
         item["mapping_version"] = str(item.get("mapping_version") or mapping_version)
         if not item["mapping_version"]:
