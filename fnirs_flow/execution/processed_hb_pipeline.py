@@ -664,6 +664,22 @@ def run_processed_hb(
             eligible_events = list(event_set.events)
             bundles = []
             compilers = (compile_condition_glm, compile_post_event_fir, compile_event_order_glm)
+            # An explicit, non-empty ``models`` list in the frozen preset limits
+            # compilation to those estimands; an empty/absent list preserves the
+            # historical behaviour of compiling every supported model.
+            requested_models = tuple(preset.get("models") or ())
+            if requested_models:
+                supported = {
+                    "compile_condition_glm": "glm_conditions_canonical_td_v1",
+                    "compile_post_event_fir": "fir_post_event_0_30_10s_v1",
+                    "compile_event_order_glm": "glm_event_order_linear_canonical_td_v1",
+                }
+                unknown = sorted(set(requested_models) - set(supported.values()))
+                if unknown:
+                    raise ValueError(f"UNKNOWN_MODEL_ID:{','.join(unknown)}")
+                compilers = tuple(
+                    compiler for compiler in compilers if supported[compiler.__name__] in requested_models
+                )
             for compiler in compilers:
                 try:
                     bundles.append(compiler(regularized.timestamps_s, eligible_events))
