@@ -145,3 +145,23 @@ def test_unrewritten_embedded_path_reports_member_and_column(tmp_path):
     _write_table(root / "derivatives" / "notes.tsv", [["note"], ["Read from /Users/researcher/data.csv"]], "\t")
     with pytest.raises(ValueError, match=r"derivatives/notes.tsv: row 2, column 1 \(note\)"):
         export_package(root, tmp_path / "invalid.fnirsflow.zip")
+
+
+def test_appledouble_sidecar_is_skipped(tmp_path):
+    """AppleDouble ``._`` files on exFAT/SMB volumes are binary metadata, not content."""
+    root = tmp_path / "flow"
+    (root / "compiled").mkdir(parents=True)
+    (root / "compiled" / "plan.json").write_text('{"flow_id": "f"}', encoding="utf-8")
+    derivatives = root / "derivatives" / "processed_hb_first_level"
+    derivatives.mkdir(parents=True)
+    (derivatives / "channel_map.csv").write_text("channel\nch001\n", encoding="utf-8")
+    sidecar = derivatives / "._channel_map.csv"
+    sidecar.write_bytes(b"\x00\xb0" + bytes(range(64)))
+
+    package = root / "out.fnirsflow.zip"
+    export_package(root, package, profile_id="reproducibility_package")
+
+    with zipfile.ZipFile(package) as zf:
+        names = zf.namelist()
+    assert "derivatives/processed_hb_first_level/channel_map.csv" in names
+    assert not any(Path(name).name.startswith("._") for name in names)

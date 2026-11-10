@@ -392,6 +392,11 @@ def export_package(
     def add_portable_file(zf: zipfile.ZipFile, source: Path, arcname: str) -> None:
         if not source.is_file() or source.name.upper().endswith("_RE.TXT"):
             return
+        # AppleDouble/resource-fork sidecars (``._name``) appear when a project
+        # lives on a non-native volume (exFAT, SMB). They are binary metadata,
+        # never project content, and must not be decoded or packaged.
+        if is_macos_metadata_path(arcname):
+            return
         if source.suffix.lower() in SIGNAL_OR_WORK_EXTENSIONS:
             return
         if source.suffix.lower() not in TRACKABLE_EXTENSIONS:
@@ -399,7 +404,12 @@ def export_package(
         if is_excluded(arcname, source.stat().st_size):
             return
         if source.suffix.lower() in {".csv", ".tsv"}:
-            content, rewrites = portable_tabular_bytes(source, outdir)
+            try:
+                content, rewrites = portable_tabular_bytes(source, outdir)
+            except UnicodeDecodeError as exc:
+                raise ValueError(
+                    f"Package file is not UTF-8 text: {arcname}; re-encode it or exclude it with --exclude-name"
+                ) from exc
             findings = find_absolute_path_records(source, content=content)
             if findings:
                 raise ValueError(f"Package file contains a machine-local path: {arcname}: {findings[0]}")
