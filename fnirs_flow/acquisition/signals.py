@@ -265,7 +265,14 @@ def native_hb(signal: OpticalSignal) -> OpticalSignal:
     a = 4.515436681142 - np.log10(np.maximum(values, 1))
     a[values < 0] = 4.515
     absolute = ((a[:, :, :1] * k[0] + a[:, :, 1:2] * k[1]) + a[:, :, 2:3] * k[2]).astype("f4")
-    hb = vendor_round((absolute - absolute[:1]).astype("f4"), 6)
+    starts = list(np.flatnonzero(np.isin(np.asarray(signal.flags), [0xA, 0x2])))
+    if not starts or starts[0] != 0:
+        starts = [0] + starts
+    relative = absolute.copy()
+    for index, start in enumerate(starts):
+        end = starts[index + 1] if index + 1 < len(starts) else len(relative)
+        relative[start:end] = absolute[start:end] - absolute[start]
+    hb = vendor_round((relative - relative[:1]).astype("f4"), 6)
     meta = deepcopy(signal.metadata)
     meta.update(
         history=[*meta["history"], "shimadzu_native_hb"],

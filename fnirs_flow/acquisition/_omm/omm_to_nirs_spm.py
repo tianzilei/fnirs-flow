@@ -226,8 +226,14 @@ def vendor_round(values: np.ndarray, decimals: int) -> np.ndarray:
     return result
 
 
-def intensity_to_hb(raw_adc: np.ndarray, coefficients: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Dark subtraction -> absolute absorbance -> absolute Hb -> first-frame zero.
+def intensity_to_hb(
+    raw_adc: np.ndarray, coefficients: np.ndarray, reset_mask: np.ndarray | None = None
+) -> tuple[np.ndarray, np.ndarray]:
+    """Dark subtraction -> absolute absorbance -> absolute Hb -> zero at each reset.
+
+    Vendors restart the reported relative haemoglobin at every zero-reset record
+    (flag 0x0A or 0x02); records without extra resets are zeroed at the first
+    frame exactly as before.
 
     Returned Hb is quantized exactly like the six-decimal vendor TXT. Do not
     replace this with log(I0/I) followed by a matrix multiplication: finite
@@ -245,7 +251,20 @@ def intensity_to_hb(raw_adc: np.ndarray, coefficients: np.ndarray) -> tuple[np.n
         + absorbance[:, :, 1:2] * coefficients[1]
         + absorbance[:, :, 2:3] * coefficients[2]
     ).astype("f4")
-    relative_hb = (absolute_hb - absolute_hb[:1]).astype("f4")
+    if reset_mask is None:
+        starts = [0]
+    else:
+        mask = np.asarray(reset_mask, dtype=bool)
+        if mask.shape != (absolute_hb.shape[0],):
+            raise ValueError("reset_mask must match the time axis")
+        starts = list(np.flatnonzero(mask))
+        if not starts or starts[0] != 0:
+            starts = [0] + starts
+    relative_hb = absolute_hb.copy()
+    for index, start in enumerate(starts):
+        end = starts[index + 1] if index + 1 < len(starts) else len(relative_hb)
+        relative_hb[start:end] = absolute_hb[start:end] - absolute_hb[start]
+    relative_hb = (relative_hb - relative_hb[:1]).astype("f4")
     return (vendor_round(relative_hb, 6), invalid)
 
 
@@ -259,7 +278,8 @@ def convert_omm(path: str | Path) -> ConversionResult:
     records, data_start = _read_records(blob, base_end, nch)
     wavelengths, wavelength_offset = _nominal_wavelengths(blob, base_end, data_start, ports)
     coefficients = hb_coefficients(schema)
-    hb, invalid = intensity_to_hb(records["adc"], coefficients)
+    reset_mask = np.isin(records["flag"], [ZERO_FLAG, 2])
+    hb, invalid = intensity_to_hb(records["adc"], coefficients, reset_mask)
     time = vendor_round(records["time"], 3)
     task = ((records["flag"].astype(int) & MARKER_FLAG_BIT) != 0).astype("f8")
     zero_reset = records["flag"] == 10
