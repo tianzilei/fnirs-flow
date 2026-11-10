@@ -66,6 +66,15 @@ Condition labels and event counts come from the frozen event table. No model
 assumes a study-specific label sequence. Contrast definitions bind by model ID
 and regressor name, never by column position.
 
+## Low-order drift regressors
+
+A frozen preset may set `design_models.drift_order` (integer 0-10, default 0).
+The condition, FIR and event-order designs then append `drift_1..drift_k`
+polynomials of the centred, record-scaled time axis before the constant term.
+The order is part of the design parameters and therefore of the design hash;
+`0` reproduces the historical matrix byte-for-byte. Drift terms are auxiliary
+nuisance regressors and must not be used in contrasts.
+
 ## Statistical and release constraints
 
 The default solver request is AR(1) plus robust IRLS with explicit covariance
