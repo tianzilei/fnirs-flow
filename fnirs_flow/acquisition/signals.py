@@ -240,7 +240,7 @@ def select(signal: OpticalSignal, *, report=None, include_channels=None, exclude
 
 
 def native_hb(signal: OpticalSignal) -> OpticalSignal:
-    from ._omm.omm_to_nirs_spm import _header_profile, hb_coefficients, vendor_round
+    from ._omm.omm_to_nirs_spm import _header_profile, hb_coefficients, supported_record_flag as supported_flag, vendor_round
 
     if signal.stage != "dark_corrected" or signal.metadata.get("history") != ["omm_reader", "dark_current_correction"]:
         raise ValueError("NATIVE_PROFILE_INPUT: requires the full, unprocessed dark-corrected acquisition")
@@ -251,7 +251,7 @@ def native_hb(signal: OpticalSignal) -> OpticalSignal:
         signal.flags is None
         or signal.flags[0] != 0xA
         or np.count_nonzero(signal.flags == 0xA) != 1
-        or not np.isin(signal.flags, [0, 0xA, 0x140]).all()
+        or not np.all([supported_flag(int(v)) for v in signal.flags])
         or signal.marks is None
         or np.any(signal.marks)
         or signal.errors is None

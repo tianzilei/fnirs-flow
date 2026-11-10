@@ -46,6 +46,26 @@ _ABS_CONSTANT = 4.515436681142
 _NEGATIVE_SIGNAL_FALLBACK = 4.515
 
 
+MARKER_FLAG_BIT = 0x40
+ZERO_FLAG = 10
+
+
+def supported_record_flag(flag: int) -> bool:
+    """Accept idle, single zero-reset and task/event-marker records.
+
+    Task recordings set marker bits above the documented 0x140 task flag
+    (observed values include 0x240, 0x340, 0x440 and 0x540) and a small 0x2
+    record appears in some recordings. Flag bits do not enter the haemoglobin
+    conversion, so any flag carrying the marker bit or the documented 0x2 code is
+    accepted; flags that are neither idle, zero-reset nor a known record type are
+    still rejected.
+    """
+    value = int(flag)
+    if value in {0, 2, ZERO_FLAG, 320}:
+        return True
+    return bool(value & MARKER_FLAG_BIT)
+
+
 def _decode_header(blob: bytes, schema: dict) -> tuple[dict, int]:
     """Decode the flattened, big-endian Header.vi cluster; skip private strings."""
     types = schema["schema"]
@@ -144,7 +164,7 @@ def _read_records(blob: bytes, base_end: int, nch: int) -> tuple[np.ndarray, int
     records, offset = candidates[0]
     if not np.allclose(np.diff(records["time"]), 0.051, atol=1e-09, rtol=0):
         raise UnsupportedOMM("Only the verified 0.051-second sampling interval is supported")
-    if not np.all(np.isin(records["flag"], [0, 10, 320])):
+    if not np.all([supported_record_flag(value) for value in records["flag"]]):
         raise UnsupportedOMM("This recording contains unverified event flag types")
     if np.count_nonzero(records["flag"] == 10) != 1:
         raise UnsupportedOMM("Additional in-recording zero resets are not verified")
@@ -241,7 +261,7 @@ def convert_omm(path: str | Path) -> ConversionResult:
     coefficients = hb_coefficients(schema)
     hb, invalid = intensity_to_hb(records["adc"], coefficients)
     time = vendor_round(records["time"], 3)
-    task = (records["flag"] == 320).astype("f8")
+    task = ((records["flag"].astype(int) & MARKER_FLAG_BIT) != 0).astype("f8")
     zero_reset = records["flag"] == 10
     numeric = np.column_stack((time, task, np.zeros((len(time), 2)), hb.reshape(len(time), -1)))
     nirs_data = {
