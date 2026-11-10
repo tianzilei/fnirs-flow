@@ -662,6 +662,9 @@ def run_processed_hb(
                 rows["window_availability"].extend([{**base, **r} for r in window_availability])
                 rows["channel_annotations"].extend(dict(row) for row in channel_annotations)
             eligible_events = list(event_set.events)
+            drift_order = int((preset.get("design_models") or {}).get("drift_order", 0))
+            if drift_order < 0 or drift_order > 10:
+                raise ValueError("DESIGN_DRIFT_ORDER_OUT_OF_RANGE")
             bundles = []
             compilers = (compile_condition_glm, compile_post_event_fir, compile_event_order_glm)
             # An explicit, non-empty ``models`` list in the frozen preset limits
@@ -682,7 +685,7 @@ def run_processed_hb(
                 )
             for compiler in compilers:
                 try:
-                    bundles.append(compiler(regularized.timestamps_s, eligible_events))
+                    bundles.append(compiler(regularized.timestamps_s, eligible_events, drift_order=drift_order))
                 except Exception as exc:
                     model_id = {
                         "compile_condition_glm": "glm_conditions_canonical_td_v1",
