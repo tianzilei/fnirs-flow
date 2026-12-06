@@ -106,6 +106,7 @@ class CrossProcessLock:
 
     def __init__(self, lock_path: Path) -> None:
         self._lock_path = lock_path
+        self._holder_id: str | None = None
         self._heartbeat_thread: threading.Thread | None = None
         self._heartbeat_stop = threading.Event()
 
@@ -143,6 +144,7 @@ class CrossProcessLock:
                 )
                 os.write(fd, payload.encode("utf-8"))
                 os.close(fd)
+                self._holder_id = holder.holder_id
                 # Start heartbeat
                 self._start_heartbeat()
                 return holder
@@ -155,12 +157,23 @@ class CrossProcessLock:
                 time.sleep(min(0.2, max(0, deadline - time.monotonic())))
 
     def release(self) -> None:
-        """Release the cross-process lock."""
+        """Release the cross-process lock only if this holder still owns it.
+
+        A holder whose heartbeat lapsed may release after another process has
+        taken over; unconditionally unlinking would delete the successor's
+        lock and let two writers run concurrently.
+        """
         self._stop_heartbeat()
+        current = self.read_holder()
+        if current is not None and self._holder_id is not None:
+            if str(current.get("holder_id", "")) != self._holder_id:
+                return
         try:
             self._lock_path.unlink(missing_ok=True)
         except OSError:
             pass
+        finally:
+            self._holder_id = None
 
     def read_holder(self) -> dict[str, Any] | None:
         """Read the current lock holder info from the lock file."""
