@@ -60,7 +60,7 @@ def test_disconnect_before_request_body_reaches_router(api_key):
         "method": "POST",
         "path": "/body",
         "client": ("127.0.0.1", 8000),
-        "headers": [(b"x-api-key", api_key.encode())] if api_key else [],
+        "headers": [(b"host", b"127.0.0.1")] + ([(b"x-api-key", api_key.encode())] if api_key else []),
     }
     messages = []
 

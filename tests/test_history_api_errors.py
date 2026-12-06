@@ -1,0 +1,56 @@
+"""HTTP status regressions for design-history endpoints."""
+
+from __future__ import annotations
+
+from fastapi.testclient import TestClient
+
+import fnirs_flow.api.app as api_module
+from fnirs_flow.api.app import app
+from fnirs_flow.api.projects import ProjectStore
+
+
+def _client(tmp_path, monkeypatch) -> tuple[TestClient, str]:
+    store = ProjectStore(tmp_path)
+    monkeypatch.setattr(api_module, "_store", store)
+    client = TestClient(app)
+    created = client.post("/api/projects", json={"name": "History API"})
+    assert created.status_code in {200, 201}, created.text
+    return client, created.json()["id"]
+
+
+def test_uninitialized_history_returns_409(tmp_path, monkeypatch):
+    client, project_id = _client(tmp_path, monkeypatch)
+
+    commits = client.get(f"/api/projects/{project_id}/history/commits")
+    commit = client.post(f"/api/projects/{project_id}/history/commits", json={"message": "x"})
+
+    assert commits.status_code == 409
+    assert commit.status_code == 409
+
+
+def test_deleting_the_checked_out_branch_returns_409(tmp_path, monkeypatch):
+    client, project_id = _client(tmp_path, monkeypatch)
+    assert client.post(f"/api/projects/{project_id}/history/initialize").status_code == 200
+
+    response = client.delete(f"/api/projects/{project_id}/history/branches/main")
+
+    assert response.status_code == 409
+
+
+def test_read_only_import_rejects_history_mutations(tmp_path, monkeypatch):
+    client, project_id = _client(tmp_path, monkeypatch)
+    with api_module._store.edit_project(project_id, "import") as transaction:
+        assert transaction is not None
+        (transaction.output_dir / "import_metadata.json").write_text('{"read_only": true}', encoding="utf-8")
+        transaction.commit()
+    history = f"/api/projects/{project_id}/history"
+
+    assert client.get(history).status_code == 200
+    responses = [
+        client.post(f"{history}/initialize"),
+        client.post(f"{history}/migrate"),
+        client.post(f"{history}/commits", json={"message": "edit"}),
+        client.delete(f"{history}/branches/main"),
+    ]
+    assert all(response.status_code == 409 for response in responses)
+    assert all(response.json()["detail"]["code"] == "PROJECT_READ_ONLY" for response in responses)

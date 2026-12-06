@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from typing import Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException
+from starlette.concurrency import run_in_threadpool
 
 from fnirs_flow.api.error_responses import api_error
 from fnirs_flow.api.models import AIDraftEnvelope, AIDraftFlow, AIDraftValidation, GenerateAIDraftRequest
@@ -98,31 +99,38 @@ def _generate_template_flow(body: dict[str, Any], draft_inputs: dict[str, Any]) 
 async def generate_ai_draft_endpoint(body: GenerateAIDraftRequest) -> dict[str, Any]:
     payload = body.model_dump(exclude_none=True)
     ai_settings = _sanitize_ai_settings(payload)
-    draft_inputs = _draft_generation_inputs(payload, ai_settings)
+    draft_inputs = await run_in_threadpool(_draft_generation_inputs, payload, ai_settings)
     return draft_inputs["external_flow"] or _generate_template_flow(payload, draft_inputs)
 
 
 @router.post("/api/projects/{project_id}/ai/draft-flow")
 async def generate_ai_draft_for_project_endpoint(project_id: str, body: GenerateAIDraftRequest) -> dict[str, Any]:
+    store = _store()
+    initial = store.get_flow_state(project_id)
+    if initial is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    _, starting_version = initial
+
     payload = body.model_dump(exclude_none=True)
     ai_settings = _sanitize_ai_settings(payload)
-    draft_inputs = _draft_generation_inputs(payload, ai_settings)
+    draft_inputs = await run_in_threadpool(_draft_generation_inputs, payload, ai_settings)
     external = draft_inputs["external_flow"] is not None
     flow = draft_inputs["external_flow"] or _generate_template_flow(payload, draft_inputs)
     if external:
         flow.setdefault("metadata", {}).setdefault("ai_generation", {})["settings"] = draft_inputs["ai_settings"]
-    store = _store()
-    if store.get(project_id) is None:
-        raise HTTPException(status_code=404, detail="Project not found")
+    imported = False
     if external:
         with store.edit_project(project_id, "draft_saved") as transaction:
+            current = store.get_flow_state(project_id)
             store.save_draft(project_id, flow)
-            store.update_flow(project_id, flow)
+            if current is not None and current[1] == starting_version:
+                store.update_flow(project_id, flow)
+                imported = True
             transaction.commit()
     else:
         store.save_draft(project_id, flow)
     return {"status": "draft_pending", "flow_id": flow.get("flow_id"),
-            "ai_generation": flow.get("metadata", {}).get("ai_generation"), "imported_to_flow": external,
+            "ai_generation": flow.get("metadata", {}).get("ai_generation"), "imported_to_flow": imported,
             "message": ("Draft saved. Confirm with POST /api/projects/{id}/ai/confirm-draft"
                         " or discard with DELETE /api/projects/{id}/ai/draft")}
 

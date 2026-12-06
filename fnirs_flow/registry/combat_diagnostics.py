@@ -10,6 +10,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from fnirs_flow.validation.error_codes import ErrorCode, get_error_severity
 from fnirs_flow.validation.models import RiskItem
 
 
@@ -28,9 +29,48 @@ class ComBatOutputManifest(BaseModel):
     harmonization_method: str = "neuroCombat"
     input_site_count: int = 0
     input_subject_count: int = 0
+    input_run_count: int = 0
     covariates_preserved: list[str] = Field(default_factory=list)
     site_effects_removed: list[str] = Field(default_factory=list)
     parameters: dict[str, Any] = Field(default_factory=dict)
+
+
+def _subject_key(run: dict[str, Any], index: int) -> str:
+    subject = str(run.get("subject") or run.get("subject_id") or run.get("participant_id") or "").strip()
+    return subject or f"__missing_subject_{index}"
+
+
+def _site_value(run: dict[str, Any], site_field: str) -> str:
+    value = run.get(site_field)
+    return str(value).strip() if value is not None else ""
+
+
+def _covariate_present(run: dict[str, Any], name: str) -> bool:
+    value = run.get(name)
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    return True
+
+
+def _harmonization_risk(
+    *,
+    risk_id: str,
+    code: ErrorCode,
+    message: str,
+    suggested_action: str,
+    affected_object: str = "",
+) -> RiskItem:
+    return RiskItem(
+        risk_id=risk_id,
+        code=code.value,
+        severity=get_error_severity(code).value,
+        domain="harmonization",
+        affected_object=affected_object,
+        message=message,
+        suggested_action=suggested_action,
+    )
 
 
 def validate_combat_preflight(
@@ -42,16 +82,16 @@ def validate_combat_preflight(
     """Validate preconditions for ComBat harmonization.
 
     Checks:
-    - site field exists in data manifest
-    - Each site has sufficient samples
-    - Biological covariates are declared
-    - Site is not completely confounded with group
+    - every run declares a non-empty site field
+    - each site has enough distinct subjects (not runs)
+    - declared biological covariates are present and non-empty
+    - site is not completely confounded with group
 
     Args:
         data_manifest: Data manifest dict with subject_session_runs
         site_field: Field name for site/device information
         biological_covariates: List of biological covariate names to preserve
-        min_samples_per_site: Minimum samples required per site
+        min_samples_per_site: Minimum subjects required per site
 
     Returns:
         ComBatPreflightResult with risks and readiness status
@@ -61,53 +101,103 @@ def validate_combat_preflight(
         biological_covariates = []
 
     runs = data_manifest.get("subject_session_runs", [])
+    if not isinstance(runs, list):
+        runs = []
+    run_records = [run for run in runs if isinstance(run, dict)]
 
-    # Check 1: site field exists
-    has_site = any(site_field in run for run in runs)
-    if not has_site:
+    # Check 1: every run must declare a non-empty site. A default "unknown"
+    # site would be harmonized as if it were a real site and would satisfy the
+    # minimum sample count.
+    missing_site_runs = [
+        _subject_key(run, index) for index, run in enumerate(run_records) if not _site_value(run, site_field)
+    ]
+    if missing_site_runs:
+        result.site_summary = {
+            "n_sites": 0,
+            "site_counts": {},
+            "total_runs": len(run_records),
+            "total_subjects": len({_subject_key(run, index) for index, run in enumerate(run_records)}),
+            "missing_site_runs": len(missing_site_runs),
+        }
         result.risks.append(
-            RiskItem(
-                risk_id="combat-no-site-field",
-                severity="fatal",
-                domain="harmonization",
-                message=f"Site field '{site_field}' not found in data manifest",
-                suggested_action=(f"Add '{site_field}' field to each entry in data_manifest.subject_session_runs"),
+            _harmonization_risk(
+                risk_id="harmonization-site-missing",
+                code=ErrorCode.HARMONIZATION_SITE_MISSING,
+                affected_object=f"field:{site_field}",
+                message=(
+                    f"Site field '{site_field}' is missing or empty for "
+                    f"{len(missing_site_runs)}/{len(run_records)} runs"
+                ),
+                suggested_action=(
+                    f"Add a non-empty '{site_field}' value for every entry in data_manifest.subject_session_runs"
+                ),
             )
         )
         result.ready = False
         return result
 
-    # Check 2: site distribution
-    site_counts: dict[str, int] = {}
-    for run in runs:
-        site = run.get(site_field, "unknown")
-        site_counts[site] = site_counts.get(site, 0) + 1
+    # Check 2: site distribution counts distinct subjects, not run rows.
+    subjects_by_site: dict[str, set[str]] = {}
+    for index, run in enumerate(run_records):
+        site = _site_value(run, site_field)
+        subjects_by_site.setdefault(site, set()).add(_subject_key(run, index))
+    site_counts = {site: len(subjects) for site, subjects in subjects_by_site.items()}
+    total_subjects = len({_subject_key(run, index) for index, run in enumerate(run_records)})
 
     result.site_summary = {
         "n_sites": len(site_counts),
         "site_counts": site_counts,
-        "total_runs": len(runs),
+        "total_runs": len(run_records),
+        "total_subjects": total_subjects,
+        "missing_site_runs": 0,
     }
 
-    # Check 3: minimum samples per site
+    # Check 3: minimum subjects (not runs) per site. The severity is the
+    # documented high severity for harmonization-insufficient-samples.
     for site, count in site_counts.items():
         if count < min_samples_per_site:
-            severity = "high" if count < 3 else "medium"
             result.risks.append(
-                RiskItem(
+                _harmonization_risk(
                     risk_id=f"combat-few-samples-{site}",
-                    severity=severity,
-                    domain="harmonization",
-                    message=f"Site '{site}' has only {count} samples (minimum: {min_samples_per_site})",
-                    suggested_action="Consider merging similar sites or collecting more data",
+                    code=ErrorCode.HARMONIZATION_INSUFFICIENT_SAMPLES,
+                    affected_object=f"site:{site}",
+                    message=(
+                        f"Site '{site}' has only {count} subjects (minimum: {min_samples_per_site}); "
+                        "runs from the same subject do not add independent samples"
+                    ),
+                    suggested_action="Consider merging similar sites or collecting more subjects",
                 )
             )
 
-    # Check 4: covariates declared
+    # Check 4: declared biological covariates must actually be present.
+    missing_covariates: dict[str, list[str]] = {}
+    for name in biological_covariates:
+        missing = [
+            _subject_key(run, index) for index, run in enumerate(run_records) if not _covariate_present(run, name)
+        ]
+        if missing:
+            missing_covariates[name] = missing
     result.covariate_summary = {
-        "declared_covariates": biological_covariates,
+        "declared_covariates": list(biological_covariates),
         "n_covariates": len(biological_covariates),
+        "missing_covariate_values": {name: len(subjects) for name, subjects in missing_covariates.items()},
     }
+    for name, missing in missing_covariates.items():
+        result.risks.append(
+            RiskItem(
+                risk_id=f"combat-missing-covariate-{name}",
+                severity="fatal",
+                domain="harmonization",
+                affected_object=f"covariate:{name}",
+                message=(
+                    f"Biological covariate '{name}' is declared but missing or empty for "
+                    f"{len(missing)}/{len(run_records)} runs"
+                ),
+                suggested_action=(
+                    f"Remove '{name}' from biological_covariates or provide a non-empty value for every run"
+                ),
+            )
+        )
 
     if not biological_covariates:
         result.risks.append(
@@ -121,22 +211,21 @@ def validate_combat_preflight(
         )
 
     # Check 5: site-group confounding (if group field available)
-    has_group = any("group" in run for run in runs)
+    has_group = any("group" in run for run in run_records)
     if has_group and len(site_counts) > 1:
         site_groups: dict[str, set[str]] = {}
-        for run in runs:
-            site = run.get(site_field, "unknown")
+        for run in run_records:
+            site = _site_value(run, site_field)
             group = run.get("group", "unknown")
-            site_groups.setdefault(site, set()).add(group)
+            site_groups.setdefault(site, set()).add(str(group))
 
         # Check if each site has only one group
         confounded = all(len(groups) == 1 for groups in site_groups.values())
         if confounded:
             result.risks.append(
-                RiskItem(
+                _harmonization_risk(
                     risk_id="combat-site-confounded",
-                    severity="high",
-                    domain="harmonization",
+                    code=ErrorCode.HARMONIZATION_SITE_CONFOUNDED,
                     message="Site is completely confounded with group variable",
                     suggested_action=(
                         "Site and group are perfectly correlated - harmonization may remove biological effects"
@@ -158,7 +247,8 @@ def generate_combat_output_manifest(
     """Generate output manifest after ComBat harmonization."""
     return ComBatOutputManifest(
         input_site_count=preflight.site_summary.get("n_sites", 0),
-        input_subject_count=preflight.site_summary.get("total_runs", 0),
+        input_subject_count=preflight.site_summary.get("total_subjects", 0),
+        input_run_count=preflight.site_summary.get("total_runs", 0),
         covariates_preserved=preflight.covariate_summary.get("declared_covariates", []),
         parameters=harmonization_params or {},
     )

@@ -26,6 +26,7 @@ from fnirs_flow.cli_commands import (
     cmd_import_analyzir,
     cmd_import_homer3,
     cmd_import_package,
+    cmd_migrate_legacy_bundle,
     cmd_processed_hb_acceptance,
     cmd_relink_data,
     cmd_rerun,
@@ -203,13 +204,21 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["reproducibility_package", "submission_package", "reviewer_package"],
         help="Expected package profile (optional)",
     )
+    p_verify.add_argument("--allow-large-package", action="store_true", help="Honor larger limits in a trusted archive")
     p_verify.set_defaults(func=cmd_verify_package)
 
     p_import_package = subparsers.add_parser("import-package", help="Import a .fnirsflow.zip package")
     p_import_package.add_argument("package_path", help="Path to .fnirsflow.zip file")
     p_import_package.add_argument("--outdir", required=True, help="Directory for imported package files")
     p_import_package.add_argument("--data-root", help="Optional local data root for immediate relinking")
+    p_import_package.add_argument("--allow-large-package", action="store_true",
+                                  help="Honor larger limits in a trusted archive")
     p_import_package.set_defaults(func=cmd_import_package)
+
+    p_migrate_bundle = subparsers.add_parser("migrate-legacy-bundle", help="Upgrade a schema 1.0 project bundle")
+    p_migrate_bundle.add_argument("project_id")
+    p_migrate_bundle.add_argument("--store-dir", required=True, help="Directory containing the editable project bundle")
+    p_migrate_bundle.set_defaults(func=cmd_migrate_legacy_bundle)
 
     p_relink = subparsers.add_parser("relink-data", help="Relink an imported package to local data")
     p_relink.add_argument("package_dir", help="Directory containing the imported package")

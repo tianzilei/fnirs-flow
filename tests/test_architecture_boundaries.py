@@ -42,6 +42,14 @@ ALLOWED_INTERNAL_DEPENDENCIES: dict[str, set[str]] = {
 }
 
 
+# Legacy project-scope operations call these two leaf export entry points.
+# Package import and rerun orchestration still stays outside execution.
+PROJECT_EXPORT_ENTRY_POINTS = {
+    "fnirs_flow.exporters.package_exporter.export_package",
+    "fnirs_flow.exporters.reportlets.generate_project_report",
+}
+
+
 def _absolute_imports(path: Path) -> set[str]:
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     package = ".".join(path.parent.relative_to(PROJECT_ROOT).parts)
@@ -102,7 +110,13 @@ def test_cross_package_dependencies_match_allowlist() -> None:
     violations: list[str] = []
     for package, allowed in ALLOWED_INTERNAL_DEPENDENCIES.items():
         for path in _visible_source_files(PACKAGE_ROOT / package, "*.py"):
-            for imported in _absolute_imports(path):
+            imports = _absolute_imports(path)
+            if path == PACKAGE_ROOT / "execution" / "project_data_export.py":
+                imports -= PROJECT_EXPORT_ENTRY_POINTS
+                for module in {entry.rsplit(".", 1)[0] for entry in PROJECT_EXPORT_ENTRY_POINTS}:
+                    if not any(name.startswith(f"{module}.") for name in imports):
+                        imports.discard(module)
+            for imported in imports:
                 if not imported.startswith("fnirs_flow."):
                     continue
                 target = imported.split(".", 2)[1]

@@ -1,7 +1,7 @@
 # fnirs-flow Public API Contract
 
 Version: 1.3.0
-Updated: 2026-10-20
+Updated: 2026-12-07
 
 This document defines the stable public surface of fnirs-flow. Any breaking change to these surfaces requires a schema version bump and changelog entry.
 
@@ -273,6 +273,18 @@ referenced files under their original SHA-256 filenames. Export by run ID
 verifies those bytes before opening the archive.
 Full attempt results identify the saved archive with `run_archive_sha256`
 and leave the detached artifacts' local paths empty.
+
+### MNE task GLM noise model
+
+Set `config.noise_model` to `ar1` on the `first_level_glm` Atom of a current
+Flow to fit Prais–Winsten AR(1) on a contiguous recording. The default is OLS.
+The GLM summary lists channel indices and their estimated autocorrelation
+in the same order. The estimator is bounded at ±0.99. Channel contrast tables
+include standard errors, t statistics, two-sided p values, and residual degrees
+of freedom. With a perfect fit, the effect remains available and undefined
+autocorrelation, t statistics, and p values are represented as JSON null.
+Undefined contrast statistics are empty in CSV. ROI means use channel effect
+estimates.
 
 ### Guided Task GLM actions
 
@@ -1018,6 +1030,22 @@ case.
 HTTP request bodies are limited to 10 MiB of received bytes, including chunked
 requests; larger bodies return 413. Invalid `Content-Length` values return 400.
 The generated endpoint and DTO contract is shipped in `generated/openapi.json`.
+
+## 12. Evidence Pagination
+
+`GET /api/evidence/lineage/{object_type}/{object_id}` returns matching events
+in append order. Encode an object ID containing reserved URL characters before
+building the path. The default `limit` is 200, with an allowed range of 1 to
+1,000. The zero-based `offset` defaults to 0. The response includes
+`events`, `total`, `limit`, and `offset`. The page and count come from the
+same verified log. Appends preserve earlier offsets. A missing lineage returns
+404, and an unavailable or invalid event log returns 503.
+
+Evidence sources, proposals, the claim review queue, verification runs,
+quarantine, clusters, and synthesis lists accept the same `offset` and
+`limit` parameters with a default `limit` of 100. Their response includes
+`items`, `count`, `limit`, and `offset`. The `count` is the total matching the route and filters. Existing resources return an empty page for offsets at or
+beyond the count. Missing verification runs or claim syntheses return 404.
 
 ## Versioning
 

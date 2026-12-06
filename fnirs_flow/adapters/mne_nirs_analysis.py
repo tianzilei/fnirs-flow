@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 
@@ -204,7 +204,7 @@ def first_level_glm(
         raw: MNE Raw object with haemoglobin channels
         design_matrix: Output from build_design_matrix
         hrf_model: HRF model type
-        noise_model: Ordinary least-squares fit ('ols')
+        noise_model: Ordinary least squares ('ols') or Prais-Winsten AR(1) ('ar1')
         nonfinite_policy: ``error`` fails closed and records input quality;
             ``drop_channels`` explicitly excludes affected channels while
             retaining their original channel indices in downstream outputs.
@@ -212,8 +212,6 @@ def first_level_glm(
     Returns:
         Dictionary with GLM results (beta maps, statistics)
     """
-    if noise_model != "ols":
-        raise ValueError("The MNE Task GLM implements noise_model='ols'.")
     data = raw.get_data()
     short_channels = set(design_matrix.get("short_channel_indices", ()))
     channel_indices = [index for index in range(data.shape[0]) if index not in short_channels]
@@ -280,6 +278,65 @@ def first_level_glm(
         raise ValueError("GLM design matrix contains non-finite values")
     if X.shape[0] <= X.shape[1]:
         raise ValueError("GLM requires more samples than regressors")
+    requested_noise_model = str(noise_model).strip().casefold()
+    if requested_noise_model not in {"ols", "ar1"}:
+        raise ValueError(f"noise_model must be 'ols' or 'ar1', got {noise_model!r}")
+
+    if requested_noise_model == "ar1":
+        from fnirs_flow.analysis.first_level_solvers import fit_first_level
+
+        descriptions = getattr(getattr(raw, "annotations", None), "description", ())
+        if any(str(description).strip().casefold() in {"bad boundary", "edge boundary"}
+               for description in descriptions):
+            raise ValueError("AR(1) requires a contiguous recording without boundary annotations.")
+
+        ar_betas: list[np.ndarray] = []
+        ar_stats: list[np.ndarray] = []
+        ar_residuals: list[np.ndarray] = []
+        ar_covariances: list[np.ndarray] = []
+        ar_rhos: list[float | None] = []
+        ar_iterations: list[int] = []
+        ar_df = X.shape[0] - X.shape[1]
+        for channel_index, row in zip(channel_indices, data, strict=True):
+            # Fit in unit-scale space so rho and convergence are independent of
+            # the haemoglobin concentration unit. Convert back for the outputs.
+            scale = float(np.max(np.abs(row))) or 1.0
+            try:
+                fit = fit_first_level(row / scale, X, solver_requested="ar1")
+            except (ValueError, np.linalg.LinAlgError) as exc:
+                raise ValueError(f"AR(1) fit failed for channel index {channel_index}: {exc}") from exc
+            if fit["df"] != ar_df:
+                raise ValueError(f"AR(1) whitening made the design rank deficient for channel index {channel_index}.")
+            beta = np.asarray(fit["beta"], dtype=float) * scale
+            covariance = (np.asarray(fit["covariance"], dtype=float) * scale) * scale
+            residuals = np.asarray(fit["residuals"], dtype=float) * scale
+            if not all(np.isfinite(value).all() for value in (beta, covariance, residuals)):
+                raise ValueError(f"AR(1) fit exceeds the numeric range for channel index {channel_index}.")
+            ar_betas.append(beta)
+            ar_stats.append(np.asarray(fit["statistic"], dtype=float))
+            ar_residuals.append(residuals)
+            ar_covariances.append(covariance)
+            ar_rhos.append(float(cast(Any, fit["ar1_rho"])) if fit["ar1_rho_estimable"] else None)
+            ar_iterations.append(int(cast(Any, fit["ar_iterations"])))
+        return {
+            "betas": np.asarray(ar_betas),
+            "t_stats": np.asarray(ar_stats),
+            "residuals": np.asarray(ar_residuals),
+            "covariances": np.asarray(ar_covariances),
+            "n_channels": n_channels,
+            "channel_indices": channel_indices,
+            "n_conditions": len(design_matrix.get("conditions", [])),
+            "n_regressors": X.shape[1],
+            "conditions": design_matrix["conditions"],
+            "regressor_names": design_matrix.get("regressor_names", []),
+            "df": ar_df,
+            "hrf_model": hrf_model,
+            "noise_model": requested_noise_model,
+            "ar1_rho": ar_rhos,
+            "ar1_iterations": ar_iterations,
+            "covariance_method": "model_based_prais_winsten",
+            "data_quality": data_quality,
+        }
 
     # Solve OLS directly instead of forming the normal equations for the beta
     # estimate. Scaling prevents Accelerate/BLAS from emitting spurious
@@ -315,7 +372,7 @@ def first_level_glm(
         "regressor_names": design_matrix.get("regressor_names", []),
         "df": X.shape[0] - X.shape[1],
         "hrf_model": hrf_model,
-        "noise_model": noise_model,
+        "noise_model": requested_noise_model,
         "data_quality": data_quality,
     }
 
@@ -380,16 +437,39 @@ def estimate_contrast(
         if not np.isfinite(weights).all():
             raise ValueError(f"Contrast '{name}' must use finite weights.")
         c_betas = betas @ weights
+        if not np.isfinite(c_betas).all():
+            raise ValueError(f"Contrast '{name}' produced a non-finite estimate.")
+        result = {
+            "name": name,
+            "weights": weights.tolist(),
+            "contrast_values": c_betas,
+            "n_channels": n_channels,
+            "channel_indices": channel_indices,
+        }
+        if glm_result.get("noise_model") == "ar1":
+            from scipy import stats
 
-        contrast_results.append(
-            {
-                "name": name,
-                "weights": weights.tolist(),
-                "contrast_values": c_betas,
-                "n_channels": n_channels,
-                "channel_indices": channel_indices,
-            }
-        )
+            from fnirs_flow.analysis.contrasts import contrast_covariance
+
+            covariance = np.asarray(glm_result["covariances"], dtype=float)
+            if covariance.shape != (n_channels, n_regressors, n_regressors) or not np.isfinite(covariance).all():
+                raise ValueError("AR(1) contrast estimation requires finite coefficient covariance for each channel.")
+            contrast_weights = weights[None, :]
+            variances = contrast_covariance(covariance, contrast_weights, contrast_weights)[:, 0, 0]
+            if not np.isfinite(variances).all():
+                raise ValueError(f"Contrast '{name}' produced a non-finite variance.")
+            standard_errors = np.sqrt(np.maximum(variances, 0))
+            statistics = np.divide(
+                c_betas, standard_errors, out=np.full_like(c_betas, np.nan), where=standard_errors > 0,
+            )
+            df = int(glm_result["df"])
+            result.update({
+                "standard_error": standard_errors,
+                "t_statistic": statistics,
+                "p_value": 2 * stats.t.sf(np.abs(statistics), df),
+                "df": df,
+            })
+        contrast_results.append(result)
 
     return {
         "contrasts": contrast_results,
@@ -414,7 +494,13 @@ def channel_output(contrast_result: dict[str, Any]) -> dict[str, Any]:
     for i, original_index in enumerate(channel_indices):
         ch_data: dict[str, Any] = {"channel_idx": original_index}
         for contrast in contrast_result["contrasts"]:
-            ch_data[f"{contrast['name']}_beta"] = float(contrast["contrast_values"][i])
+            name = contrast["name"]
+            ch_data[f"{name}_beta"] = float(contrast["contrast_values"][i])
+            if "t_statistic" in contrast:
+                for field in ("standard_error", "t_statistic", "p_value"):
+                    value = float(contrast[field][i])
+                    ch_data[f"{name}_{field}"] = value if np.isfinite(value) else None
+                ch_data[f"{name}_df"] = contrast["df"]
         channels.append(ch_data)
 
     return {
@@ -469,7 +555,10 @@ def roi_output(
         if not selected_channels:
             roi_data["status"] = "no_retained_channels"
         else:
-            for key in sorted(set().union(*(channel.keys() for channel in selected_channels)) - {"channel_idx"}):
+            keys = set().union(*(channel.keys() for channel in selected_channels)) - {"channel_idx"}
+            for key in sorted(keys):
+                if key.endswith(("_standard_error", "_t_statistic", "_p_value", "_df")):
+                    continue
                 values = [channel[key] for channel in selected_channels if key in channel]
                 if values and np.isfinite(values).all():
                     roi_data[f"{key}_mean"] = float(np.mean(values))

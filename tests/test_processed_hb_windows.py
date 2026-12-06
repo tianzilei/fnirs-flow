@@ -176,9 +176,9 @@ def test_per_record_window_sets_override_static_preset(tmp_path, column, source)
 
 
 @pytest.mark.parametrize('bad', ['missing', 'invalid'])
-def test_invalid_record_window_set_excluded_and_batch_continues(tmp_path, bad):
+def test_invalid_record_window_set_only_excludes_window_features(tmp_path, bad):
     result, features, exclusions = _project(tmp_path, [bad, (40, 50)])
-    assert result['successful_record_pairs'] == 1
+    assert result['successful_record_pairs'] == 2
     invalid = [r for r in exclusions if r['reason_code'] == 'WINDOW_SET_INVALID']
     assert len(invalid) == 1 and invalid[0]['stage'] == 'window_qc'
     assert {r['fnirs_record_id'] for r in features} == {'F1'}
@@ -236,7 +236,7 @@ def test_portable_windows_reproduce_per_record_features_after_relink(tmp_path):
     changed = imported / runs[0]['window_set_uri']
     changed.write_text(changed.read_text().replace('20,', '21,'))
     rerun = rerun_package(imported)
-    assert rerun['successful_runs'] == 1
+    assert rerun['successful_runs'] == 2
     with (result / 'exclusion_manifest.csv').open() as stream:
         failures = list(csv.DictReader(stream))
     assert [(row['fnirs_record_id'], row['reason_code']) for row in failures] == [('F0', 'WINDOW_SET_INVALID')]

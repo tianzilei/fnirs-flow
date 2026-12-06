@@ -53,39 +53,67 @@ from fnirs_flow.processed_hb import (
 )
 
 
+class _SkipWindowBranch(Exception):
+    """Skip a reported window or QC failure while retaining main-model eligibility."""
+
+
 def _load_manifest(compiled_dir: str | Path) -> DataManifest:
     path = Path(compiled_dir) / "data_manifest.json"
     return DataManifest.model_validate_json(path.read_text(encoding="utf-8"))
 
 
+def _resolve_within(root: Path, relative: str, *, allow_basename: bool = False) -> Path | None:
+    path = Path(relative)
+    if path.is_absolute() or ".." in path.parts or "\\" in relative:
+        return None
+    base = root.resolve()
+    candidate = (base / path).resolve()
+    if not candidate.is_relative_to(base):
+        return None
+    if candidate.is_file():
+        return candidate
+    if allow_basename and path.name != relative:
+        fallback = (base / path.name).resolve()
+        if fallback.is_relative_to(base) and fallback.is_file():
+            return fallback
+    return None
+
+
 def _resolve(value: str, data_root: str | Path | None) -> Path:
-    path = Path(value)
-    if path.is_file():
-        return path
-    if data_root:
-        relative = value.split("external-data://", 1)[-1]
-        if "/" in relative and value.startswith("external-data://"):
-            relative = relative.split("/", 1)[1]
-        candidate = Path(data_root) / relative
-        if candidate.exists():
-            return candidate
+    if value.startswith("external-data://"):
+        _, separator, relative = value.removeprefix("external-data://").partition("/")
+        if data_root and separator and relative:
+            candidate = _resolve_within(Path(data_root), relative, allow_basename=True)
+            if candidate is not None:
+                return candidate
+    else:
+        path = Path(value)
+        if path.is_absolute() and path.is_file():
+            return path
+        if data_root:
+            candidate = _resolve_within(Path(data_root), value, allow_basename=True)
+            if candidate is not None:
+                return candidate
     raise FileNotFoundError(value)
 
 
 def _resolve_manifest_artifact(value: str, compiled_dir: Path, data_root: str | Path | None) -> Path:
     path = Path(value)
-    if path.exists():
-        return path
-    for root in (compiled_dir, compiled_dir.parent, Path(data_root) if data_root else None):
-        if root is None:
-            continue
-        candidate = root / value
-        if candidate.exists():
-            return candidate
-        basename_candidate = root / Path(value).name
-        if basename_candidate.exists():
-            return basename_candidate
-    return _resolve(value, data_root)
+    if value.startswith("external-data://"):
+        return _resolve(value, data_root)
+    if path.is_absolute():
+        if path.is_file():
+            return path
+    else:
+        for root in (compiled_dir, compiled_dir.parent):
+            candidate = _resolve_within(root, value)
+            if candidate is not None:
+                return candidate
+        if data_root:
+            candidate = _resolve_within(Path(data_root), value, allow_basename=True)
+            if candidate is not None:
+                return candidate
+    raise FileNotFoundError(value)
 
 
 def _load_preset(compiled_dir: Path) -> tuple[dict[str, Any], Path]:
@@ -259,8 +287,12 @@ def run_processed_hb(
     contrast_path = (
         _resolve_manifest_artifact(manifest.contrast_matrix_uri, compiled, data_root)
         if manifest.contrast_matrix_uri
-        else Path()
+        else None
     )
+    for label, path in (("events", events_path), ("contrast_matrix", contrast_path)):
+        expected = manifest.frozen_input_sha256.get(label)
+        if expected and (path is None or expected != sha256_file(path)):
+            raise ValueError(f"FROZEN_INPUT_HASH_MISMATCH:{label}")
     successful_pairs: set[str] = set()
     eligible_pairs: set[str] = set()
     requested_estimands: set[tuple[str, str, str]] = set()
@@ -419,156 +451,171 @@ def run_processed_hb(
                         "source_artifact": run.window_set_uri,
                     }
                 )
-                continue
-            if window_set is not None:
-                # Channel annotation is a required analysis input; a missing
-                # or invalid mapping closes this record before feature output.
-                mapping_path = preset.get("channel_annotation_path") or preset.get("channel_mapping_path")
-                if not mapping_path:
-                    raise ValueError("CHANNEL_MAPPING_NOT_CONFIGURED")
-                try:
-                    resolved_mapping_path = _resolve_manifest_artifact(str(mapping_path), compiled, data_root)
-                    channel_annotations = join_channel_annotation_table(
-                        resolved_mapping_path,
-                        recording.channels,
-                        expected_channel_count=int(expected_channel_count),
-                        allowed_probe_roles=preset.get("allowed_probe_roles", ()),
-                        mapping_version=str(preset.get("channel_mapping_version", "")),
-                    )
-                except Exception as exc:
-                    message = str(exc)
-                    reason_code = (
-                        "PROBE_ROLE_NOT_ALLOWED"
-                        if "probe role not allowed" in message
-                        else "CHANNEL_MAPPING_INVALID"
-                        if any(token in message for token in ("duplicate", "one-to-one", "expected"))
-                        else "CHANNEL_MAPPING_MISSING"
-                    )
-                    rows["exclusions"].append(
-                        {
-                            **base,
-                            "stage": "channel_mapping",
-                            "scope_type": "record",
-                            "scope_id": run.fnirs_record_id,
-                            "actual_channel_count": actual_channel_count,
-                            "expected_channel_count": int(expected_channel_count),
-                            "probe_role": ";".join(map(str, preset.get("allowed_probe_roles", ()))),
-                            "status": "fail",
-                            "reason_code": reason_code,
-                            "message": message,
-                            "policy_id": "processed_hb_channel_gate_v1",
-                            "source_artifact": str(mapping_path),
-                        }
-                    )
-                    continue
-                if not run.artifact_mask_uri:
-                    rows["exclusions"].append(
-                        {
-                            **base,
-                            "stage": "window_qc",
-                            "scope_type": "record",
-                            "scope_id": run.fnirs_record_id,
-                            "status": "fail",
-                            "reason_code": "ARTIFACT_MASK_MISSING",
-                            "message": "A frozen artifact-mask sidecar is required for final window QC",
-                            "policy_id": "processed_hb_window_qc_v1",
-                        }
-                    )
-                    continue
-                try:
-                    artifact_path = _resolve_manifest_artifact(run.artifact_mask_uri, compiled, data_root)
-                    artifact_mask = read_processed_hb_artifact_mask(
-                        artifact_path,
-                        regularized.timestamps_s.tolist(),
-                        [channel.channel for channel in recording.channels],
-                        max_time_deviation_s=float(
-                            preset.get("window_qc", {}).get("artifact_mask_max_time_deviation_s", 0.0)
+                window_set = None
+            try:
+                if window_set is not None:
+                    # Channel annotation is a required analysis input; a missing
+                    # or invalid mapping closes this record before feature output.
+                    mapping_path = preset.get("channel_annotation_path") or preset.get("channel_mapping_path")
+                    if not mapping_path:
+                        raise ValueError("CHANNEL_MAPPING_NOT_CONFIGURED")
+                    try:
+                        resolved_mapping_path = _resolve_manifest_artifact(str(mapping_path), compiled, data_root)
+                        channel_annotations = join_channel_annotation_table(
+                            resolved_mapping_path,
+                            recording.channels,
+                            expected_channel_count=int(expected_channel_count),
+                            allowed_probe_roles=preset.get("allowed_probe_roles", ()),
+                            mapping_version=str(preset.get("channel_mapping_version", "")),
+                        )
+                    except Exception as exc:
+                        message = str(exc)
+                        reason_code = (
+                            "PROBE_ROLE_NOT_ALLOWED"
+                            if "probe role not allowed" in message
+                            else "CHANNEL_MAPPING_INVALID"
+                            if any(token in message for token in ("duplicate", "one-to-one", "expected"))
+                            else "CHANNEL_MAPPING_MISSING"
+                        )
+                        rows["exclusions"].append(
+                            {
+                                **base,
+                                "stage": "channel_mapping",
+                                "scope_type": "record",
+                                "scope_id": run.fnirs_record_id,
+                                "actual_channel_count": actual_channel_count,
+                                "expected_channel_count": int(expected_channel_count),
+                                "probe_role": ";".join(map(str, preset.get("allowed_probe_roles", ()))),
+                                "status": "fail",
+                                "reason_code": reason_code,
+                                "message": message,
+                                "policy_id": "processed_hb_channel_gate_v1",
+                                "source_artifact": str(mapping_path),
+                            }
+                        )
+                        raise _SkipWindowBranch from None
+                    if not run.artifact_mask_uri:
+                        rows["exclusions"].append(
+                            {
+                                **base,
+                                "stage": "window_qc",
+                                "scope_type": "record",
+                                "scope_id": run.fnirs_record_id,
+                                "status": "fail",
+                                "reason_code": "ARTIFACT_MASK_MISSING",
+                                "message": "A frozen artifact-mask sidecar is required for final window QC",
+                                "policy_id": "processed_hb_window_qc_v1",
+                            }
+                        )
+                        raise _SkipWindowBranch from None
+                    try:
+                        artifact_path = _resolve_manifest_artifact(run.artifact_mask_uri, compiled, data_root)
+                        artifact_mask = read_processed_hb_artifact_mask(
+                            artifact_path,
+                            regularized.timestamps_s.tolist(),
+                            [channel.channel for channel in recording.channels],
+                            max_time_deviation_s=float(
+                                preset.get("window_qc", {}).get("artifact_mask_max_time_deviation_s", 0.0)
+                            ),
+                            policy_id=str(
+                                preset.get("window_qc", {}).get("artifact_policy_id", "processed_hb_window_qc_v1")
+                            ),
+                            policy_version=str(preset.get("window_qc", {}).get("artifact_policy_version", "1")),
+                        )
+                        if run.artifact_mask_sha256 and run.artifact_mask_sha256 != artifact_mask.sha256:
+                            raise ValueError("ARTIFACT_MASK_SHA256_MISMATCH")
+                    except Exception as exc:
+                        rows["exclusions"].append(
+                            {
+                                **base,
+                                "stage": "window_qc",
+                                "scope_type": "record",
+                                "scope_id": run.fnirs_record_id,
+                                "status": "fail",
+                                "reason_code": str(exc).split(":", 1)[0],
+                                "message": str(exc),
+                                "policy_id": "processed_hb_window_qc_v1",
+                                "source_artifact": run.artifact_mask_uri,
+                            }
+                        )
+                        raise _SkipWindowBranch from None
+                    # Regularized recordings expose channels x samples; the QC
+                    # helper normalizes orientation and emits one row per channel/window.
+                    window_qc = evaluate_processed_hb_window_qc(
+                        regularized,
+                        window_set,
+                        channel_annotations,
+                        artifact_mask.mask,
+                        min_valid_sample_fraction=float(preset.get("window_qc", {}).get("min_sample_fraction", 0.8)),
+                        max_artifact_duration_s=float(
+                            preset.get("window_qc", {}).get("max_continuous_artifact_s", 10.0)
                         ),
-                        policy_id=str(
-                            preset.get("window_qc", {}).get("artifact_policy_id", "processed_hb_window_qc_v1")
+                        qc_policy_id=artifact_mask.policy_id,
+                        qc_policy_version=artifact_mask.policy_version,
+                        input_sha256=recording.provenance.sha256,
+                        artifact_mask_sha256=artifact_mask.sha256,
+                    )
+                    window_identity = {
+                        "subject_id": run.subject_id,
+                        "session_id": run.session_id,
+                        "record_pair_id": run.record_pair_id,
+                    }
+                    identified_window_qc = [{**window_identity, **row} for row in window_qc]
+                    window_availability = aggregate_window_modality_availability(
+                        identified_window_qc,
+                        min_valid_channel_fraction=float(
+                            preset.get("window_qc", {}).get("min_valid_channel_fraction", 0.5)
                         ),
-                        policy_version=str(preset.get("window_qc", {}).get("artifact_policy_version", "1")),
                     )
-                    if run.artifact_mask_sha256 and run.artifact_mask_sha256 != artifact_mask.sha256:
-                        raise ValueError("ARTIFACT_MASK_SHA256_MISMATCH")
-                except Exception as exc:
-                    rows["exclusions"].append(
-                        {
-                            **base,
-                            "stage": "window_qc",
-                            "scope_type": "record",
-                            "scope_id": run.fnirs_record_id,
-                            "status": "fail",
-                            "reason_code": str(exc).split(":", 1)[0],
-                            "message": str(exc),
-                            "policy_id": "processed_hb_window_qc_v1",
-                            "source_artifact": run.artifact_mask_uri,
-                        }
+                    window_features = extract_processed_hb_channel_window_features(
+                        regularized,
+                        window_qc,
+                        window_set,
+                        channel_annotations=channel_annotations,
+                        artifact_mask=artifact_mask.mask,
+                        feature_names=preset.get("channel_window_features", {}).get("names"),
+                        sd_ddof=int(preset.get("channel_window_features", {}).get("sd_ddof", 1)),
+                        input_sha256=recording.provenance.sha256,
+                        artifact_mask_sha256=artifact_mask.sha256,
                     )
-                    continue
-                # Regularized recordings expose channels x samples; the QC
-                # helper normalizes orientation and emits one row per channel/window.
-                window_qc = evaluate_processed_hb_window_qc(
-                    regularized,
-                    window_set,
-                    channel_annotations,
-                    artifact_mask.mask,
-                    min_valid_sample_fraction=float(preset.get("window_qc", {}).get("min_sample_fraction", 0.8)),
-                    max_artifact_duration_s=float(preset.get("window_qc", {}).get("max_continuous_artifact_s", 10.0)),
-                    qc_policy_id=artifact_mask.policy_id,
-                    qc_policy_version=artifact_mask.policy_version,
-                    input_sha256=recording.provenance.sha256,
-                    artifact_mask_sha256=artifact_mask.sha256,
-                )
-                window_identity = {
-                    "subject_id": run.subject_id,
-                    "session_id": run.session_id,
-                    "record_pair_id": run.record_pair_id,
-                }
-                identified_window_qc = [{**window_identity, **row} for row in window_qc]
-                window_availability = aggregate_window_modality_availability(
-                    identified_window_qc,
-                    min_valid_channel_fraction=float(
-                        preset.get("window_qc", {}).get("min_valid_channel_fraction", 0.5)
-                    ),
-                )
-                window_features = extract_processed_hb_channel_window_features(
-                    regularized,
-                    window_qc,
-                    window_set,
-                    channel_annotations=channel_annotations,
-                    artifact_mask=artifact_mask.mask,
-                    feature_names=preset.get("channel_window_features", {}).get("names"),
-                    sd_ddof=int(preset.get("channel_window_features", {}).get("sd_ddof", 1)),
-                    input_sha256=recording.provenance.sha256,
-                    artifact_mask_sha256=artifact_mask.sha256,
-                )
-                ml_root = derivatives / "processed_hb_window_features"
-                write_processed_hb_ml_derivatives(
-                    ml_root,
-                    features=[{**base, **r} for r in window_features],
-                    qc=[{**base, **r} for r in window_qc],
-                    availability=[{**base, **r} for r in window_availability],
-                    input_manifest=[
-                        {
-                            **base,
-                            "signal_uri": run.signal_uri,
-                            "input_sha256": run.input_sha256,
-                            "artifact_mask_uri": run.artifact_mask_uri,
-                            "artifact_mask_sha256": artifact_mask.sha256,
-                        }
-                    ],
-                    feature_dictionary=processed_hb_feature_dictionary(),
-                    provenance={
-                        "software_version": fnirs_flow.__version__,
-                        "git_commit": _git_commit(),
-                        "window_set_version": preset.get("window_set_version", ""),
-                    },
-                )
-                rows["window_qc"].extend([{**base, **r} for r in identified_window_qc])
-                rows["window_features"].extend([{**base, **r} for r in window_features])
-                rows["window_availability"].extend([{**base, **r} for r in window_availability])
-                rows["channel_annotations"].extend(dict(row) for row in channel_annotations)
+                    ml_root = derivatives / "processed_hb_window_features"
+                    write_processed_hb_ml_derivatives(
+                        ml_root,
+                        features=[{**base, **r} for r in window_features],
+                        qc=[{**base, **r} for r in window_qc],
+                        availability=[{**base, **r} for r in window_availability],
+                        input_manifest=[
+                            {
+                                **base,
+                                "signal_uri": run.signal_uri,
+                                "input_sha256": run.input_sha256,
+                                "artifact_mask_uri": run.artifact_mask_uri,
+                                "artifact_mask_sha256": artifact_mask.sha256,
+                            }
+                        ],
+                        feature_dictionary=processed_hb_feature_dictionary(),
+                        provenance={
+                            "software_version": fnirs_flow.__version__,
+                            "git_commit": _git_commit(),
+                            "window_set_version": preset.get("window_set_version", ""),
+                        },
+                    )
+                    rows["window_qc"].extend([{**base, **r} for r in identified_window_qc])
+                    rows["window_features"].extend([{**base, **r} for r in window_features])
+                    rows["window_availability"].extend([{**base, **r} for r in window_availability])
+                    rows["channel_annotations"].extend(dict(row) for row in channel_annotations)
+            except _SkipWindowBranch:
+                pass
+            except (ValueError, OSError) as exc:
+                rows["exclusions"].append({
+                    **base,
+                    "stage": "window_qc",
+                    "scope_type": "record",
+                    "scope_id": run.fnirs_record_id,
+                    "status": "fail",
+                    "reason_code": "WINDOW_BRANCH_FAILED",
+                    "message": str(exc),
+                })
             bundles = compile_record_designs(
                 regularized.timestamps_s,
                 list(event_set.events),
@@ -586,7 +633,7 @@ def run_processed_hb(
                 for chromophore in ("hbo", "hbr")
             )
             contrast_input_sha256 = (
-                sha256_file(contrast_path) if contrast_path.is_file() else ""
+                sha256_file(contrast_path) if contrast_path is not None else ""
             )
             bundles = [
                 bind_design_contrasts(

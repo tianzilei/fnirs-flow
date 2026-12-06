@@ -9,6 +9,8 @@ import re
 from collections import Counter
 from collections.abc import Iterable
 from contextlib import contextmanager
+from copy import deepcopy
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import RLock
@@ -198,6 +200,17 @@ def _validate_payload_shape(object_type: EvidenceObjectType, object_id: str, pay
         raise ValueError(f"Malformed {object_type.value} payload: not JSON serializable") from exc
 
 
+def _event_log_identity(stat: os.stat_result) -> tuple[int, int, int, int, int]:
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+@dataclass(frozen=True)
+class _VerifiedEventLog:
+    identity: tuple[int, int, int, int, int]
+    events: tuple[EvidenceEvent, ...]
+    by_object: dict[tuple[EvidenceObjectType, str], tuple[EvidenceEvent, ...]]
+
+
 class VersionedEvidenceStore:
     """JSONL event store whose published snapshots are immutable directories."""
 
@@ -209,27 +222,62 @@ class VersionedEvidenceStore:
         self.current_path = self.root / "current_snapshot.json"
         self.lock_path = self.root / ".store.lock"
         self._lock = RLock()
+        self._events_cache: _VerifiedEventLog | None = None
+
+    def _verified_event_log(self) -> _VerifiedEventLog | None:
+        with self._lock:
+            try:
+                if (
+                    self._events_cache is not None
+                    and self._events_cache.identity == _event_log_identity(self.events_path.stat())
+                ):
+                    return self._events_cache
+                handle = self.events_path.open(encoding="utf-8")
+            except FileNotFoundError:
+                self._events_cache = None
+                return None
+            with handle:
+                # Identify the opened file because a writer can atomically
+                # replace the path between the cache check and open.
+                identity = _event_log_identity(os.fstat(handle.fileno()))
+                events: list[EvidenceEvent] = []
+                by_object: dict[tuple[EvidenceObjectType, str], list[EvidenceEvent]] = {}
+                previous: str | None = None
+                for line_number, line in enumerate(handle, start=1):
+                    if not line.strip():
+                        continue
+                    event = EvidenceEvent.model_validate_json(line)
+                    unsigned = event.model_dump(mode="json", exclude={"event_sha256"})
+                    observed = _sha256_bytes(canonical_json_bytes(unsigned))
+                    if (
+                        event.sequence != len(events) + 1
+                        or event.previous_event_sha256 != previous
+                        or event.event_sha256 != observed
+                    ):
+                        raise ValueError(f"Evidence event hash chain invalid at line {line_number}")
+                    previous = event.event_sha256
+                    events.append(event)
+                    by_object.setdefault((event.object_type, event.object_id), []).append(event)
+            self._events_cache = _VerifiedEventLog(
+                identity, tuple(events), {key: tuple(group) for key, group in by_object.items()}
+            )
+            return self._events_cache
 
     def events(self) -> list[EvidenceEvent]:
-        if not self.events_path.exists():
-            return []
-        events: list[EvidenceEvent] = []
-        previous: str | None = None
-        with self.events_path.open(encoding="utf-8") as handle:
-            for line_number, line in enumerate(handle, start=1):
-                if not line.strip():
-                    continue
-                event = EvidenceEvent.model_validate_json(line)
-                unsigned = event.model_dump(mode="json", exclude={"event_sha256"})
-                observed = _sha256_bytes(canonical_json_bytes(unsigned))
-                if event.previous_event_sha256 != previous or event.event_sha256 != observed:
-                    raise ValueError(f"Evidence event hash chain invalid at line {line_number}")
-                previous = event.event_sha256
-                events.append(event)
-        return events
+        log = self._verified_event_log()
+        return [event.model_copy(deep=True) for event in log.events] if log is not None else []
+
+    def lineage_page(
+        self, object_type: EvidenceObjectType, object_id: str, *, limit: int, offset: int,
+    ) -> tuple[list[EvidenceEvent], int]:
+        """Read a page and total from the same verified version of the log."""
+        log = self._verified_event_log()
+        events = log.by_object.get((object_type, object_id), ()) if log is not None else ()
+        return [event.model_copy(deep=True) for event in events[offset : offset + limit]], len(events)
 
     def latest_versions(self) -> dict[tuple[EvidenceObjectType, str], int]:
-        return {(event.object_type, event.object_id): event.object_version for event in self.events()}
+        log = self._verified_event_log()
+        return {key: events[-1].object_version for key, events in log.by_object.items()} if log is not None else {}
 
     def append(self, write: EvidenceWrite) -> EvidenceEvent:
         return self.append_batch((write,))[0]
@@ -240,7 +288,8 @@ class VersionedEvidenceStore:
         if not candidates:
             return ()
         with self._lock, _process_lock(self.lock_path):
-            existing = self.events()
+            log = self._verified_event_log()
+            existing = log.events if log is not None else ()
             versions = {(event.object_type, event.object_id): event.object_version for event in existing}
             previous_hash = existing[-1].event_sha256 if existing else None
             additions: list[EvidenceEvent] = []
@@ -293,6 +342,7 @@ class VersionedEvidenceStore:
                 handle.flush()
                 os.fsync(handle.fileno())
             os.replace(temporary, self.events_path)
+            self._events_cache = None
             return tuple(additions)
 
     def tombstone(
@@ -320,20 +370,21 @@ class VersionedEvidenceStore:
         )
 
     def materialize(self) -> list[dict[str, Any]]:
-        latest: dict[tuple[str, str], EvidenceEvent] = {}
-        for event in self.events():
-            latest[(event.object_type.value, event.object_id)] = event
+        log = self._verified_event_log()
+        if log is None:
+            return []
+        latest = (events[-1] for _, events in sorted(log.by_object.items()))
         return [
             {
                 "object_type": event.object_type.value,
                 "object_id": event.object_id,
                 "object_version": event.object_version,
                 "deleted": event.action is EvidenceEventAction.TOMBSTONE,
-                "payload": event.payload,
+                "payload": deepcopy(event.payload),
                 "lineage": [item.model_dump(mode="json") for item in event.lineage],
                 "event_sha256": event.event_sha256,
             }
-            for _, event in sorted(latest.items())
+            for event in latest
         ]
 
     def build_qa_report(

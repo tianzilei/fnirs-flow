@@ -416,7 +416,8 @@ class GroupExecutor:
                     params["_inputs"] = edge_inputs(atom_id, group_edges, outputs)
                     if operation == "group_glm_nirs_spm":
                         params["_project_dir"] = getattr(self.host, "_active_project_dir", None)
-                    value = registry.execute(operation, OperationContext(adapter, None, params, self.host))
+                    observations = params.get("data", params.get("haemoglobin"))
+                    value = registry.execute(operation, OperationContext(adapter, observations, params, self.host))
                     outputs[atom_id] = value
                     result.provenance["backend_id"] = backend_id
                     result.artifacts.append(write_scientific_result(

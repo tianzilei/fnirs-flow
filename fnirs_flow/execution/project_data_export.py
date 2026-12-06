@@ -211,3 +211,76 @@ def _publish_export(
             ):
                 raise ValueError("DATA_EXPORT_CHECKSUM_MISMATCH: existing export differs from the attempt receipt.")
     return artifacts
+
+
+def execute_project_report_atoms(
+    dag: dict[str, Any],
+    compiled_dir: Path,
+    outdir: Path,
+    attempt_id: str,
+    runs: list[RunExecutionResult],
+    check_cancelled: Callable[[], None],
+) -> list[AtomExecutionResult]:
+    """Run each declared project report or package exporter once."""
+    from fnirs_flow.exporters.package_exporter import export_package
+    from fnirs_flow.exporters.reportlets import generate_project_report
+
+    results = []
+    for atom in execution_atoms(dag):
+        operation = atom.get("operation") or atom.get("atom_type")
+        if atom.get("execution_scope") != "project" or operation == "data_export":
+            continue
+        atom_id = str(atom["atom_id"])
+        check_cancelled()
+        result = AtomExecutionResult(atom_id=atom_id, status="running")
+        result.provenance = {"operation": operation, "execution_scope": "project", "backend_id": "core"}
+        try:
+            parameters = atom.get("parameters", {})
+            if not isinstance(parameters, dict):
+                raise ValueError("Project Atom parameters must be a mapping.")
+            if operation == "project_report":
+                risk_path = compiled_dir / "risk_register.json"
+                risk_register = json.loads(risk_path.read_text(encoding="utf-8")) if risk_path.is_file() else {}
+                if not isinstance(risk_register, dict) or not isinstance(risk_register.get("risks", []), list):
+                    raise ValueError("Project report requires an object containing a list of risks.")
+                risks = [item for item in risk_register.get("risks", []) if isinstance(item, dict)]
+                directory = outdir / "derivatives" / "reports"
+                report = generate_project_report([run.model_dump(mode="json") for run in runs], risks, directory)
+                paths = [(report, "ProjectReportMarkdown"), (directory / "project_report.json", "ProjectReportJson")]
+            elif operation == "package_export":
+                directory = outdir / "export"
+                directory.mkdir(parents=True, exist_ok=True)
+                token = hashlib.sha256(f"{attempt_id}:{atom_id}".encode()).hexdigest()[:16]
+                name = str(parameters.get("package_path") or parameters.get("path") or f"{token}_package.fnirsflow.zip")
+                if Path(name).name != name or "\\" in name or not name.endswith(".fnirsflow.zip"):
+                    raise ValueError("Package export requires a .fnirsflow.zip filename in the attempt export folder.")
+                path = directory / name
+                profile = str(parameters.get("profile_id") or parameters.get("profile") or "reproducibility_package")
+                if (outdir / "compiled" / "plan.json").is_file() or (outdir / "plan.json").is_file():
+                    export_package(outdir, path, profile_id=profile)
+                else:
+                    with TemporaryDirectory(prefix="fnirs-package-source-") as staging:
+                        source = Path(staging)
+                        shutil.copytree(compiled_dir, source / "compiled", symlinks=True)
+                        if (outdir / "derivatives").is_dir():
+                            shutil.copytree(outdir / "derivatives", source / "derivatives", symlinks=True)
+                        export_package(source, path, profile_id=profile)
+                paths = [(path, "PackageArchive")]
+            else:
+                raise ValueError(f"UNSUPPORTED_EXECUTION_SCOPE: no project handler for {operation}")
+            check_cancelled()
+            result.artifacts = [
+                path_artifact_summary(
+                    path, outdir, artifact_type=kind, artifact_id=f"{attempt_id}-{atom_id}-{path.name}",
+                    atom_id=atom_id, step_id=str(operation),
+                )
+                for path, kind in paths
+            ]
+            result.output_handles = {"artifacts": [item["uri"] for item in result.artifacts]}
+            result.status = "completed"
+        except (OSError, TypeError, ValueError) as exc:
+            result.status = "failed"
+            result.error = str(exc)
+            result.error_code = "PROJECT_EXECUTION_VALIDATION_ERROR"
+        results.append(result)
+    return results

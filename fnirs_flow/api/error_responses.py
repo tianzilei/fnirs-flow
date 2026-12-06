@@ -17,6 +17,7 @@ from fnirs_flow.api.exceptions import (
     ProjectRevisionConflictError,
     ProjectTransactionError,
 )
+from fnirs_flow.application.errors import ProjectReadOnlyError
 from fnirs_flow.infrastructure.project_bundle import ProjectBundleCapacityError
 
 _TASK_ERROR_BYTES = 8192
@@ -53,6 +54,13 @@ def api_error(
             **details,
         },
     )
+
+
+async def project_read_only_handler(request: Request, error: Exception) -> Response:
+    return await http_exception_handler(request, api_error(
+        409, "PROJECT_READ_ONLY", str(error), "save", recoverable=True,
+        suggested_action="Fork the imported project before editing",
+    ))
 
 
 def project_capacity_error(exc: ProjectBundleCapacityError, stage: str) -> HTTPException:
@@ -165,5 +173,6 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(FlowVersionConflictError, flow_version_conflict_handler)
     app.add_exception_handler(ProjectRevisionConflictError, revision_conflict_handler)
     app.add_exception_handler(ProjectBusyError, project_busy_handler)
+    app.add_exception_handler(ProjectReadOnlyError, project_read_only_handler)
     app.add_exception_handler(ProjectLockTimeoutError, lock_timeout_handler)
     app.add_exception_handler(ProjectTransactionError, transaction_error_handler)

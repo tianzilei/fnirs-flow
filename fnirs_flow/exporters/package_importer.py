@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import stat
+import uuid
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from fnirs_flow.exporters.package_policy import ABSOLUTE_MAX_PACKAGE_BYTES, MAX_MANIFEST_BYTES, validate_archive_size
+from fnirs_flow.infrastructure.concurrency import try_open_file_lock
 from fnirs_flow.infrastructure.filesystem import (
     is_macos_metadata_path,
     macos_metadata_ignore,
@@ -22,6 +26,97 @@ from fnirs_flow.infrastructure.portability import (
     format_archive_portability_error,
 )
 from fnirs_flow.infrastructure.uri import ProjectURI, URIBindingStore, create_external_data_uri
+
+
+def _validate_json_members(zf: zipfile.ZipFile, *, max_bytes: int = 1024**2) -> None:
+    """Reject malformed JSON members before anything is written to disk."""
+    for info in zf.infolist():
+        name = info.filename
+        if not name.lower().endswith(".json") or info.file_size > max_bytes:
+            continue
+        try:
+            json.loads(zf.read(info))
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise ValueError(f"Package member {name} is not valid JSON: {exc}") from exc
+
+
+def _atom_record_identity(atom: dict[str, Any]) -> str:
+    return str(
+        atom.get("atom_id")
+        or atom.get("id")
+        or atom.get("step_id")
+        or atom.get("operation")
+        or atom.get("atom_type")
+        or ""
+    )
+
+
+def _quarantine_imported_atoms(extract_dir: Path, metadata: dict[str, Any]) -> set[str]:
+    """Mark custom atoms from every package index, not just plan.json.
+
+    Flow/DAG/atom-manifest files may carry atoms that never appear in the plan;
+    leaving them untagged would let the execution security gate accept them.
+    """
+    from fnirs_flow.execution.operations import create_default_registry
+
+    registry = None
+    quarantined: set[str] = set()
+
+    def classify(atom: dict[str, Any]) -> tuple[str, bool]:
+        nonlocal registry
+        operation = str(atom.get("operation") or atom.get("atom_type") or "")
+        trust_level = str(atom.get("execution_trust_level", ""))
+        origin = str(atom.get("origin", ""))
+        is_custom = trust_level in {"project_custom", "imported_custom"} or origin in {
+            "imported",
+            "user_created",
+        }
+        if operation and not is_custom:
+            registry = registry or create_default_registry()
+            is_custom = not registry.has(operation)
+        return _atom_record_identity(atom), is_custom
+
+    def mark_atoms(atoms: Any) -> bool:
+        changed = False
+        if not isinstance(atoms, list):
+            return changed
+        for atom in atoms:
+            if not isinstance(atom, dict):
+                continue
+            atom_id, is_custom = classify(atom)
+            if atom_id in quarantined or (is_custom and atom_id):
+                quarantined.add(atom_id)
+                if atom.get("security_status") != "quarantined":
+                    atom["security_status"] = "quarantined"
+                    changed = True
+        return changed
+
+    plan_path = extract_dir / "plan.json"
+    if plan_path.exists():
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+        changed = False
+        for key in ("method_atoms", "preprocessing_atoms", "analysis_atoms", "output_atoms"):
+            changed = mark_atoms(plan.get(key, [])) or changed
+        if changed:
+            plan_path.write_text(json.dumps(plan, indent=2), encoding="utf-8")
+
+    for filename, keys in (
+        ("flow.json", ("flow_atoms", "nodes")),
+        ("execution_dag.json", ("atoms", "nodes")),
+        ("method_atom_manifest.json", ("atoms",)),
+    ):
+        path = extract_dir / filename
+        if not path.exists():
+            continue
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        changed = False
+        for key in keys:
+            changed = mark_atoms(payload.get(key, [])) or changed
+        if changed:
+            path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    metadata["quarantined_atoms"] = sorted(quarantined)
+    return quarantined
 
 
 def _plan_atom_records(plan: dict[str, Any]) -> list[dict[str, Any]]:
@@ -234,8 +329,10 @@ def _verify_declared_manifest(zf: zipfile.ZipFile, names: set[str]) -> None:
             raise ValueError(f"Checksum mismatch for {member}")
 
 
-def _validate_zip_for_import(package_path: Path, zf: zipfile.ZipFile, extract_dir: Path) -> list[zipfile.ZipInfo]:
-    validate_archive_size(zf, package_path.stat().st_size)
+def _validate_zip_for_import(
+    package_path: Path, zf: zipfile.ZipFile, extract_dir: Path, *, allow_large_package: bool,
+) -> list[zipfile.ZipInfo]:
+    validate_archive_size(zf, package_path.stat().st_size, allow_large_package=allow_large_package)
     infos = zf.infolist()
     names = [info.filename for info in infos]
     file_infos: list[zipfile.ZipInfo] = []
@@ -278,8 +375,63 @@ def import_package(
     data_root: str | Path | None = None,
     project_layout: bool = False,
     persist_binding: bool = True,
+    *,
+    allow_large_package: bool = False,
 ) -> dict[str, Any]:
-    """Import a .fnirsflow.zip package.
+    """Validate a portable package in a staging directory before publication."""
+    target = Path(outdir)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    package_path = Path(package_path)
+    lease = try_open_file_lock(target.parent / f".{target.name}.import.lease")
+    if lease is None:
+        raise ValueError("Another import is already updating the destination")
+    with lease, TemporaryDirectory(dir=target.parent, prefix=f".{target.name}.import-") as directory:
+        staging = Path(directory) / "output"
+        if target.is_symlink() or (target.exists() and not target.is_dir()):
+            raise ValueError("The import destination must be a directory")
+        incoming = Path(directory) / "incoming"
+        result = _import_package_into(
+            package_path, incoming, relink_data, data_root, project_layout, persist_binding,
+            allow_large_package=allow_large_package,
+        )
+        if target.exists():
+            shutil.copytree(target, staging, symlinks=True, ignore=macos_metadata_ignore)
+            for path in incoming.rglob("*"):
+                relative = path.relative_to(incoming)
+                if any((staging / part).is_symlink() for part in (relative, *relative.parents)):
+                    raise ValueError(f"Package member conflicts with an existing symlink: {relative}")
+            shutil.copytree(incoming, staging, dirs_exist_ok=True)
+        else:
+            incoming.rename(staging)
+        previous = target.parent / f".{target.name}.previous-{uuid.uuid4().hex}"
+        had_previous = target.exists()
+        if had_previous:
+            os.replace(target, previous)
+        try:
+            os.replace(staging, target)
+        except BaseException:
+            if had_previous:
+                os.replace(previous, target)
+            raise
+        if had_previous:
+            shutil.rmtree(previous, ignore_errors=True)
+
+    result["output_dir"] = str(target)
+    result["compiled_dir"] = str(target / "compiled" if project_layout else target)
+    return result
+
+
+def _import_package_into(
+    package_path: Path,
+    outdir: Path,
+    relink_data: bool,
+    data_root: str | Path | None,
+    project_layout: bool,
+    persist_binding: bool,
+    *,
+    allow_large_package: bool,
+) -> dict[str, Any]:
+    """Import into a private staging workspace.
 
     Args:
         package_path: Path to the .fnirsflow.zip file
@@ -296,12 +448,16 @@ def import_package(
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     extract_dir = outdir / "compiled" if project_layout else outdir
+
     extract_dir.mkdir(parents=True, exist_ok=True)
 
     extracted_files: list[str] = []
 
     with zipfile.ZipFile(package_path, "r") as zf:
-        file_infos = _validate_zip_for_import(package_path, zf, extract_dir)
+        file_infos = _validate_zip_for_import(
+            package_path, zf, extract_dir, allow_large_package=allow_large_package,
+        )
+        _validate_json_members(zf)
         extracted_files = _extract_validated_members(zf, file_infos, extract_dir)
 
     manifest_path = extract_dir / "data_manifest.json"
@@ -332,54 +488,8 @@ def import_package(
         "dataset_id": str(manifest.get("dataset_id") or "dataset"),
     }
 
-    # Check for custom atoms in plan.json and mark them as quarantined
-    plan_path = extract_dir / "plan.json"
-    if plan_path.exists():
-        plan = json.loads(plan_path.read_text(encoding="utf-8"))
-        registry = None
-        for atom in _plan_atom_records(plan):
-            # Custom/imported atoms remain quarantined even if this machine
-            # happens to register an operation with the same name.
-            operation = atom.get("operation", "")
-            trust_level = str(atom.get("execution_trust_level", ""))
-            origin = str(atom.get("origin", ""))
-            is_custom = trust_level in {"project_custom", "imported_custom"} or origin in {
-                "imported",
-                "user_created",
-            }
-            if operation and not is_custom:
-                from fnirs_flow.execution.operations import create_default_registry
-
-                registry = registry or create_default_registry()
-                is_custom = not registry.has(operation)
-            if is_custom:
-                atom["security_status"] = "quarantined"
-                atom_id = atom.get("atom_id", operation)
-                if atom_id not in import_metadata["quarantined_atoms"]:
-                    import_metadata["quarantined_atoms"].append(atom_id)
-        plan_path.write_text(json.dumps(plan, indent=2), encoding="utf-8")
-        quarantined_ids = set(import_metadata["quarantined_atoms"])
-        flow_path = extract_dir / "flow.json"
-        if flow_path.exists():
-            flow = json.loads(flow_path.read_text(encoding="utf-8"))
-            for atom in flow.get("flow_atoms", flow.get("nodes", [])):
-                if str(atom.get("id") or atom.get("atom_id")) in quarantined_ids:
-                    atom["security_status"] = "quarantined"
-            flow_path.write_text(json.dumps(flow, indent=2), encoding="utf-8")
-        dag_path = extract_dir / "execution_dag.json"
-        if dag_path.exists():
-            dag = json.loads(dag_path.read_text(encoding="utf-8"))
-            for atom in dag.get("atoms", dag.get("nodes", [])):
-                if str(atom.get("atom_id") or atom.get("step_id")) in quarantined_ids:
-                    atom["security_status"] = "quarantined"
-            dag_path.write_text(json.dumps(dag, indent=2), encoding="utf-8")
-        atom_manifest_path = extract_dir / "method_atom_manifest.json"
-        if atom_manifest_path.exists():
-            atom_manifest = json.loads(atom_manifest_path.read_text(encoding="utf-8"))
-            for atom in atom_manifest.get("atoms", []):
-                if str(atom.get("atom_id")) in quarantined_ids:
-                    atom["security_status"] = "quarantined"
-            atom_manifest_path.write_text(json.dumps(atom_manifest, indent=2), encoding="utf-8")
+    # Check custom atoms in every package index and quarantine them.
+    _quarantine_imported_atoms(extract_dir, import_metadata)
 
     # Write import metadata
     metadata_path = outdir / "import_metadata.json"

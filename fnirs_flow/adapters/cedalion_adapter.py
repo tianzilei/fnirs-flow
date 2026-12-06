@@ -47,7 +47,8 @@ def _compute_recording_hash(recording: Any) -> str:
     def update(name: str, value: Any) -> None:
         plain = value.pint.dequantify() if hasattr(value, "pint") else value
         for label, array in [(name, plain), *sorted(plain.coords.items())]:
-            data = np.ascontiguousarray(array.data)
+            raw_data = array.data
+            data = np.ascontiguousarray(getattr(raw_data, "magnitude", raw_data))
             header = [label, list(array.dims), list(data.shape), data.dtype.str, str(array.attrs.get("units", ""))]
             digest.update(json.dumps(header, ensure_ascii=False).encode())
             if data.dtype.hasobject:
@@ -196,13 +197,16 @@ class CedalionAdapter:
         )
         return path
 
-    def read_run(self, filepath: str | Path) -> Any:
-        """Read a SNIRF run file."""
-        recording = read_snirf(str(filepath))
+    def read_run(self, filepath: str | Path, *, recording_index: int | None = None) -> Any:
+        """Read the selected recording from a SNIRF run file."""
+        from fnirs_flow.flow.operation_parameters import validate_recording_index
+
+        validate_recording_index(recording_index)
+        recording = read_snirf(str(filepath), recording_index=recording_index)
         source_name = Path(filepath).name
         self._provenance.log(
             step_id="read_run",
-            parameters={"source_file": source_name},
+            parameters={"source_file": source_name, "recording_index": recording_index},
         )
         self._emit_artifact("RawIntensity", recording, "read_run", {"source_file": source_name})
 
@@ -211,6 +215,7 @@ class CedalionAdapter:
         summary = {
             "step": "read_run",
             "source_file": source_name,
+            "recording_index": recording_index,
             **info,
         }
         self._write_artifact_file("read_run", "import_summary", summary)

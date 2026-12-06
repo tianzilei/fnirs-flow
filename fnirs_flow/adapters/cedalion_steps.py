@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from fnirs_flow.flow.operation_parameters import validate_recording_index
+
 
 def _timeseries(recording: Any, key: str | None = None) -> Any:
     return recording.get_timeseries(key) if hasattr(recording, "get_timeseries") else recording
@@ -44,6 +46,7 @@ def read_snirf(filepath: str, recording_index: int | None = None) -> Any:
     Returns:
         Cedalion Recording object
     """
+    validate_recording_index(recording_index)
     try:
         import cedalion.io
 

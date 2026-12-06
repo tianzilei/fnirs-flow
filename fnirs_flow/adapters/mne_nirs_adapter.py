@@ -978,7 +978,7 @@ class MneNirsAdapter:
             step_id="first_level_glm",
             parameters={
                 "hrf_model": hrf_model,
-                "noise_model": noise_model,
+                "noise_model": result["noise_model"],
                 "nonfinite_policy": nonfinite_policy,
             },
         )
@@ -988,17 +988,21 @@ class MneNirsAdapter:
             "first_level_glm",
             {
                 "hrf_model": hrf_model,
+                "noise_model": result["noise_model"],
             },
         )
         # Write GLM summary
         summary = {
             "step": "first_level_glm",
             "n_channels": result.get("n_channels", 0),
+            "channel_indices": result.get("channel_indices", []),
             "n_conditions": result.get("n_conditions", 0),
             "conditions": result.get("conditions", []),
             "n_regressors": result.get("n_regressors", 0),
             "regressor_names": result.get("regressor_names", []),
             "df": result.get("df", 0),
+            "noise_model": result.get("noise_model", noise_model),
+            **{key: result[key] for key in ("ar1_rho", "ar1_iterations", "covariance_method") if key in result},
             "data_quality_status": result.get("data_quality", {}).get("status", "passed"),
             "data_quality": result.get("data_quality", {}),
         }

@@ -19,7 +19,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 CONTROL_CONFIG_KEYS = {
     "source_kind",
@@ -173,7 +173,14 @@ class AtomReference(BaseModel):
 
 
 class CapabilityManifest(BaseModel):
-    """Capability manifest for a FlowAtom."""
+    """Capability manifest for a FlowAtom.
+
+    ``extra="allow"`` keeps schema-declared optional fields (for example
+    ``checksum``) intact through a model round-trip without changing the
+    serialized shape of legacy manifests that do not carry them.
+    """
+
+    model_config = ConfigDict(extra="allow")
 
     allowed_operations: list[str] = Field(default_factory=list)
     file_access: list[str] = Field(default_factory=list)
