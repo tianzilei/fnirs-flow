@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from typing import Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException
+from starlette.concurrency import run_in_threadpool
 
 from fnirs_flow.api.error_responses import api_error
 from fnirs_flow.api.models import AIDraftEnvelope, AIDraftFlow, AIDraftValidation, GenerateAIDraftRequest
@@ -98,22 +99,24 @@ def _generate_template_flow(body: dict[str, Any], draft_inputs: dict[str, Any]) 
 async def generate_ai_draft_endpoint(body: GenerateAIDraftRequest) -> dict[str, Any]:
     payload = body.model_dump(exclude_none=True)
     ai_settings = _sanitize_ai_settings(payload)
-    draft_inputs = _draft_generation_inputs(payload, ai_settings)
+    # Provider calls are blocking urllib requests; keep them off the event loop.
+    draft_inputs = await run_in_threadpool(_draft_generation_inputs, payload, ai_settings)
     return draft_inputs["external_flow"] or _generate_template_flow(payload, draft_inputs)
 
 
 @router.post("/api/projects/{project_id}/ai/draft-flow")
 async def generate_ai_draft_for_project_endpoint(project_id: str, body: GenerateAIDraftRequest) -> dict[str, Any]:
     payload = body.model_dump(exclude_none=True)
+    store = _store()
+    # Reject unknown projects before spending a provider request.
+    if store.get(project_id) is None:
+        raise HTTPException(status_code=404, detail="Project not found")
     ai_settings = _sanitize_ai_settings(payload)
-    draft_inputs = _draft_generation_inputs(payload, ai_settings)
+    draft_inputs = await run_in_threadpool(_draft_generation_inputs, payload, ai_settings)
     external = draft_inputs["external_flow"] is not None
     flow = draft_inputs["external_flow"] or _generate_template_flow(payload, draft_inputs)
     if external:
         flow.setdefault("metadata", {}).setdefault("ai_generation", {})["settings"] = draft_inputs["ai_settings"]
-    store = _store()
-    if store.get(project_id) is None:
-        raise HTTPException(status_code=404, detail="Project not found")
     store.save_draft(project_id, flow)
     if external:
         store.update_flow(project_id, flow)
