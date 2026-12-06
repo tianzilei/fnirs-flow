@@ -1,6 +1,6 @@
 # Documentation Index
 
-> Last updated: 2026-12-06
+> Last updated: 2026-12-07
 
 This page indexes the public documentation shipped with the release tree.
 Private research notes, literature worktables, generated outputs, caches, and
@@ -28,8 +28,6 @@ platform metadata are excluded from the public release.
 - MNE-NIRS execution path with optional Cedalion-backed adapters
 - Separate MNE and Cedalion dependency profiles with mixed-profile conflict checks
 - Versioned Flow saves with ETag conflict detection and project-scoped WebUI requests
-- Guided task setup, recording preflight, restart-safe submission, and verified run exports
-- Optional project-scoped SNIRF preprocessing cache and isolated scientific backend workers
 - Optical acquisition, SNIRF export, geometry, spatial registration, and anatomical labeling
 - Homer3 and AnalyzIR import/export adapters
 - Package export/import/rerun with portable URI relinking
@@ -86,7 +84,7 @@ npm --prefix webui run test:e2e
 | `webui/` | React + Vite WebUI source, package metadata, local test runner, and Playwright specs |
 | `configs/` | Demo and evidence-backed FlowGraph configurations |
 | `schemas/` | Public JSON schemas |
-| `scripts/` | Public benchmark and release-sync scripts |
+| `scripts/` | Public runtime, benchmark, audit, and release-sync scripts |
 | `tests/` | Public test suite |
 | `config/` | Tooling configuration |
 | `generated/openapi.json` | OpenAPI contract used by generated WebUI types |
