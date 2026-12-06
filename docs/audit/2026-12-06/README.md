@@ -24,7 +24,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 
 | 检查 | 结果 |
 |---|---|
-| pytest（两轮修复后；排除 2 个需联网下载数据集的用例） | **1734 passed, 7 skipped, 2 deselected** |
+| pytest（两轮修复后；排除 2 个需联网下载数据集的用例） | **1736 passed, 7 skipped, 2 deselected** |
 | `ruff check fnirs_flow` | **0 error**（审计前 2 个） |
 | `mypy fnirs_flow` | **0 error, 271 files**（审计前 5 个） |
 | vulture（80% 置信度） | 仅剩 `__exit__` 参数等误报 |
@@ -117,7 +117,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 
 ## 4. 测试与工程化改动
 
-新增回归测试（19 个文件，全部通过）：
+新增回归测试（20 个文件，全部通过）：
 
 | 文件 | 覆盖 |
 |---|---|
@@ -140,8 +140,9 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 | `tests/test_mne_provenance_and_cbsi.py` | 全量 hash、acquisition 保留、CBSI 符号 |
 | `tests/test_local_atom_discovery.py` | 坏本地原子隔离、成功子集保留 |
 | `tests/test_history_api_errors.py` | history 409/404 映射 |
+| `tests/test_mne_glm_noise_model.py` | AR(1) 生效、未知 noise model 报错 |
 
-未修改任何既有测试断言；`.venv-atoms` 是外置盘已有环境，未向内部磁盘安装新依赖。
+除一处经复核的语义修正外，未修改既有测试断言：`tests/test_processed_hb_windows.py` 原先断言窗口集无效的记录不进入 GLM（`successful_record_pairs == 1`），与「窗口分支不得改变模型资格」的设计相悖；现改为断言两条记录都产生GLM 估计、只有有效窗口记录产生窗口特征（见 §5 #20）。`.venv-atoms` 是外置盘已有环境，未向内部磁盘安装新依赖。
 
 ## 5. 第二轮修复（同日续）
 
@@ -156,8 +157,10 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 | 17 | `adapters/mne_nirs_*.py` | Raw 重建丢失 annotations/acquisition，后续 MBLL 回退默认 DPF；信号 hash 只取首尾各 100 个样本；CBSI 符号错误把功能成分放进 HbR | `8fd6f88` |
 | 18 | `registry/local_atoms.py`、`atom_templates.py` | 本地 `.py` 语法错误/metadata 非 mapping 会让 API 启动崩溃；单个坏文件导致全部本地原子被丢弃并保留旧缓存 | `6ef94b9` |
 | 19 | `api/routers/history.py` | 未初始化 history/删除当前分支返回 500，而不是 409 | `c00b7e4` |
+| 20 | `execution/processed_hb_pipeline.py` | 窗口/通道映射/artifact mask 失败时 `continue`，把记录整个排除出主 GLM，与注释「不改变模型资格」矛盾 | `9eecb9c` |
+| 21 | `adapters/mne_nirs_analysis.py` | `noise_model="ar1"`（默认值）只写进结果，拟合始终 OLS，AR(1) 数据 t 值虚高约 2.3 倍 | `1700707` |
 
-第二轮结束时验证：pytest **1734 passed / 7 skipped / 2 deselected**，ruff 与 mypy 均无问题。
+第二轮结束时验证：pytest **1736 passed / 7 skipped / 2 deselected**，ruff 与 mypy 均无问题。
 
 ## 6. 限制与后续建议
 
