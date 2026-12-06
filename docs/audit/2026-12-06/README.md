@@ -24,7 +24,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 
 | 检查 | 结果 |
 |---|---|
-| pytest（两轮修复后；排除 2 个需联网下载数据集的用例） | **1765 passed, 7 skipped, 2 deselected** |
+| pytest（两轮修复后；排除 2 个需联网下载数据集的用例） | **1768 passed, 7 skipped, 2 deselected** |
 | `ruff check fnirs_flow` | **0 error**（审计前 2 个） |
 | `mypy fnirs_flow` | **0 error, 271 files**（审计前 5 个） |
 | vulture（80% 置信度） | 仅剩 `__exit__` 参数等误报 |
@@ -79,7 +79,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 - **P1（已复核）**：`lifespan` 启动时触发 staging 清理，与 CLI 并发会删活动事务（同 infra）。
 - **P1（已复核）**：job cancel 落在 `tx.commit()` 窗口时，输出已提交但状态标 `cancelled`；`ExecutionJobManager` 从不 shutdown，线程非 daemon。
 - **P1（已修复）**：`import_package` 现在在隐藏 staging 目录完成解压/链接/隔离/元数据，成功后才原子替换（或合并）目标目录，失败清理 staging（`4a5c9b1`）；配合此前的 JSON 预校验，半导入目录问题已消除。
-- **P1（部分修复）**：AI provider 调用已移入线程池、未知项目在调用前 404、timeout 限制在 1–120s（`f59aff3`）；AI draft 对外部生成结果仍直接 `update_flow`（无 `If-Match`），并发覆盖风险未消除。
+- **P1（已修复）**：AI provider 调用已移入线程池、未知项目在调用前 404、timeout 限 1–120s（`f59aff3`）；外部生成结果通过 `save_ai_draft` 在乐观 revision 校验下写入，冲突返回 409 并保留 draft（`aab6303`）。
 - **P2（已复核）**：多个常规错误路径返回 500（history 未初始化/删除当前分支、admission 非标量值、discover 路径错误状态码错位、fork 不存在项目）。
 - **P2（已修复）**：`static` catch-all 对未知 `/api/*` 返回 JSON 404（`66ef56a`）；SVG sanitizer 已处理斜杠前缀事件处理器、未闭合标签与危险 URL（`dc10879`）。
 - **P2（待复核）**：无 API key 时 `client=None`（如 `--uds`）被视为本机，且无 Host 校验，存在 DNS rebinding 风险。
@@ -117,7 +117,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 
 ## 4. 测试与工程化改动
 
-新增回归测试（28 个文件，全部通过）：
+新增回归测试（29 个文件，全部通过）：
 
 | 文件 | 覆盖 |
 |---|---|
@@ -148,6 +148,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 | `tests/test_workspace_state_marker.py` | workspace 清空后 save 恢复 outputs/draft |
 | `tests/test_diff_and_spa_regressions.py` | 顶层 diff、未知 API 路由 404 |
 | `tests/test_ai_provider_timeout.py` | provider 超时上下界 |
+| `tests/test_flow_revision_guard.py` | 并发修改时拒绝应用 AI draft |
 | `tests/test_svg_sanitizer_hardening.py` | 斜杠前缀事件处理器/未闭合标签/危险 URL |
 
 除一处经复核的语义修正外，未修改既有测试断言：`tests/test_processed_hb_windows.py` 原先断言窗口集无效的记录不进入 GLM（`successful_record_pairs == 1`），与「窗口分支不得改变模型资格」的设计相悖；现改为断言两条记录都产生GLM 估计、只有有效窗口记录产生窗口特征（见 §5 #20）。`.venv-atoms` 是外置盘已有环境，未向内部磁盘安装新依赖。
@@ -184,8 +185,9 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 | 36 | `exporters/package_importer.py` | 导入直接写入目标目录，解压/链接/quarantine/元数据任一步失败都会留下半导入只读项目 | `4a5c9b1` |
 | 37 | `api/routers/ai.py`、`ai/openai_compatible.py` | 同步 `urlopen` 在 async handler 中阻塞事件循环；未知项目也先花一次 provider 请求；`timeout_seconds` 无上限 | `f59aff3` |
 | 38 | `api/svg_sanitizer.py` | 属性正则要求前置空白，`<a/onmouseover=…>`、`<image/onerror=…>` 与未闭合 `<script>` 可绕过 | `dc10879` |
+| 39 | `application/project_use_cases.py`、`api/routers/ai.py` | AI draft 直接覆盖当前 Flow，provider 调用期间的并发编辑被静默丢弃 | `aab6303` |
 
-第十轮结束验证：pytest **1765 passed / 7 skipped / 2 deselected**，ruff 与 mypy 均无问题。
+第十一轮结束验证：pytest **1768 passed / 7 skipped / 2 deselected**，ruff 与 mypy 均无问题。
 
 ## 6. 限制与后续建议
 
