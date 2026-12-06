@@ -111,6 +111,7 @@ class DiffChange(BaseModel):
         "edge_removed",
         "edge_changed",
         "flow_hash_changed",
+        "flow_changed",
     ]
     node_id: str | None = None
     edge_id: str | None = None
