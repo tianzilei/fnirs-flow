@@ -35,8 +35,17 @@ class TestCLI:
         assert (outdir / "compiled" / "plan.json").exists()
         assert (outdir / "compiled" / "execution_dag.json").exists()
 
-    def test_discover_dataset(self, tmp_path):
-        result = main(["discover-dataset", "mne-fnirs-motor", "--outdir", str(tmp_path)])
+    def test_discover_dataset(self, tmp_path, bids_sample_root):
+        result = main(
+            [
+                "discover-dataset",
+                "bids-nirs-tapping",
+                "--outdir",
+                str(tmp_path),
+                "--data-root",
+                str(bids_sample_root),
+            ]
+        )
         assert result == 0
 
     def test_discover_unknown_dataset(self, tmp_path):

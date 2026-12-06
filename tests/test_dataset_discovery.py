@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import pytest
 
 from fnirs_flow.data.discovery import discover_dataset
@@ -75,18 +73,15 @@ class TestDiscovery:
         except ValueError as e:
             assert "nonexistent" in str(e)
 
-    def test_discover_creates_manifest(self, tmp_path):
-        manifest = discover_dataset("mne-fnirs-motor", tmp_path)
-        assert manifest.dataset_id == "mne-fnirs-motor"
+    def test_discover_creates_manifest(self, tmp_path, bids_sample_root):
+        manifest = discover_dataset("bids-nirs-tapping", tmp_path, local_root=bids_sample_root)
+        assert manifest.dataset_id == "bids-nirs-tapping"
         # data_manifest.json is now written to compiled/ subdirectory
         assert (tmp_path / "compiled" / "data_manifest.json").exists()
         assert (tmp_path / "compiled" / "run_table.csv").exists()
 
-    def test_discover_local_bids_nirs_tapping(self, tmp_path):
-        dataset_root = Path(__file__).resolve().parents[1] / BUILTIN_DATASETS["bids-nirs-tapping"].folder_name
-        if not dataset_root.is_dir():
-            pytest.skip("Private BIDS-NIRS-Tapping sample dataset is not included in the public release")
-        manifest = discover_dataset("bids-nirs-tapping", tmp_path)
+    def test_discover_local_bids_nirs_tapping(self, tmp_path, bids_sample_root):
+        manifest = discover_dataset("bids-nirs-tapping", tmp_path, local_root=bids_sample_root)
         assert manifest.dataset_id == "bids-nirs-tapping"
         assert len([f for f in manifest.files if f.role == "raw_snirf"]) == 5
         assert len(manifest.subject_session_runs) == 5

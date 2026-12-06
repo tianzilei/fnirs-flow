@@ -27,6 +27,28 @@ os.environ.setdefault("MNE_HOME", str(MNE_HOME))
 os.environ.setdefault("MNE_DONTWRITE_HOME", "true")
 
 
+SAMPLE_DATA_ROOT = Path(
+    os.environ.get("FNIRS_SAMPLE_DATA_ROOT", "/Volumes/新加卷/fnirs-flow-dev/Sample")
+)
+
+
+def _bids_sample_root() -> Path | None:
+    candidate = SAMPLE_DATA_ROOT / "BIDS-NIRS-Tapping-master"
+    return candidate if (candidate / "participants.tsv").is_file() else None
+
+
+@pytest.fixture
+def bids_sample_root() -> Path:
+    """Local BIDS-NIRS-Tapping sample bundled outside the repository."""
+    root = _bids_sample_root()
+    if root is None:
+        pytest.skip(
+            "BIDS-NIRS-Tapping sample dataset not found; set FNIRS_SAMPLE_DATA_ROOT "
+            "or make /Volumes/新加卷/fnirs-flow-dev/Sample available"
+        )
+    return root
+
+
 def pytest_configure(config):
     """Register custom markers."""
     config.addinivalue_line("markers", "core: marks tests as core (no MNE/Cedalion required)")
