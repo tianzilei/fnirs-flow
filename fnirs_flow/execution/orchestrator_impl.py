@@ -211,8 +211,27 @@ class ExecutionService:
                 )
         else:
             with native_thread_limit(concurrency.blas_threads):
+                stopped = False
                 for run_ctx in runs:
                     self._check_cancelled()
+                    if stopped:
+                        # Honour continue_on_failure=False: do not start new
+                        # runs, but keep one result per run for aggregation.
+                        run_results.append(
+                            RunExecutionResult(
+                                run_id=run_ctx.run_id,
+                                status="skipped",
+                                failed_error_code="NOT_EXECUTED_AFTER_FAILURE",
+                                failed_error=(
+                                    "Run was not executed because a previous run failed "
+                                    "and continue_on_failure is False"
+                                ),
+                                started_at=datetime.now(timezone.utc).isoformat(),
+                                completed_at=datetime.now(timezone.utc).isoformat(),
+                            )
+                        )
+                        self._emit_progress("run_skipped", run_id=run_ctx.run_id, status="skipped")
+                        continue
                     self._emit_progress("run_started", run_id=run_ctx.run_id)
                     run_result = self.run_executor.execute(
                         run_ctx,
@@ -227,6 +246,8 @@ class ExecutionService:
                         run_id=run_ctx.run_id,
                         status=run_result.status,
                     )
+                    if not request.continue_on_failure and run_result.status == "failed":
+                        stopped = True
 
         for run_ctx, run_result in zip(runs, run_results, strict=True):
 
@@ -410,8 +431,13 @@ class ExecutionService:
     def _extract_group_config(plan: dict[str, Any], dag: dict[str, Any]) -> dict[str, Any]:
         return extract_group_config(plan, dag)
     def _execute_group_scope_atoms(self, dag: dict[str, Any], outdir: Path) -> list[AtomExecutionResult]:
-        """Deprecated compatibility wrapper; group ownership lives in GroupExecutor."""
-        return self.group_executor.execute_atoms(dag, outdir)
+        """Deprecated compatibility wrapper; group ownership lives in GroupExecutor.
+
+        Call the implementation directly so the legacy host-hook fallback in
+        GroupExecutor.execute_atoms cannot bounce back into this method and
+        recurse forever.
+        """
+        return self.group_executor._execute_group_scope_atoms(dag, outdir)
 
     def _generate_group_summary(
         self,

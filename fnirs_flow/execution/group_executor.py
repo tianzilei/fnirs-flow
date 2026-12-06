@@ -83,7 +83,6 @@ class GroupExecutor:
         for atom in group_atoms:
             atom_id = atom.get("atom_id") or atom.get("operation", "group_atom")
             operation = atom.get("operation") or atom.get("atom_type", "")
-            params = dict(atom.get("parameters", {}))
             result = AtomExecutionResult(
                 atom_id=atom_id,
                 status="running",
@@ -91,6 +90,7 @@ class GroupExecutor:
                 provenance={"operation": operation, "execution_scope": "group"},
             )
             try:
+                params = dict(atom.get("parameters", {}))
                 from fnirs_flow.data.manifest import DataManifest
                 from fnirs_flow.data.participant_tables import (
                     ColumnRoleMap,
@@ -411,10 +411,14 @@ class GroupExecutor:
                 else:
                     raise ValueError(f"Unsupported group operation: {operation}")
                 result.status = "completed"
-            except (OSError, ValueError, TypeError) as exc:
+            except Exception as exc:  # noqa: BLE001 - isolate one group atom from the batch
                 result.status = "failed"
                 result.error = str(exc)
-                result.error_code = "GROUP_EXECUTION_VALIDATION_ERROR"
+                result.error_code = (
+                    "GROUP_EXECUTION_VALIDATION_ERROR"
+                    if isinstance(exc, (OSError, ValueError, TypeError))
+                    else "GROUP_EXECUTION_FAILED"
+                )
             results.append(result)
         return results
 
