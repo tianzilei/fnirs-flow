@@ -78,3 +78,43 @@ def test_bundle_one_zero_save_refuses_to_silently_drop_files(tmp_path):
 
     assert (base / ".workspaces" / project_id / "outputs" / "work" / "intermediate.json").is_file()
     assert manager.read_manifest(bundle)["schema_version"] == "1.0.0"
+
+
+def test_legacy_bundle_migration_preserves_unportable_files(tmp_path):
+    base = tmp_path / "store"
+    manager = ProjectBundleManager(base)
+    project_id = "legacy"
+    files = {
+        "project.json": json.dumps({"id": project_id, "name": "Legacy"}).encode(),
+        "outputs/work/intermediate.json": b'{"step": 1}',
+        "notes.txt": b"source=/Users/researcher/data.csv\n",
+    }
+    manifest = {
+        "schema_version": "1.0.0",
+        "project_id": project_id,
+        "revision": 1,
+        "saved_at": "2026-01-01T00:00:00+00:00",
+        "reason": "legacy",
+        "files": {
+            name: {"sha256": hashlib.sha256(content).hexdigest(), "size": len(content)}
+            for name, content in files.items()
+        },
+    }
+    bundle = manager.bundle_path(project_id)
+    with zipfile.ZipFile(bundle, "w") as archive:
+        archive.writestr("bundle_manifest.json", json.dumps(manifest))
+        for name, content in files.items():
+            archive.writestr(name, content)
+
+    result = manager.migrate_legacy_bundle(project_id)
+
+    assert {item["from"] for item in result["migrated_files"]} == {"notes.txt", "outputs/work/intermediate.json"}
+    workspace = base / ".workspaces" / project_id
+    assert (workspace / "legacy" / "outputs" / "work" / "intermediate.json").read_bytes() == files[
+        "outputs/work/intermediate.json"
+    ]
+    assert (workspace / "legacy" / "notes.txt").read_bytes() == files["notes.txt"]
+    report = json.loads((workspace / "legacy" / "MIGRATION.json").read_text(encoding="utf-8"))
+    assert report["schema_from"] == "1.0.0"
+    assert manager.verify(bundle, expected_project_id=project_id)["schema_version"] == "1.1.0"
+    manager.save(project_id, reason="after_migration")

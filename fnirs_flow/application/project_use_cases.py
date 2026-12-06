@@ -855,6 +855,25 @@ class ProjectStore:
 
         return self.get(project_id)
 
+    def migrate_legacy_bundle(self, project_id: str) -> dict[str, Any] | None:
+        """Migrate a schema 1.0 project bundle without dropping any files."""
+        from fnirs_flow.infrastructure.project_bundle import ProjectBundleError
+
+        if not self.ensure_project_loaded(project_id):
+            return None
+        try:
+            result = self._bundles.migrate_legacy_bundle(project_id)
+        except ProjectBundleError:
+            raise
+        manifest = result.get("manifest", {})
+        project = self._projects.get(project_id)
+        if project is not None:
+            project["revision"] = int(manifest.get("revision", project.get("revision", 0)))
+            project["integrity_status"] = "verified"
+            project["verification_scope"] = "full"
+            project["last_verified_at"] = manifest.get("saved_at")
+        return result
+
     def get_version_history(self, project_id: str) -> list[dict[str, Any]]:
         """Get version history for a project."""
         if project_id not in self._projects:

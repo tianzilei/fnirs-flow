@@ -429,22 +429,27 @@ class ProjectBundleManager:
                             digest.update(chunk)
                     if digest.hexdigest() != details.get("sha256"):
                         raise ProjectBundleError(f"Checksum mismatch for {name}")
-                    if schema_version == BUNDLE_SCHEMA_VERSION and PurePosixPath(name).suffix.lower() in {
-                        ".cfg",
-                        ".csv",
-                        ".html",
-                        ".json",
-                        ".jsonl",
-                        ".md",
-                        ".r",
-                        ".rst",
-                        ".svg",
-                        ".toml",
-                        ".tsv",
-                        ".txt",
-                        ".yaml",
-                        ".yml",
-                    }:
+                    if (
+                        schema_version == BUNDLE_SCHEMA_VERSION
+                        and PurePosixPath(name).parts[0] != "legacy"
+                        and PurePosixPath(name).suffix.lower()
+                        in {
+                            ".cfg",
+                            ".csv",
+                            ".html",
+                            ".json",
+                            ".jsonl",
+                            ".md",
+                            ".r",
+                            ".rst",
+                            ".svg",
+                            ".toml",
+                            ".tsv",
+                            ".txt",
+                            ".yaml",
+                            ".yml",
+                        }
+                    ):
                         file_bytes = archive.read(info)
                         findings = find_absolute_path_records(
                             Path(name),
@@ -463,6 +468,69 @@ class ProjectBundleManager:
     def extract_verified(self, project_id: str) -> Path:
         """Replace the disposable workspace with verified archive contents."""
         return self._extract_bundle(self.bundle_path(project_id), project_id)
+
+    def migrate_legacy_bundle(self, project_id: str) -> dict[str, Any]:
+        """One-time lossless migration of a 1.0 bundle into the 1.1 layout.
+
+        Files that the 1.1 portable namespace cannot represent, and text files
+        containing machine-local absolute paths, are moved under ``legacy/``
+        with their original relative layout. A migration report is written into
+        the bundle. No source file is dropped or rewritten.
+        """
+        bundle = self.bundle_path(project_id)
+        if not bundle.is_file():
+            raise ProjectBundleError(f"Project bundle not found: {project_id}")
+        manifest = self.verify(bundle, expected_project_id=project_id)
+        if manifest.get("schema_version") != "1.0.0":
+            raise ProjectBundleError("Only schema 1.0.0 bundles require legacy migration")
+        workspace = self.extract_verified(project_id)
+        moved: list[dict[str, str]] = []
+        for path in sorted(workspace.rglob("*")):
+            if path.is_symlink():
+                raise ProjectBundleError(f"Managed project contains a symbolic link: {path}")
+            try:
+                if not path.is_file():
+                    continue
+            except OSError:
+                continue
+            relative = PurePosixPath(path.relative_to(workspace).as_posix())
+            if (
+                relative in {PurePosixPath("project.json"), PurePosixPath(WORKSPACE_STATE_FILE)}
+                or relative.parts[0] == "legacy"
+            ):
+                continue
+            needs_move = not is_trackable_bundle_path(relative)
+            if not needs_move:
+                needs_move = bool(find_absolute_path_records(path))
+            if not needs_move:
+                continue
+            destination = workspace / "legacy" / Path(*relative.parts)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            if destination.exists():
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()[:8]
+                destination = destination.with_name(f"{destination.stem}__{digest}{destination.suffix}")
+            shutil.move(str(path), str(destination))
+            moved.append(
+                {
+                    "from": relative.as_posix(),
+                    "to": destination.relative_to(workspace).as_posix(),
+                }
+            )
+        report = {
+            "schema_from": "1.0.0",
+            "schema_to": BUNDLE_SCHEMA_VERSION,
+            "migrated_at": datetime.now(timezone.utc).isoformat(),
+            "moved_files": moved,
+            "policy": (
+                "Files outside the 1.1 portable namespace, and text files with "
+                "machine-local absolute paths, are preserved under legacy/."
+            ),
+        }
+        report_path = workspace / "legacy" / "MIGRATION.json"
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+        saved = self.save(project_id, reason="legacy_schema_migrated")
+        return {"migrated_files": moved, "report_path": report_path.as_posix(), "manifest": saved}
 
     def list_versions(self, project_id: str) -> list[dict[str, Any]]:
         """List verified retained bundles, newest revision first."""
@@ -752,7 +820,7 @@ class ProjectBundleManager:
             if not path.is_file() or is_macos_metadata_path(path.relative_to(root)):
                 continue
             relative = PurePosixPath(path.relative_to(root).as_posix())
-            if relative == PurePosixPath("project.json"):
+            if relative in {PurePosixPath("project.json"), PurePosixPath(WORKSPACE_STATE_FILE)}:
                 continue
             if not is_trackable_bundle_path(relative):
                 blockers.append(relative.as_posix())
@@ -776,9 +844,12 @@ class ProjectBundleManager:
             relative_posix = PurePosixPath(relative.as_posix())
             if not is_trackable_bundle_path(relative_posix):
                 continue
-            findings = find_absolute_path_records(path)
-            if findings:
-                raise ProjectBundleError(f"Machine-local absolute path in {relative_posix.as_posix()}: {findings[0]}")
+            if relative_posix.parts[0] != "legacy":
+                findings = find_absolute_path_records(path)
+                if findings:
+                    raise ProjectBundleError(
+                        f"Machine-local absolute path in {relative_posix.as_posix()}: {findings[0]}"
+                    )
             try:
                 member_size = path.stat().st_size
             except OSError:

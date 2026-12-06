@@ -520,6 +520,30 @@ def cmd_verify_package(args: argparse.Namespace) -> int:
     )
 
 
+def cmd_migrate_legacy_bundle(args: argparse.Namespace) -> int:
+    """Migrate one schema 1.0 project bundle without dropping files."""
+    from fnirs_flow.application.project_use_cases import ProjectStore
+    from fnirs_flow.settings import settings
+
+    store_dir = Path(args.store_dir) if args.store_dir else settings.project_store_dir
+    store = ProjectStore(store_dir)
+    try:
+        result = store.migrate_legacy_bundle(args.project_id)
+    except ValueError as exc:
+        print(f"Error: {exc}")
+        return 1
+    if result is None:
+        print(f"Error: project not found: {args.project_id}")
+        return 1
+    print(f"Legacy bundle migrated: {args.project_id}")
+    print(f"  Store:   {store_dir}")
+    print(f"  Revision: {result['manifest'].get('revision')}")
+    print(f"  Moved:   {len(result['migrated_files'])} file(s) under legacy/")
+    for item in result["migrated_files"]:
+        print(f"    {item['from']} -> {item['to']}")
+    return 0
+
+
 def cmd_import_package(args: argparse.Namespace) -> int:
     """Import a package and optionally relink it to a local dataset."""
     from fnirs_flow.exporters.package_importer import import_package
@@ -1233,6 +1257,14 @@ def main(argv: list[str] | None = None) -> int:
         help="Honor a manifest-declared size policy above the local defaults (trusted packages only)",
     )
     p_verify.set_defaults(func=cmd_verify_package)
+
+    p_migrate_legacy = subparsers.add_parser(
+        "migrate-legacy-bundle",
+        help="Preserve and migrate a schema 1.0 project bundle into the 1.1 layout",
+    )
+    p_migrate_legacy.add_argument("project_id", help="Project ID of the schema 1.0 bundle")
+    p_migrate_legacy.add_argument("--store-dir", default=None, help="Project store directory")
+    p_migrate_legacy.set_defaults(func=cmd_migrate_legacy_bundle)
 
     p_import_package = subparsers.add_parser("import-package", help="Import a .fnirsflow.zip package")
     p_import_package.add_argument("package_path", help="Path to .fnirsflow.zip file")

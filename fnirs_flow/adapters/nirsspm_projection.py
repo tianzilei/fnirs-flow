@@ -145,7 +145,7 @@ def run_nirsspm_surface_projection_csv(
 
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
-    safe_stem = _safe_stem(coordinate_set)
+    safe_stem = _projection_stem_for_source(output_path, coordinate_set, source)
     csv_path = output_path / f"{safe_stem}_nirsspm_surface_projection.csv"
     json_path = output_path / f"{safe_stem}_nirsspm_surface_projection.json"
     manifest_path = output_path / f"{safe_stem}_nirsspm_surface_projection_manifest.json"
@@ -393,6 +393,37 @@ def _infer_point_type(row: dict[str, str], label: str) -> str:
     if "channel" in kind or re.match(r"^ch\d+", label_lower):
         return "channel"
     return "optode"
+
+
+def _projection_stem_for_source(output_dir: Path, coordinate_set: str, source: Path) -> str:
+    """Choose a stable stem, disambiguating colliding coordinate sets by source."""
+    import hashlib
+
+    base = _safe_stem(coordinate_set)
+    manifest_path = output_dir / f"{base}_nirsspm_surface_projection_manifest.json"
+    if not manifest_path.is_file():
+        return base
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        manifest = {}
+    stat = source.stat()
+    same_source = (
+        str(manifest.get("source_file", "")) == str(source)
+        and int(manifest.get("source_file_size", -1)) == stat.st_size
+        and int(manifest.get("source_file_modified", -1)) == stat.st_mtime_ns
+    )
+    if same_source:
+        return base
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()[:8]
+    candidate = _safe_stem(f"{base}_{source.stem}_{digest}")
+    candidate_manifest = output_dir / f"{candidate}_nirsspm_surface_projection_manifest.json"
+    if candidate_manifest.exists():
+        raise FileExistsError(
+            "NIRSSPM_OUTPUT_CONFLICT: refusing to overwrite projection artifacts "
+            f"from a different source: {candidate_manifest}"
+        )
+    return candidate
 
 
 def _write_rows(path: Path, rows: list[dict[str, Any]]) -> None:

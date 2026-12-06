@@ -72,6 +72,24 @@ def test_scientific_handlers_return_results(operation, raw, parameters):
     assert result is not None
 
 
+def test_linear_mixed_effects_glm_uses_grouped_random_intercept():
+    rng = np.random.default_rng(11)
+    groups = np.repeat(["s1", "s2", "s3", "s4"], 6)
+    subject_effect = np.repeat(rng.normal(0, 0.5, 4), 6)
+    x = rng.normal(size=24)
+    y = 1.5 * x + subject_effect + rng.normal(0, 0.05, 24)
+    result = run(
+        "linear_mixed_effects_glm",
+        y,
+        X=x[:, None],
+        y=y,
+        groups=groups,
+    )
+    assert result["model"] == "mixedlm"
+    assert result["groups"] == 4
+    assert np.isfinite(result["params"]).all()
+
+
 def test_traditional_machine_learning_handler_trains():
     rng = np.random.default_rng(7)
     X = np.r_[rng.normal(-1, 0.1, (10, 4)), rng.normal(1, 0.1, (10, 4))]

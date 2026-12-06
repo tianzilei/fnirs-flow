@@ -179,6 +179,10 @@ def is_trackable_bundle_path(relative: PurePosixPath) -> bool:
         return True
     if not relative.parts:
         return False
+    if relative.parts[0] == "legacy":
+        # Preserved 1.0-era assets. They are intentionally outside the portable
+        # project namespace but remain part of the archive so no data is lost.
+        return len(relative.parts) > 1
     if relative.parts[0] == "history":
         return relative.suffix.lower() in TRACKABLE_EXTENSIONS
     if relative.parts[0] != "outputs":

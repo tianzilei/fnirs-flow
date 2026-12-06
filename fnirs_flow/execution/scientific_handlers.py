@@ -560,6 +560,21 @@ def _execute(op: str, context: OperationContext) -> Any:
         if X.size == 0:
             raise ValueError(f"{op} requires X")
         X = sm.add_constant(X)
+        if op == "linear_mixed_effects_glm":
+            groups = p.get("groups", p.get("group"))
+            if groups is None:
+                raise ValueError("linear_mixed_effects_glm requires groups (subject/cluster labels)")
+            groups = np.asarray(groups)
+            if groups.size != y.size:
+                raise ValueError("linear_mixed_effects_glm requires one group label per observation")
+            model = sm.MixedLM(y, X, groups=groups).fit(reml=bool(p.get("reml", True)))
+            return {
+                "params": np.asarray(model.params).tolist(),
+                "pvalues": np.asarray(model.pvalues).tolist(),
+                "residuals": np.asarray(model.resid).tolist(),
+                "model": "mixedlm",
+                "groups": int(np.unique(groups).size),
+            }
         model = sm.Logit(y, X).fit(disp=False) if op == "logistic_regression" else sm.OLS(y, X).fit()
         residuals = getattr(model, "resid", y - model.predict(X))
         return {
@@ -589,6 +604,44 @@ def _execute(op: str, context: OperationContext) -> Any:
                 str(v): {"n": int((batch == v).sum()), "mean": np.mean(data[..., batch == v], axis=-1).tolist()}
                 for v in np.unique(batch)
             }
+        if op == "combat_harmonization" and str(p.get("method", "neurocombat")).casefold() != "deterministic":
+            try:
+                import pandas as pd
+                from neuroCombat import neuroCombat
+            except ImportError:
+                pass
+            else:
+                columns: dict[str, Any] = {"batch": batch}
+                covariates = p.get("covariates") or p.get("covariate_values") or {}
+                if isinstance(covariates, dict):
+                    for name, values in covariates.items():
+                        if len(values) != data.shape[-1]:
+                            raise ValueError(f"covariate {name!r} must have one value per observation")
+                        columns[str(name)] = list(values)
+                elif covariates:
+                    raise ValueError("combat_harmonization covariates must be a mapping of columns")
+                frame = pd.DataFrame(columns)
+                categorical = [str(value) for value in p.get("categorical_covariates", [])]
+                continuous = [str(value) for value in p.get("continuous_covariates", [])]
+                for name in frame.columns:
+                    if name in {"batch", *categorical, *continuous}:
+                        continue
+                    if pd.api.types.is_numeric_dtype(frame[name]):
+                        continuous.append(name)
+                    else:
+                        categorical.append(name)
+                adjusted = neuroCombat(
+                    data,
+                    frame,
+                    batch_col="batch",
+                    categorical_cols=categorical,
+                    continuous_cols=continuous,
+                    eb=bool(p.get("eb", True)),
+                    parametric=bool(p.get("parametric", True)),
+                    mean_only=bool(p.get("mean_only", False)),
+                    ref_batch=p.get("ref_batch"),
+                )["data"]
+                return np.asarray(adjusted)
         # Location/scale harmonization, retaining the overall feature mean and
         # variance. This is deterministic ComBat's standardization core.
         overall_mean = np.mean(data, axis=-1, keepdims=True)

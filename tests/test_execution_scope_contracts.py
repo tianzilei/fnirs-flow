@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import numpy as np
+
 from fnirs_flow.execution.engine import RunContext
 from fnirs_flow.execution.models import ExecutionRequest, RunExecutionResult
 from fnirs_flow.execution.orchestrator_impl import ExecutionService
@@ -122,6 +124,10 @@ def test_group_executor_dispatches_registered_group_atoms(tmp_path):
         "participant_id\tinclude\tgroup\tsite\nsub-01\t1\tcontrol\tsite_A\n",
         encoding="utf-8",
     )
+    lme_rng = np.random.default_rng(19)
+    lme_groups = np.repeat(["s1", "s2", "s3", "s4"], 6)
+    lme_x = lme_rng.normal(size=24)
+    lme_y = 1.2 * lme_x + np.repeat(lme_rng.normal(0, 0.4, 4), 6) + lme_rng.normal(0, 0.1, 24)
     dag = {
         "atoms": [
             {
@@ -149,7 +155,11 @@ def test_group_executor_dispatches_registered_group_atoms(tmp_path):
                 "atom_id": "lme",
                 "operation": "linear_mixed_effects_glm",
                 "execution_scope": "group",
-                "parameters": {"X": [[1.0], [2.0], [3.0], [4.0]], "y": [1.0, 2.0, 3.0, 5.0]},
+                "parameters": {
+                    "X": lme_x[:, None].tolist(),
+                    "y": lme_y.tolist(),
+                    "groups": lme_groups.tolist(),
+                },
             },
             {
                 "atom_id": "site",
