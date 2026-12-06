@@ -29,3 +29,16 @@ def test_dirty_state_matches_commit_eligibility():
     service.commit(changed, "metadata edit")
 
     assert service.check_dirty(changed) is False
+
+
+def test_legacy_and_canonical_flow_forms_share_a_semantic_hash():
+    from fnirs_flow.history.canonical import compute_semantic_flow_id
+
+    legacy = {"nodes": [{"id": "n1", "type": "preprocess"}], "edges": []}
+    canonical = {
+        "flow_atoms": [{"id": "n1", "atom_type": "preprocess"}],
+        "edges": [],
+        "schema_version": "0.4.0",
+    }
+
+    assert compute_semantic_flow_id(legacy) == compute_semantic_flow_id(canonical)

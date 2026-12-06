@@ -34,10 +34,21 @@ def compute_object_id(design_object: dict[str, Any]) -> str:
 
 
 def compute_semantic_flow_id(flow: dict[str, Any]) -> str:
-    """Compute the History-only stable identifier for a Flow revision."""
+    """Compute the History-only stable identifier for a Flow revision.
+
+    Normalize legacy ``nodes``/``edges`` payloads to the canonical
+    ``flow_atoms`` form first: the same design must hash identically whether
+    it was written by an old client or by the current serializer.
+    """
+    from fnirs_flow.flow.serialization import normalize_flow_payload
+
+    try:
+        normalized = normalize_flow_payload(flow)
+    except (TypeError, ValueError):
+        normalized = flow
     filtered = {
         key: value
-        for key, value in flow.items()
+        for key, value in normalized.items()
         if key not in {"metadata", "created_at", "updated_at", "author", "tags", "notes"}
     }
     return hashlib.sha256(canonical_json_bytes(filtered)).hexdigest()
