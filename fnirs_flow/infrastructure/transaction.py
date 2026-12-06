@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shutil
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Protocol, cast
@@ -31,19 +33,33 @@ class ProjectStoreProtocol(Protocol):
 logger = logging.getLogger(__name__)
 
 
-def recover_staging_directories(staging_root: Path) -> int:
-    """Delete all leftover staging directories on startup.
+_STAGING_NAME = re.compile(r"^(?P<project_id>.+)-[0-9a-f]{10}$")
+_STALE_LOCK_SECONDS = 300.0
 
-    Staging dirs are ephemeral — a crash mid-transaction means the staging
-    data is incomplete and must not be used.  Returns the number of dirs
-    cleaned up.
+
+def recover_staging_directories(staging_root: Path, *, stale_after: float = _STALE_LOCK_SECONDS) -> int:
+    """Delete leftover staging directories that no live lock protects.
+
+    A second process must not remove the staging area of a transaction that
+    is still running: the cross-process lock file is heartbeated while the
+    transaction is alive, so a fresh lock means "leave it alone".
     """
     count = 0
     if not staging_root.exists():
         return 0
+    lock_dir = staging_root.parent / ".locks"
+    now = time.time()
     for entry in sorted(staging_root.iterdir()):
         if not entry.is_dir():
             continue
+        match = _STAGING_NAME.match(entry.name)
+        if match is not None:
+            lock_path = lock_dir / f"{match.group('project_id')}.lock"
+            try:
+                if lock_path.exists() and now - lock_path.stat().st_mtime < stale_after:
+                    continue
+            except OSError:
+                pass
         try:
             shutil.rmtree(entry, ignore_errors=True)
             count += 1

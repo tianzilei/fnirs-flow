@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
+import tempfile
 import threading
 import uuid
 from collections.abc import Callable
@@ -304,13 +306,23 @@ class ProjectStore:
         # Skip if a transaction is active — the transaction will persist on commit
         if project_id in self._active_transactions:
             return
-        proj_dir = self._bundles.workspace_path(project_id)
-        proj_dir.mkdir(parents=True, exist_ok=True)
-        meta_file = proj_dir / "project.json"
-        temporary = proj_dir / ".project.json.tmp"
-        temporary.write_text(json.dumps(self._projects[project_id], indent=2), encoding="utf-8")
-        temporary.replace(meta_file)
-        manifest = self._bundles.save(project_id, reason=reason)
+        with self._lock:
+            proj_dir = self._bundles.workspace_path(project_id)
+            proj_dir.mkdir(parents=True, exist_ok=True)
+            meta_file = proj_dir / "project.json"
+            payload = json.dumps(self._projects[project_id], indent=2)
+            handle, temporary = tempfile.mkstemp(dir=proj_dir, prefix=".project.json.", suffix=".tmp")
+            try:
+                with os.fdopen(handle, "w", encoding="utf-8") as stream:
+                    stream.write(payload)
+                os.replace(temporary, meta_file)
+            except BaseException:
+                try:
+                    os.unlink(temporary)
+                except FileNotFoundError:
+                    pass
+                raise
+            manifest = self._bundles.save(project_id, reason=reason)
         project = self._projects[project_id]
         project["revision"] = int(manifest.get("revision", 0))
         project["integrity_status"] = "verified"
@@ -730,6 +742,7 @@ class ProjectStore:
 
         if project_id not in self._projects:
             return None
+        previous = json.loads(json.dumps(self._projects[project_id]))
 
         with ProjectTransaction(self, project_id, reason=f"restored_revision_{revision}") as tx:
             # Extract retained version to staging instead of workspace
@@ -739,7 +752,13 @@ class ProjectStore:
             if meta_path.exists():
                 self._projects[project_id] = json.loads(meta_path.read_text(encoding="utf-8"))
                 self._projects[project_id]["flow_version"] = uuid.uuid4().hex
-            tx.commit()
+            try:
+                tx.commit()
+            except Exception:
+                # Restore the in-memory view so a later _persist cannot write
+                # the not-yet-committed revision back over the current bundle.
+                self._projects[project_id] = previous
+                raise
 
         return self.get(project_id)
 
@@ -881,12 +900,14 @@ class ProjectStore:
         """Create a new design branch."""
         svc = self._history_service(project_id)
         branch = svc.create_branch(name, from_commit_id)
+        self._persist(project_id, reason="design_branch_created")
         return branch.model_dump()
 
     def delete_design_branch(self, project_id: str, name: str) -> None:
         """Delete a design branch."""
         svc = self._history_service(project_id)
         svc.delete_branch(name)
+        self._persist(project_id, reason="design_branch_deleted")
 
     def list_design_branches(self, project_id: str) -> list[dict[str, Any]]:
         """List all design branches."""
