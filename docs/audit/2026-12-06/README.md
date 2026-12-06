@@ -2,7 +2,7 @@
 
 - 日期：2026-12-06
 - 范围：`fnirs_flow/`（271 个 Python 文件，约 57k 行）及其测试、打包与 API 契约
-- 分支：`audit/python-package`（基于 `feat/per-record-windows-channel-identity`）
+- 分支：`audit/python-package`（基于 `feat/per-record-windows-channel-identity`），已于 2026-12-06 fast-forward 合并到 `main`（`27da2be`）
 - 结论：修复 11 类已复核缺陷（其中 5 类安全问题/数据丢失），静态检查与测试全部通过；剩余问题按子系统列在「未修复清单」，多数需要产品决策或较大重构。
 
 ## 1. 方法与验证基线
@@ -24,13 +24,13 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 
 | 检查 | 结果 |
 |---|---|
-| pytest（两轮修复后；排除 2 个需联网下载数据集的用例） | **1774 passed, 7 skipped, 2 deselected** |
+| pytest（全量，无 deselect） | **1779 passed, 6 skipped** |
 | `ruff check fnirs_flow` | **0 error**（审计前 2 个） |
 | `mypy fnirs_flow` | **0 error, 271 files**（审计前 5 个） |
 | vulture（80% 置信度） | 仅剩 `__exit__` 参数等误报 |
 | bandit | 无高/中危代码问题；subprocess 调用均为固定参数 |
 
-两个被排除的用例依赖 MNE `fnirs_motor` 数据集下载（本机缓存不完整，OSF 下载约 20 kB/s）：`tests/test_cli.py::TestCLI::test_discover_dataset`、`tests/test_dataset_discovery.py::TestDiscovery::test_discover_creates_manifest`。这本身是测试套件的可重复性缺陷：默认 `pytest` 在无数据/无网络机器上会挂起，而不是跳过。
+此前被排除的两个 discovery 用例已改为使用本地 BIDS-NIRS-Tapping 样本：`FNIRS_SAMPLE_DATA_ROOT`（默认 `/Volumes/新加卷/fnirs-flow-dev/Sample`）下的 `BIDS-NIRS-Tapping-master`，样本缺失时自动 skip，不再依赖 MNE 数据集下载（`22af59b`）。当前全量测试无 deselect。
 
 ## 2. 已修复缺陷
 
@@ -117,7 +117,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 
 ## 4. 测试与工程化改动
 
-新增回归测试（32 个文件，全部通过）：
+新增回归测试（33 个文件，全部通过）：
 
 | 文件 | 覆盖 |
 |---|---|
@@ -152,6 +152,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 | `tests/test_history_state_cas.py` | state 并发保存 CAS |
 | `tests/test_history_dirty_state.py` | dirty 与 commit 判定一致 |
 | `tests/test_evidence_store_cache.py` | 事件日志缓存与失效 |
+| `tests/test_evidence_lineage_pagination.py` | lineage limit/offset |
 | `tests/test_svg_sanitizer_hardening.py` | 斜杠前缀事件处理器/未闭合标签/危险 URL |
 
 除一处经复核的语义修正外，未修改既有测试断言：`tests/test_processed_hb_windows.py` 原先断言窗口集无效的记录不进入 GLM（`successful_record_pairs == 1`），与「窗口分支不得改变模型资格」的设计相悖；现改为断言两条记录都产生GLM 估计、只有有效窗口记录产生窗口特征（见 §5 #20）。`.venv-atoms` 是外置盘已有环境，未向内部磁盘安装新依赖。
@@ -193,8 +194,11 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 | 41 | `history/service.py` | `check_dirty` 只比 semantic hash（忽略 metadata），与 `commit()` 判定不一致：metadata-only 修改显示 clean 但可提交 | `e96d127` |
 | 42 | `history/canonical.py` | legacy `nodes` 与 canonical `flow_atoms` 表示同一设计却得到不同 semantic hash | `e94caa6` |
 | 43 | `evidence/store.py` | 每次 evidence API 读取都重新解析 events.jsonl 并逐事件重算 SHA-256 | `6ebc530` |
+| 44 | `flow/atoms.py` | JSON schema 声明 `capability_manifest.checksum`，pydantic 模型 round-trip 时丢弃 | `4861a2a` |
+| 45 | `api/routers/evidence_automation.py` | `/lineage` 一次性返回全部事件，无分页 | `543c741` |
+| 46 | `tests/conftest.py` 等 | discovery 用例依赖 MNE 数据集下载或仓库内私有目录，默认 pytest 会挂起 | `22af59b` |
 
-第十三轮结束验证：pytest **1774 passed / 7 skipped / 2 deselected**，ruff 与 mypy 均无问题。
+最终验证：pytest **1779 passed / 6 skipped**（无 deselect），ruff 与 mypy 均无问题。
 
 ## 6. 限制与后续建议
 
