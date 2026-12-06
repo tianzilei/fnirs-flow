@@ -24,7 +24,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 
 | 检查 | 结果 |
 |---|---|
-| pytest（两轮修复后；排除 2 个需联网下载数据集的用例） | **1768 passed, 7 skipped, 2 deselected** |
+| pytest（两轮修复后；排除 2 个需联网下载数据集的用例） | **1772 passed, 7 skipped, 2 deselected** |
 | `ruff check fnirs_flow` | **0 error**（审计前 2 个） |
 | `mypy fnirs_flow` | **0 error, 271 files**（审计前 5 个） |
 | vulture（80% 置信度） | 仅剩 `__exit__` 参数等误报 |
@@ -69,7 +69,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 - **P0 数据丢失（已复核）**：`ProjectStore.__init__` 的 `_recover_staging` 无条件删除 `.staging/*`，第二个进程启动会删掉活动事务的 staging（API 与 CLI 并发时）。
 - **P1 并发（已复核）**：跨进程锁 stale 判定与 unlink 之间存在 TOCTOU，release 无条件 unlink，可能删掉后继持有者的锁。
 - **P1 健壮性（已复核）**：`project.json` 为 `[]`、`files` 为 list、`revision="x"` 等畸形 manifest 以 `AttributeError/TypeError` 打崩 `ProjectStore` 构造。
-- **P1（已复核，部分修复）**：history 迁移的 `flow_atoms` 支持与 `main/HEAD` 回退已修（`5ddce4d`）；object/commit 的哈希在 put 与 get 两侧都会校验（`d79cd3b`、`14543a1`）；`state.json` 无 CAS、legacy 与 canonical 的 semantic hash 不一致仍未处理。
+- **P1（已复核，部分修复）**：history 迁移的 `flow_atoms` 支持与 `main/HEAD` 回退已修（`5ddce4d`）；object/commit 的哈希在 put 与 get 两侧都会校验（`d79cd3b`、`14543a1`）；`state.json` 已改为 CAS（`a507b20`）；legacy 与 canonical 的 semantic hash 表示差异仍未统一。
 - **P1（待复核）**：bundle 1.0 schema 迁移在首次 save 时静默丢弃 1.0 允许的文件。
 - **P2（已复核）**：URI bindings/data roots 写入非原子，损坏后 `_load` 静默清空。
 
@@ -117,7 +117,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 
 ## 4. 测试与工程化改动
 
-新增回归测试（29 个文件，全部通过）：
+新增回归测试（31 个文件，全部通过）：
 
 | 文件 | 覆盖 |
 |---|---|
@@ -149,6 +149,8 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 | `tests/test_diff_and_spa_regressions.py` | 顶层 diff、未知 API 路由 404 |
 | `tests/test_ai_provider_timeout.py` | provider 超时上下界 |
 | `tests/test_flow_revision_guard.py` | 并发修改时拒绝应用 AI draft |
+| `tests/test_history_state_cas.py` | state 并发保存 CAS |
+| `tests/test_history_dirty_state.py` | dirty 与 commit 判定一致 |
 | `tests/test_svg_sanitizer_hardening.py` | 斜杠前缀事件处理器/未闭合标签/危险 URL |
 
 除一处经复核的语义修正外，未修改既有测试断言：`tests/test_processed_hb_windows.py` 原先断言窗口集无效的记录不进入 GLM（`successful_record_pairs == 1`），与「窗口分支不得改变模型资格」的设计相悖；现改为断言两条记录都产生GLM 估计、只有有效窗口记录产生窗口特征（见 §5 #20）。`.venv-atoms` 是外置盘已有环境，未向内部磁盘安装新依赖。
@@ -186,8 +188,10 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 | 37 | `api/routers/ai.py`、`ai/openai_compatible.py` | 同步 `urlopen` 在 async handler 中阻塞事件循环；未知项目也先花一次 provider 请求；`timeout_seconds` 无上限 | `f59aff3` |
 | 38 | `api/svg_sanitizer.py` | 属性正则要求前置空白，`<a/onmouseover=…>`、`<image/onerror=…>` 与未闭合 `<script>` 可绕过 | `dc10879` |
 | 39 | `application/project_use_cases.py`、`api/routers/ai.py` | AI draft 直接覆盖当前 Flow，provider 调用期间的并发编辑被静默丢弃 | `aab6303` |
+| 40 | `history/models.py`、`history/*_store.py` | `state.json` 无 CAS，并发 commit 后写覆盖先写 | `a507b20` |
+| 41 | `history/service.py` | `check_dirty` 只比 semantic hash（忽略 metadata），与 `commit()` 判定不一致：metadata-only 修改显示 clean 但可提交 | `e96d127` |
 
-第十一轮结束验证：pytest **1768 passed / 7 skipped / 2 deselected**，ruff 与 mypy 均无问题。
+第十二轮结束验证：pytest **1772 passed / 7 skipped / 2 deselected**，ruff 与 mypy 均无问题。
 
 ## 6. 限制与后续建议
 
