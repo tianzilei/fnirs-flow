@@ -8,6 +8,9 @@ of their content-addressed ID to avoid single-directory file count issues.
 from __future__ import annotations
 
 import json
+import os
+import re
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +30,15 @@ _HISTORY_DIR = "history"
 _STATE_FILE = "state.json"
 _OBJECTS_DIR = "objects"
 _COMMITS_DIR = "commits"
+_SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def _validated_id(value: str, *, label: str) -> str:
+    """Reject IDs that could escape the history directory when joined as a path."""
+    text = str(value)
+    if not _SAFE_ID.fullmatch(text) or text in {".", ".."}:
+        raise ValueError(f"invalid {label}: {value!r}")
+    return text
 
 
 class ZipJsonHistoryStore:
@@ -41,15 +53,31 @@ class ZipJsonHistoryStore:
         return self._root / _STATE_FILE
 
     def _object_path(self, object_id: str) -> Path:
+        object_id = _validated_id(object_id, label="object_id")
         return self._root / _OBJECTS_DIR / object_id[:2] / f"{object_id[2:]}.json"
 
     def _commit_path(self, commit_id: str) -> Path:
+        commit_id = _validated_id(commit_id, label="commit_id")
         return self._root / _COMMITS_DIR / commit_id[:2] / f"{commit_id[2:]}.json"
 
     @staticmethod
     def _write_json(path: Path, data: dict[str, Any]) -> None:
+        """Write JSON atomically so readers never observe a partial document."""
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        payload = json.dumps(data, indent=2, ensure_ascii=False)
+        handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+        try:
+            with os.fdopen(handle, "w", encoding="utf-8") as stream:
+                stream.write(payload)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, path)
+        except BaseException:
+            try:
+                os.unlink(temporary)
+            except FileNotFoundError:
+                pass
+            raise
 
     @staticmethod
     def _read_json(path: Path) -> dict[str, Any]:
