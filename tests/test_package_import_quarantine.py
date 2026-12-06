@@ -65,3 +65,27 @@ def test_invalid_json_member_fails_before_writing_anything(tmp_path):
 
     assert not (destination / "plan.json").exists()
     assert not (destination / "import_metadata.json").exists()
+
+
+def test_failed_import_leaves_destination_untouched_and_cleans_staging(tmp_path, monkeypatch):
+    import pytest
+
+    from fnirs_flow.exporters import package_importer
+
+    package = tmp_path / "cleanup.fnirsflow.zip"
+    _write_package(package)
+    destination = tmp_path / "imported"
+    destination.mkdir()
+    (destination / "keep.txt").write_text("keep", encoding="utf-8")
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("quarantine failed")
+
+    monkeypatch.setattr(package_importer, "_quarantine_imported_atoms", _boom)
+
+    with pytest.raises(RuntimeError, match="quarantine failed"):
+        package_importer.import_package(package, destination)
+
+    assert (destination / "keep.txt").read_text(encoding="utf-8") == "keep"
+    assert not (destination / "plan.json").exists()
+    assert list(tmp_path.glob(".imported.import-*")) == []

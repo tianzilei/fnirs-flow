@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import stat
+import uuid
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -363,6 +365,46 @@ def _extract_validated_members(zf: zipfile.ZipFile, infos: list[zipfile.ZipInfo]
 
 
 def import_package(
+    package_path: str | Path,
+    outdir: str | Path,
+    relink_data: bool = False,
+    data_root: str | Path | None = None,
+    project_layout: bool = False,
+    persist_binding: bool = True,
+) -> dict[str, Any]:
+    """Import a .fnirsflow.zip package without exposing partial results.
+
+    Extraction, relinking, quarantine and metadata writes happen in a hidden
+    sibling directory. The destination is replaced atomically (or merged into
+    when it already exists) only after the whole import succeeds, and the
+    staging directory is removed on failure.
+    """
+    target = Path(outdir)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staging = target.parent / f".{target.name}.import-{uuid.uuid4().hex[:8]}"
+    if staging.exists():
+        shutil.rmtree(staging, ignore_errors=True)
+    try:
+        result = _import_package_into(
+            package_path,
+            staging,
+            relink_data,
+            data_root,
+            project_layout,
+            persist_binding,
+        )
+        if target.exists():
+            shutil.copytree(staging, target, dirs_exist_ok=True, ignore=macos_metadata_ignore)
+        else:
+            os.replace(staging, target)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    result["output_dir"] = str(target)
+    result["compiled_dir"] = str(target / "compiled" if project_layout else target)
+    return result
+
+
+def _import_package_into(
     package_path: str | Path,
     outdir: str | Path,
     relink_data: bool = False,
