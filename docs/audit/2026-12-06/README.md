@@ -24,7 +24,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 
 | 检查 | 结果 |
 |---|---|
-| pytest（两轮修复后；排除 2 个需联网下载数据集的用例） | **1750 passed, 7 skipped, 2 deselected** |
+| pytest（两轮修复后；排除 2 个需联网下载数据集的用例） | **1752 passed, 7 skipped, 2 deselected** |
 | `ruff check fnirs_flow` | **0 error**（审计前 2 个） |
 | `mypy fnirs_flow` | **0 error, 271 files**（审计前 5 个） |
 | vulture（80% 置信度） | 仅剩 `__exit__` 参数等误报 |
@@ -172,8 +172,9 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 | 28 | `history/zip_json_store.py` | `put_object` 见文件存在即复用，被篡改的对象可长期保留；`HistoryHashMismatch` 从未使用 | `d79cd3b` |
 | 29 | `history/zip_json_store.py` | `get_object`/`get_commit` 读取时不重算哈希，直接篡改文件即可让调用方拿到伪造内容 | `14543a1` |
 | 30 | `infrastructure/concurrency.py` | `release()` 无条件 unlink 锁文件，失去所有权的旧持有者会删掉后继者的锁 | `da3f2a6` |
+| 31 | `infrastructure/concurrency.py` | stale 判定与 unlink 之间存在 TOCTOU，心跳恰好落在此期间会删掉活锁 | `77adc00` |
 
-第五轮结束验证：pytest **1750 passed / 7 skipped / 2 deselected**，ruff 与 mypy 均无问题。
+第六轮结束验证：pytest **1752 passed / 7 skipped / 2 deselected**，ruff 与 mypy 均无问题。
 
 ## 6. 限制与后续建议
 
