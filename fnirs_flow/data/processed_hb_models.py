@@ -23,6 +23,7 @@ class ProcessedHbRun(BaseModel):
     session_id: str = ""
     signal_uri: str
     window_set_uri: str = ""
+    window_set_sha256: str = ""
     artifact_mask_uri: str = ""
     artifact_mask_sha256: str = ""
     runtime_signal_path: str = Field(default="", exclude=True)

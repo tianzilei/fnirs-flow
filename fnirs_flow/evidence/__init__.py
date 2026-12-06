@@ -32,7 +32,6 @@ def migrate_legacy_csv(*args, **kwargs):
 
     return migrate(*args, **kwargs)
 
-
 __all__ = [
     "EVIDENCE_ADMISSION_RULES_VERSION",
     "EVIDENCE_SCHEMA_VERSION",

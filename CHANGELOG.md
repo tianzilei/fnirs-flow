@@ -2,50 +2,35 @@
 
 ## [Unreleased] - 2026-12-06
 
-### Repository-wide audit and documentation cleanup
+### Public source sync - 2026-12-06
 
-- Standardize all Python sources with the Ruff formatter and add an explicit
-  `[tool.ruff.format]` policy so quoting, indentation, and line wrapping stay
-  consistent.
-- Restore the English-only public-release gate: replace the remaining Chinese
-  literals in tests and the processed-Hb channel contract, and remove the
-  developer-specific sample-data path from the test defaults.
-- Translate the Python package audit records and validation notes into English,
-  and reconcile stale counts, dates, and commands in the documentation index.
-- Enforce the imported-project read-only boundary in `ProjectStore` and map it
-  to a stable 409 `PROJECT_READ_ONLY` API response.
-- Harden cross-process lock release against unreadable successor locks, and fix
-  processed-Hb missing-contrast, preset-model subset, and frozen-input hash
-  handling; reject positive `relative_step` leakage for every feature kind.
-- Validate bundle headers, fail closed on lossy 1.0 bundle upgrades, and make
-  URI-binding/data-root metadata writes atomic.
-- Validate both peer and `Host` for keyless API deployments, map history,
-  discovery, admission, and fork failures to 404/409/422, and roll back failed
-  job creation.
-- Execute project-scope atoms once, dispatch registered group-scope atoms,
-  stop process-pool scheduling on the first failure, reset attempt-owned group
-  outputs, and make placeholder scientific handlers fail closed.
-- Map Homer3 parameters and positional `.cfg` arguments, parse AnalyzIR
-  scientific notation, bound processed-Hb alignment memory, use the real
-  sampling rate for bad-channel detection, and pass `recording_index` through
-  the built-in `read_run` handler. Strip Pint units when hashing Cedalion
-  recordings so strict-warning test runs do not fail with
-  `UnitStrippedWarning`.
-- Cap untrusted package size policies at local defaults with an explicit
-  `--allow-large-package` opt-in, generate/validate all six scenarios, validate
-  ComBat site/covariates, fail closed on missing evidence presets and method
-  libraries, and detect real ML leakage.
-- Implement grouped `statsmodels.MixedLM` fitting for
-  `linear_mixed_effects_glm`, and use full empirical-Bayes `neuroCombat` when the
-  `scientific` extra is installed (deterministic fallback remains for minimal
-  environments).
-- Add lossless schema-1.0 bundle migration (`legacy/` preservation plus
-  `migrate-legacy-bundle` CLI), source-aware NIRS-SPM projection output
-  disambiguation, bounded seeded fuzz checks, and a recorded synthetic execution
-  benchmark.
-- Record the 2026-12-06 revalidation baseline: 1,938 Python tests passed with 8
-  optional-data skips, Ruff and mypy clean, 37 WebUI unit tests, and a successful
-  production build.
+- Add guided task setup, recording preflight, recoverable submission, and
+  verification of the formal run export.
+- Add project-scoped SNIRF preprocessing reuse and isolated backend workers
+  for supported scientific profiles.
+- Split execution, CLI, and WebUI internals while retaining the existing Flow
+  and DAG entry points. Bundle example flows and registry templates in the wheel.
+- Exercise dataset discovery with local fixtures so the default test suite
+  can run without downloading the MNE sample.
+- Exclude audit-only tests that require private scope inventories and refresh
+  the OpenAPI snapshot, generated WebUI types, and bundled frontend.
+
+The package version remains 1.3.0. Existing Flow saves continue to use the
+ETag migration described below.
+
+#### Validation for this sync
+
+- Python 3.12.14 with MNE 1.12.1 and NumPy 1.26.4 passed 2,633 tests with
+  64 skips for optional dependencies and external data or reference fixtures.
+- Ruff, the generated OpenAPI and TypeScript contract check, release-version
+  consistency, and the direct dependency license and notice check passed.
+- All 41 WebUI unit tests and the development and production builds passed.
+  Chromium passed 16 end-to-end tests with one opt-in external-data test skipped.
+- Wheel and sdist content checks and the isolated wheel CLI and API smoke
+  checks passed.
+- Firefox and WebKit were unavailable in the browser versions pinned by this
+  snapshot. Other Python versions, separate optional backend environments,
+  and vulnerability audits were outside this validation run.
 
 ### Reference compatibility updates
 

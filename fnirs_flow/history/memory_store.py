@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from fnirs_flow.history.errors import BranchHeadConflict, CommitNotFound, HistoryNotInitialized, HistoryObjectMissing
+from fnirs_flow.history.errors import CommitNotFound, HistoryNotInitialized, HistoryObjectMissing
 from fnirs_flow.history.models import (
     CommitLogEntry,
     DesignCommit,
@@ -31,13 +31,7 @@ class MemoryHistoryStore:
         return self._state.model_copy(deep=True)
 
     def save_state(self, state: HistoryState) -> None:
-        if self._state is None:
-            raise HistoryNotInitialized("History has not been initialized")
-        if int(self._state.revision) != int(state.revision):
-            raise BranchHeadConflict("History state changed concurrently; reload before saving")
-        updated = state.model_copy(deep=True)
-        updated.revision = int(state.revision) + 1
-        self._state = updated
+        self._state = state.model_copy(deep=True)
 
     def get_object(self, object_id: str) -> DesignObject:
         obj = self._objects.get(object_id)

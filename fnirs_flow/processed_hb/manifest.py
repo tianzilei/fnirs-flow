@@ -10,6 +10,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from fnirs_flow.data.tabular import read_delimited_rows
+from fnirs_flow.infrastructure.filesystem import sha256_file
+
 
 @dataclass(frozen=True)
 class ChannelAnnotationTable:
@@ -22,10 +25,6 @@ class ChannelAnnotationTable:
 
     def __len__(self):
         return len(self.rows)
-
-
-def _sha(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def _identity(path: Path) -> tuple[str, str]:
@@ -99,9 +98,9 @@ def build_processed_hb_manifest(
                 "signal_path": rel,
                 "companion_csv_path": companion_path,
                 "signal_size_bytes": signal.stat().st_size,
-                "signal_sha256": _sha(signal),
+                "signal_sha256": sha256_file(signal),
                 "companion_size_bytes": companion_obj.stat().st_size if companion_obj else "",
-                "companion_sha256": _sha(companion_obj) if companion_obj else "",
+                "companion_sha256": sha256_file(companion_obj) if companion_obj else "",
                 "status": status,
                 "reason_code": reason,
                 "expected_channel_count": expected_channel_count,
@@ -163,9 +162,8 @@ def join_channel_annotation_table(
     }
     if isinstance(channel_data, (str, Path)):
         path = Path(channel_data)
-        with path.open(encoding="utf-8-sig", newline="") as stream:
-            rows = list(csv.DictReader(stream))
-        digest = _sha(path)
+        rows = read_delimited_rows(path, require_header=False)
+        digest = sha256_file(path)
     else:
         rows = [dict(r) for r in channel_data]
         digest = hashlib.sha256(repr(rows).encode()).hexdigest()
@@ -197,8 +195,8 @@ def join_channel_annotation_table(
         source_detector_pairs.add(pair)
     channels = list(channels)
     names = [str(getattr(c, "channel", c)) for c in channels]
-    numbers = [parse_channel_number(name) for name in names]
-    if None in numbers or len(set(numbers)) != len(numbers):
+    numbers = [parsed for name in names if (parsed := parse_channel_number(name)) is not None]
+    if len(set(numbers)) != len(names):
         raise ValueError("channel identities are unknown or not one-to-one")
     for channel, number in zip(channels, numbers):
         declared = getattr(channel, "vendor_channel_number", number)
@@ -213,8 +211,6 @@ def join_channel_annotation_table(
     if set(vendor_index) - set(numbers):
         raise ValueError("channel annotation contains unknown channels")
     for number, name in zip(numbers, names):
-        if number is None:  # guarded above; keeps the lookup type-safe
-            raise ValueError(f"channel identity is unknown for {name}")
         row: dict[str, Any] | None = vendor_index.get(number)
         if row is None:
             raise ValueError(f"missing channel annotation for {name}")

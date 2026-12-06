@@ -107,7 +107,7 @@ def _fixture(root: Path) -> Path:
     return freeze
 
 
-def test_processed_hb_discover_dry_run_run_golden_path(tmp_path):
+def test_processed_hb_discover_dry_run_run_golden_path(tmp_path, monkeypatch):
     freeze = _fixture(tmp_path)
     manifest = discover_frozen_processed_hb(
         freeze / "fnirs_signal_provenance.csv",
@@ -117,7 +117,7 @@ def test_processed_hb_discover_dry_run_run_golden_path(tmp_path):
     )
     project = tmp_path / "project"
     flow_path = Path(__file__).resolve().parents[2] / "configs" / "vendor_processed_hb_flow.json"
-    compile_flow(json.loads(flow_path.read_text(encoding="utf-8")), project)
+    flow = compile_flow(json.loads(flow_path.read_text(encoding="utf-8")), project)
     compiled = project / "compiled"
     (compiled / "data_manifest.json").write_text(json.dumps(manifest.model_dump(), indent=2), encoding="utf-8")
     preset = json.loads(
@@ -206,6 +206,7 @@ def test_processed_hb_discover_dry_run_run_golden_path(tmp_path):
     (compiled / "processed_hb_preset.json").write_text(json.dumps(preset, indent=2), encoding="utf-8")
     dry = dry_run_processed_hb(compiled)
     assert dry["counts"] == {"total": 1, "eligible": 1, "missing": 0}
+    monkeypatch.setattr("sys.argv", ["fnirs-flow", "run", f"--outdir={project}"])
     result = run_processed_hb(compiled, project)
     assert result["successful_record_pairs"] == 1
     derivatives = Path(result["derivatives"])
@@ -223,6 +224,21 @@ def test_processed_hb_discover_dry_run_run_golden_path(tmp_path):
     }
     assert required <= {path.name for path in derivatives.iterdir()}
     assert (derivatives / "first_level_glm_covariance.csv").stat().st_size > 100
+    analysis = json.loads((derivatives / "analysis_manifest.json").read_text(encoding="utf-8"))
+    expected_atoms = {
+        node.atom_id: node for node in flow.execution_dag.atoms if node.operation in {
+            "frozen_manifest_discovery", "read_vendor_processed_hb", "ingest_frozen_events",
+            "regularize_processed_hb_time", "compile_processed_hb_designs", "fit_processed_hb_first_level",
+            "estimate_full_contrasts", "write_processed_hb_derivatives",
+        }
+    }
+    assert {receipt["atom_id"] for receipt in analysis["atom_artifacts"]} == expected_atoms.keys()
+    for receipt in analysis["atom_artifacts"]:
+        expected = expected_atoms[receipt["atom_id"]]
+        assert receipt["template_id"] == expected.template_id
+        assert receipt["template_definition_sha256"] == expected.template_definition_sha256
+        for filename, expected_hash in receipt["artifacts"].items():
+            assert expected_hash == hashlib.sha256((derivatives / filename).read_bytes()).hexdigest()
     with (derivatives / "first_level_contrasts.csv").open(newline="", encoding="utf-8") as stream:
         contrast_rows = list(csv.DictReader(stream))
     joint = [row for row in contrast_rows if row["contrast_id"] == "joint_offset"]
@@ -237,6 +253,9 @@ def test_processed_hb_discover_dry_run_run_golden_path(tmp_path):
         assert not any(name.upper().endswith("_RE.TXT") for name in names)
         provenance = archive.read("derivatives/processed_hb_first_level/input_provenance.csv").decode("utf-8")
         assert str(freeze) not in provenance
+        freeze_name = next(name for name in names if Path(name).name.startswith("feature_freeze_manifest"))
+        feature_freeze = json.loads(archive.read(freeze_name))
+        assert feature_freeze["command"] == "fnirs-flow run --outdir=<absolute>/project"
     imported = tmp_path / "imported"
     imported_result = import_package(package, imported)
     assert imported_result["quarantined_atoms"] == []

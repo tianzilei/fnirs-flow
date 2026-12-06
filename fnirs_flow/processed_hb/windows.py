@@ -130,15 +130,18 @@ class FrozenWindowSet:
         }
 
 
-def ingest_frozen_window_set(config: str | Path | Mapping[str, Any] | Sequence[Mapping[str, Any]]) -> FrozenWindowSet:
+def ingest_frozen_window_set(
+    config: str | Path | bytes | Mapping[str, Any] | Sequence[Mapping[str, Any]],
+) -> FrozenWindowSet:
     """Load and validate a frozen window set from JSON, mapping or rows."""
     config_path = ""
     if isinstance(config, (str, Path)):
         path = Path(config)
         config_path = str(path.expanduser().resolve())
-        raw_bytes = path.read_bytes()
-        payload = json.loads(raw_bytes.decode("utf-8"))
-        config_sha = _sha256_bytes(raw_bytes)
+        config = path.read_bytes()
+    if isinstance(config, bytes):
+        payload = json.loads(config.decode("utf-8"))
+        config_sha = _sha256_bytes(config)
     else:
         payload = config
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
@@ -454,7 +457,13 @@ def extract_processed_hb_channel_window_features(
                             values[f] = float(np.polyfit(t, x, 1)[0]) if len(x) > 1 and np.ptp(t) > 0 else float("nan")
                         elif f == "auc_abs_signal":
                             values[f] = (
-                                float(np.sum(np.diff(t) * (np.abs(x[:-1]) + np.abs(x[1:])) * 0.5))
+                                float(
+                                    np.sum(
+                                        np.diff(t)
+                                        * (np.abs(x[:-1]) + np.abs(x[1:]))
+                                        * 0.5
+                                    )
+                                )
                                 if len(x) > 1
                                 else 0.0
                             )

@@ -62,8 +62,7 @@ def synthesize_evidence(
         independent_study_clusters=tuple(tuple(values) for _, values in sorted(clusters.items())),
         coverage="known" if admitted else "unknown",
         conflicts=("opposing admitted evidence",) if strength is EvidenceStrength.CONFLICTING else (),
-        reasons=tuple(sorted(exclusion_reasons))
-        + (
+        reasons=tuple(sorted(exclusion_reasons)) + (
             "independence clustered by study/dataset",
             "cluster count does not determine evidence strength",
         ),

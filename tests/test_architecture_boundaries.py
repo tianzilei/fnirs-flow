@@ -2,6 +2,9 @@
 
 import ast
 import re
+import subprocess
+import sys
+from importlib.util import resolve_name
 from pathlib import Path
 
 from fnirs_flow.infrastructure.filesystem import is_macos_metadata_path
@@ -14,53 +17,46 @@ PACKAGE_ROOT = PROJECT_ROOT / "fnirs_flow"
 # on ``api`` or ``cli``.
 ALLOWED_INTERNAL_DEPENDENCIES: dict[str, set[str]] = {
     "application": {
-        "compiler",
-        "data",
-        "execution",
-        "exporters",
-        "flow",
-        "history",
-        "infrastructure",
-        "validation",
-        "recommendation",
+        "compiler", "data", "execution", "exporters", "flow", "history",
+        "infrastructure", "validation", "recommendation", "registry",  # Instantiate registered templates.
     },
     "flow": {"validation"},  # migration compatibility only; removed with schema v0.1
-    "validation": {"flow", "registry", "security"},
+    "validation": {"flow", "registry", "reporting", "security"},
     "security": {"flow", "validation"},
     "infrastructure": {"application", "history"},
+    "analysis": set(),
     "data": {"infrastructure"},
-    # Compilation validates OperationSpec scope/backend contracts before a DAG
-    # can reach runtime; it depends on execution contracts, not the executor.
-    "compiler": {"dependencies", "execution", "flow", "infrastructure", "validation"},
+    "evidence": {"infrastructure"},
+    "recommendation": {"evidence"},
+    "registry": {"adapters", "dependencies", "flow", "infrastructure", "settings", "validation"},
+    # The compiler reads operation contracts and freezes catalogue declarations.
+    # Report writers take plan and validation data without importing orchestration.
+    "compiler": {"dependencies", "execution", "flow", "infrastructure", "registry", "reporting", "validation"},
     # Processed-Hb orchestration consumes the dedicated scientific-analysis
     # kernel; execution remains the owner of I/O and task fan-out.
-    "execution": {
-        "acquisition",
-        "adapters",
-        "analysis",
-        "data",
-        # Project-scope output atoms (package_export/project_report) run at the
-        # end of an execution attempt. The exporter imports stay function-local
-        # because exporters already consumes execution contracts.
-        "exporters",
-        "infrastructure",
-        "processed_hb",
-        "registry",
-        "settings",
-    },
+    "execution": {"acquisition", "adapters", "analysis", "data", "flow", "infrastructure", "processed_hb",
+                  "registry", "reporting", "settings"},
     "acquisition": {"adapters"},
-    "exporters": {"execution", "infrastructure", "validation"},
+    "exporters": {"execution", "infrastructure", "reporting", "validation"},
+    "reporting": set(),
 }
 
 
 def _absolute_imports(path: Path) -> set[str]:
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    package = ".".join(path.parent.relative_to(PROJECT_ROOT).parts)
     imports: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             imports.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            imports.add(node.module)
+        elif isinstance(node, ast.ImportFrom):
+            if node.level and node.module is None:
+                parent = resolve_name("." * node.level, package)
+                imports.update(f"{parent}.{alias.name}" for alias in node.names)
+            elif node.module:
+                parent = resolve_name("." * node.level + node.module, package)
+                imports.add(parent)
+                imports.update(f"{parent}.{alias.name}" for alias in node.names)
     return imports
 
 
@@ -74,7 +70,7 @@ def _visible_source_files(root: Path, pattern: str) -> list[Path]:
 
 def test_lower_layers_do_not_import_api() -> None:
     violations: list[str] = []
-    for package in ("application", "flow", "validation", "security", "data", "execution", "exporters"):
+    for package in ("application", "flow", "validation", "security", "data", "execution", "exporters", "reporting"):
         for path in _visible_source_files(PACKAGE_ROOT / package, "*.py"):
             for imported in _absolute_imports(path):
                 if imported == "fnirs_flow.api" or imported.startswith("fnirs_flow.api."):
@@ -132,6 +128,17 @@ def test_api_routers_are_isolated_modules() -> None:
     }
 
 
+def test_public_record_execution_does_not_import_fixed_event_models() -> None:
+    excluded_modules = ("fnirs_flow.processed_hb.modeling", "fnirs_flow.processed_hb.pipeline")
+    violations = [
+        f"{path.relative_to(PROJECT_ROOT)} -> {imported}"
+        for path in _visible_source_files(PACKAGE_ROOT / "execution", "*.py")
+        for imported in _absolute_imports(path)
+        if imported in excluded_modules
+    ]
+    assert not violations, "Fixed-event imports found in public execution:\n" + "\n".join(violations)
+
+
 def test_legacy_uri_imports_share_canonical_objects() -> None:
     from fnirs_flow.api.uri import ProjectURI as LegacyProjectURI
     from fnirs_flow.api.uri import URIBindingStore as LegacyURIBindingStore
@@ -155,6 +162,36 @@ def test_execution_service_reexports_canonical_models() -> None:
 
     assert LegacyExecutionRequest is ExecutionRequest
     assert LegacyRunExecutionResult is RunExecutionResult
+
+
+def test_compiler_builds_operation_contracts_without_loading_runtime() -> None:
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import sys
+from fnirs_flow.compiler.compiler import create_default_registry
+
+registry = create_default_registry()
+assert registry.get("pearson").handler_factory_for("mne_nirs") is not None
+assert registry.get("1d_cnn_classification").handler_factory_for("mne_nirs") is not None
+contract_modules = {
+    "dag_payload", "operation_contracts", "operations", "scientific_handlers",
+}
+loaded = {
+    name.removeprefix("fnirs_flow.execution.") for name in sys.modules
+    if name.startswith("fnirs_flow.execution.")
+}
+assert loaded <= contract_modules, sorted(loaded - contract_modules)
+""",
+        ],
+        cwd=PROJECT_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
 
 
 def test_migrated_compatibility_modules_reexport_canonical_objects() -> None:
@@ -198,6 +235,62 @@ def test_legacy_project_data_root_store_is_canonical() -> None:
     from fnirs_flow.infrastructure.project_data_roots import ProjectDataRootStore
 
     assert LegacyProjectDataRootStore is ProjectDataRootStore
+
+
+def test_legacy_project_imports_share_canonical_objects() -> None:
+    from fnirs_flow.api import project_use_cases as legacy_bindings
+    from fnirs_flow.api import projects as legacy_api
+    from fnirs_flow.application import (
+        data_use_cases,
+        errors,
+        execution_use_cases,
+        flow_use_cases,
+        package_use_cases,
+        project_flow,
+        project_use_cases,
+    )
+    from fnirs_flow.application.project_service import ProjectUseCases
+    from fnirs_flow.infrastructure import project_store
+
+    for module, names in (
+        (data_use_cases, ("discover_project_data", "import_project_participant_table", "load_project_discover_result")),
+        (errors, ("ProjectReadOnlyError", "ProjectCreationConflictError", "StaleCompiledPlanError")),
+        (execution_use_cases, ("dry_run_project", "execute_project_runs", "get_project_status",
+                               "validate_project_execution")),
+        (flow_use_cases, ("validate_project_flow", "compile_project_flow", "load_project_compile_result",
+                          "compile_project_flow_to_staging", "create_snapshot")),
+        (package_use_cases, ("export_project_package", "load_flow_from_compiled_package")),
+        (project_flow, ("get_import_metadata", "assert_project_editable")),
+        (project_store, ("ProjectStore",)),
+    ):
+        for name in names:
+            assert getattr(legacy_api, name) is getattr(project_use_cases, name) is getattr(module, name)
+
+    assert legacy_bindings.APIProjectUseCases is ProjectUseCases
+    port = legacy_bindings.APIProjectUseCases()
+    assert port.validate is flow_use_cases.validate_project_flow
+    assert port.compile is flow_use_cases.compile_project_flow
+    assert port.discover is data_use_cases.discover_project_data
+    assert port.dry_run is execution_use_cases.dry_run_project
+    assert port.execute is execution_use_cases.execute_project_runs
+
+
+def test_project_workflows_use_canonical_modules() -> None:
+    compatibility = {"fnirs_flow.api.projects", "fnirs_flow.application.project_use_cases"}
+    api_shim = PACKAGE_ROOT / "api" / "projects.py"
+    violations = [
+        f"{path.relative_to(PROJECT_ROOT)} -> {imported}"
+        for path in _visible_source_files(PACKAGE_ROOT, "*.py")
+        if path != api_shim
+        for imported in sorted(_absolute_imports(path) & compatibility)
+    ]
+    assert not violations, "Project compatibility imports found:\n" + "\n".join(violations)
+
+    repository_imports = _absolute_imports(PACKAGE_ROOT / "infrastructure" / "project_store.py")
+    orchestration = {
+        f"fnirs_flow.application.{module}_use_cases" for module in ("data", "execution", "flow", "package")
+    }
+    assert not repository_imports & orchestration
 
 
 def test_domain_models_do_not_parse_legacy_flow_or_dag_fields() -> None:

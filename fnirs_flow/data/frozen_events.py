@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-import csv
 import math
 from dataclasses import dataclass
 from pathlib import Path
+
+from fnirs_flow.data.tabular import read_delimited_rows
 
 
 @dataclass(frozen=True)
@@ -38,8 +39,7 @@ def ingest_frozen_events(
     coverage: tuple[float, float] | None = None,
     coverage_tolerance_s: float = 0.0,
 ) -> FrozenEventSet:
-    with Path(path).open(newline="", encoding="utf-8-sig") as stream:
-        rows = list(csv.DictReader(stream, delimiter="\t"))
+    rows = read_delimited_rows(path, delimiter="\t", require_header=False)
     required = {"fnirs_record_id", "onset", "duration", "trial_type", "window_id"}
     if rows and not required.issubset(rows[0]):
         raise ValueError(f"events table missing columns: {sorted(required - set(rows[0]))}")
@@ -55,10 +55,8 @@ def ingest_frozen_events(
         except (KeyError, ValueError) as exc:
             raise ValueError(f"invalid event timing for {wid}") from exc
         uncertainty = float(row["sync_uncertainty_s"]) if row.get("sync_uncertainty_s") else None
-        if (
-            not math.isfinite(onset)
-            or not math.isfinite(duration)
-            or (uncertainty is not None and not math.isfinite(uncertainty))
+        if not math.isfinite(onset) or not math.isfinite(duration) or (
+            uncertainty is not None and not math.isfinite(uncertainty)
         ):
             raise ValueError(f"non-finite event timing for {wid}")
         eligible = row.get("event_eligible", "true").casefold() in {"1", "true", "yes", "y"}
@@ -66,14 +64,11 @@ def ingest_frozen_events(
         reason = ""
         if not wid or wid in seen:
             eligible, reason = False, "DUPLICATE_WINDOW_ID"
-        elif (
-            onset < 0
-            or duration < 0
-            or (
-                coverage
-                and (
-                    onset < coverage[0] - coverage_tolerance_s or onset + duration > coverage[1] + coverage_tolerance_s
-                )
+        elif onset < 0 or duration < 0 or (
+            coverage
+            and (
+                onset < coverage[0] - coverage_tolerance_s
+                or onset + duration > coverage[1] + coverage_tolerance_s
             )
         ):
             eligible, reason = False, "EVENT_OUTSIDE_COVERAGE"

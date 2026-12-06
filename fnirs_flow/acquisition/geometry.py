@@ -87,10 +87,8 @@ def read_digitize(path, *, format="auto", source_unit="format", source_frame="un
             elif len(row) in {4, 7}:
                 label = row[0]
                 role = (
-                    "headshape"
-                    if label.isdigit() or label.upper() == "EXTRA"
-                    else "hpi"
-                    if "HPI" in label.upper() or "HLC" in label.upper()
+                    "headshape" if label.isdigit() or label.upper() == "EXTRA"
+                    else "hpi" if "HPI" in label.upper() or "HLC" in label.upper()
                     else "reference"
                 )
                 add(label, row[1:4], role)

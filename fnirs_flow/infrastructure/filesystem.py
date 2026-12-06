@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import os
 import shutil
-import tempfile
+from hashlib import sha256
 from pathlib import Path, PurePosixPath
 
 MACOS_METADATA_NAMES = {".DS_Store", ".AppleDouble", ".LSOverride", "__MACOSX"}
@@ -13,7 +12,10 @@ MACOS_METADATA_NAMES = {".DS_Store", ".AppleDouble", ".LSOverride", "__MACOSX"}
 def is_macos_metadata_path(path: str | Path | PurePosixPath) -> bool:
     """Return True for macOS Finder/AppleDouble metadata paths."""
     normalized = str(path).replace("\\", "/")
-    return any(part.startswith("._") or part in MACOS_METADATA_NAMES for part in PurePosixPath(normalized).parts)
+    return any(
+        part.startswith("._") or part in MACOS_METADATA_NAMES
+        for part in PurePosixPath(normalized).parts
+    )
 
 
 def is_visible_data_file(path: Path, *, root: Path | None = None) -> bool:
@@ -53,23 +55,10 @@ def remove_macos_metadata_paths(root: str | Path) -> list[Path]:
     return removed
 
 
-def atomic_write_text(path: str | Path, text: str, *, encoding: str = "utf-8") -> None:
-    """Write text to *path* via a same-directory temporary file and atomic replace."""
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    handle, temporary = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
-    try:
-        with os.fdopen(handle, "w", encoding=encoding, newline="") as stream:
-            stream.write(text)
-            stream.flush()
-            try:
-                os.fsync(stream.fileno())
-            except OSError:
-                pass
-        os.replace(temporary, target)
-    except BaseException:
-        try:
-            os.unlink(temporary)
-        except FileNotFoundError:
-            pass
-        raise
+def sha256_file(path: Path) -> str:
+    """Hash an input file without buffering the entire recording in memory."""
+    digest = sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()

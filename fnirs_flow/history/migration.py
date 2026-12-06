@@ -17,16 +17,6 @@ from fnirs_flow.history.service import HistoryService
 logger = logging.getLogger(__name__)
 
 
-def _created_at_key(snapshot: dict[str, Any]) -> datetime:
-    """Parse snapshot timestamps so mixed time zones sort chronologically."""
-    value = str(snapshot.get("created_at", "") or "")
-    try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return datetime.min.replace(tzinfo=timezone.utc)
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
-
-
 class MigrationReport:
     """Report produced by a migration operation."""
 
@@ -79,8 +69,8 @@ def migrate_snapshots_to_history(
         report.success = True
         return report
 
-    # Sort snapshots by created_at (aware datetimes, not strings)
-    sorted_snaps = sorted(snapshots, key=_created_at_key)
+    # Sort snapshots by created_at
+    sorted_snaps = sorted(snapshots, key=lambda s: s.get("created_at", ""))
 
     # Build a parent chain from the snapshots
     parent_id: str | None = None
@@ -90,13 +80,7 @@ def migrate_snapshots_to_history(
 
     for snap in sorted_snaps:
         flow = snap.get("flow")
-        if not isinstance(flow, dict):
-            report.snapshots_skipped += 1
-            report.warnings.append(f"Snapshot {snap.get('snapshot_id', '?')}: empty or invalid flow, skipped")
-            continue
-        # v0.4 Flows carry flow_atoms instead of nodes; an explicitly empty
-        # graph is still a valid design and must not be skipped.
-        if not any(key in flow for key in ("nodes", "flow_atoms", "schema_version")):
+        if not flow or not isinstance(flow, dict) or not flow.get("nodes"):
             report.snapshots_skipped += 1
             report.warnings.append(f"Snapshot {snap.get('snapshot_id', '?')}: empty or invalid flow, skipped")
             continue
@@ -164,17 +148,15 @@ def migrate_snapshots_to_history(
             current_hash = compute_semantic_flow_id(current_flow)
             head_commit = svc.store.get_commit(state.head.commit_id)
             if current_hash != head_commit.semantic_flow_hash:
-                # Create a new commit for the current state on the active
-                # branch, keeping the existing history as its parent.
+                # Create a new commit for the current state
                 obj = DesignObject(flow=current_flow, semantic_flow_hash=current_hash)
                 obj_id = compute_object_id(obj.model_dump())
                 if not svc.store.has_object(obj_id):
                     svc.store.put_object(obj, obj_id)
                 now = datetime.now(timezone.utc).isoformat()
-                parents = [state.head.commit_id]
                 commit_data = {
                     "schema_version": "1.0.0",
-                    "parents": parents,
+                    "parents": [parent_id],
                     "design_object_id": obj_id,
                     "semantic_flow_hash": current_hash,
                     "message": "Current state after migration",
@@ -186,7 +168,7 @@ def migrate_snapshots_to_history(
                 cid = compute_commit_id(commit_data)
                 c = DesignCommit(
                     commit_id=cid,
-                    parents=parents,
+                    parents=[parent_id],
                     design_object_id=obj_id,
                     semantic_flow_hash=current_hash,
                     message="Current state after migration",
@@ -195,11 +177,12 @@ def migrate_snapshots_to_history(
                     reason="migration_current_state",
                 )
                 svc.store.put_commit(c, cid)
-                branch = state.head.branch or "main"
-                state.refs.heads[branch] = cid
+                state.refs.heads["main"] = cid
                 state.head.commit_id = cid
-            # When the current flow already matches HEAD, leave main/HEAD
-            # untouched: migration must not rewind them to the legacy chain.
+            else:
+                # Current flow matches head, just point main to the chain end
+                state.refs.heads["main"] = parent_id
+                state.head.commit_id = parent_id
         svc.store.save_state(state)
 
     report.success = True

@@ -13,7 +13,7 @@ submission/public repository:
 - local Playwright runner and browser test specifications
 - prebuilt WebUI runtime assets used by the Python package
 - selected public docs/specs
-- CI and release validation tools
+- release validation tools
 - license and third-party notice files
 
 It intentionally excludes manuscript drafts, literature extraction materials,

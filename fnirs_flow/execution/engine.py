@@ -6,7 +6,6 @@ Supports derivatives-style output layout and structured ActionAttempt tracking.
 from __future__ import annotations
 
 import json
-import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -78,17 +77,6 @@ def ensure_derivatives_layout(outdir: Path) -> dict[str, Path]:
     return dirs
 
 
-_BIDS_LABEL = re.compile(r"^[A-Za-z0-9]+$")
-
-
-def _bids_label(field: str, value: Any) -> str:
-    """Validate a BIDS entity label before it becomes part of a path."""
-    text = str(value)
-    if not _BIDS_LABEL.fullmatch(text):
-        raise ValueError(f"Invalid BIDS {field} label {value!r}: labels may contain only letters and digits")
-    return text
-
-
 def _build_run_id(sr: dict[str, Any], _seen: set[str] | None = None) -> str:
     """Build a stable run id from available BIDS entities.
 
@@ -97,13 +85,13 @@ def _build_run_id(sr: dict[str, Any], _seen: set[str] | None = None) -> str:
     """
     parts = []
     if sr.get("subject"):
-        parts.append(f"sub-{_bids_label('subject', sr['subject'])}")
+        parts.append(f"sub-{sr['subject']}")
     if sr.get("session"):
-        parts.append(f"ses-{_bids_label('session', sr['session'])}")
+        parts.append(f"ses-{sr['session']}")
     if sr.get("task"):
-        parts.append(f"task-{_bids_label('task', sr['task'])}")
+        parts.append(f"task-{sr['task']}")
     if sr.get("run"):
-        parts.append(f"run-{_bids_label('run', sr['run'])}")
+        parts.append(f"run-{sr['run']}")
 
     if parts:
         run_id = "_".join(parts)
@@ -129,7 +117,7 @@ def normalize_entity_labels(field: str, labels: list[str] | None) -> list[str]:
     normalized = []
     for label in labels or []:
         value = str(label)
-        normalized.append(value[len(prefix) :] if prefix and value.startswith(prefix) else value)
+        normalized.append(value[len(prefix):] if prefix and value.startswith(prefix) else value)
     return normalized
 
 

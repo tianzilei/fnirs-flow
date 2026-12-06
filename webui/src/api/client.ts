@@ -76,8 +76,8 @@ export type LocalFolderList = Generated.LocalFolderList & {
 };
 export type DatasetEntry = Required<Generated.DatasetRead>;
 
-export async function listDatasets(): Promise<DatasetEntry[]> {
-  const { data } = await api.get('/datasets');
+export async function listDatasets(signal?: AbortSignal): Promise<DatasetEntry[]> {
+  const { data } = await api.get('/datasets', { signal });
   return data;
 }
 
@@ -135,9 +135,11 @@ export async function getCompileResult(projectId: string): Promise<CompileResult
   return data;
 }
 
-export async function listProjectDataFolders(projectId: string, parent = ''): Promise<ProjectDataFolderList> {
+export async function listProjectDataFolders(
+  projectId: string, parent = '', signal?: AbortSignal,
+): Promise<ProjectDataFolderList> {
   const { data } = await api.get(`/projects/${projectId}/data-folders`, {
-    params: parent ? { parent } : {},
+    params: parent ? { parent } : {}, signal,
   });
   return data;
 }
@@ -257,7 +259,11 @@ export type AtomExecutionSummary = Omit<Generated.AtomResultSummary, 'artifacts'
   error?: string;
 };
 
-export type ExecutionJobStatus = 'queued' | 'running' | 'cancelling' | 'completed' | 'failed' | 'cancelled';
+export type ExecutionJobStatus = 'queued' | 'running' | 'cancelling' | 'completed' | 'partial' | 'failed' | 'cancelled';
+
+export function isExecutionActive(job: { status: string } | null): boolean {
+  return job !== null && ['queued', 'running', 'cancelling'].includes(job.status);
+}
 
 export type ExecutionJob = Omit<Generated.ExecutionJobRead, 'status' | 'result' | 'error'> & {
   status: ExecutionJobStatus;
@@ -272,8 +278,8 @@ export async function executeProject(projectId: string): Promise<ExecutionJob> {
   return data;
 }
 
-export async function getExecutionAttempt(projectId: string, attemptId: string): Promise<ExecutionJob> {
-  const { data } = await api.get(`/projects/${projectId}/attempts/${attemptId}`);
+export async function getExecutionAttempt(projectId: string, attemptId: string, signal?: AbortSignal): Promise<ExecutionJob> {
+  const { data } = await api.get(`/projects/${projectId}/attempts/${attemptId}`, { signal });
   return data;
 }
 
@@ -325,8 +331,9 @@ export type ProjectResults = Generated.ProjectResults & { files: Generated.Resul
 export async function getProjectResults(
   projectId: string,
   kind: ProjectResults['kind'],
+  signal?: AbortSignal,
 ): Promise<ProjectResults> {
-  const { data } = await api.get(`/projects/${projectId}/results/${kind}`);
+  const { data } = await api.get(`/projects/${projectId}/results/${kind}`, { signal });
   return data;
 }
 
@@ -371,11 +378,19 @@ export interface ExportOptions {
   profile?: string;
   snapshot_id?: string;
   attempt_id?: string;
+  run_id?: string;
   include_history?: boolean;
 }
 
 export async function exportPackage(projectId: string, options?: ExportOptions): Promise<ExportResult> {
   const { data } = await api.post(`/projects/${projectId}/export-package`, options || {});
+  return data;
+}
+
+export type RunArchiveResult = Generated.RunArchiveResult;
+
+export async function archiveFormalRun(projectId: string, attemptId: string): Promise<RunArchiveResult> {
+  const { data } = await api.post(`/projects/${projectId}/attempts/${encodeURIComponent(attemptId)}/archive`);
   return data;
 }
 
@@ -699,4 +714,106 @@ export async function confirmProjectAIDraft(
 
 export async function discardProjectAIDraft(projectId: string): Promise<void> {
   await api.delete(`/projects/${projectId}/ai/draft`);
+}
+
+export type GuidedTaskMode = Generated.GuidedTaskStart['mode'];
+export type GuidedTaskStatus = Required<Generated.GuidedTaskStatus>;
+export type GuidedTaskChoice = Generated.GuidedTaskChoice;
+export type TaskPlan = Generated.TaskPlan;
+export type TaskConfirmation = Generated.TaskConfirmation;
+
+export async function guidedTaskEnabled(): Promise<boolean> {
+  const { data } = await api.get('/guided-task');
+  return data.enabled === true;
+}
+
+export async function startGuidedTask(projectId: string, mode: GuidedTaskMode, revision: number): Promise<GuidedTaskStatus> {
+  const { data } = await api.post(`/projects/${projectId}/guided-task`, { mode, revision });
+  return data;
+}
+
+export async function getGuidedTask(projectId: string, recordId = '', signal?: AbortSignal): Promise<GuidedTaskStatus> {
+  const { data } = await api.get(`/projects/${projectId}/guided-task`, {
+    params: { record_id: recordId }, timeout: 90000, signal,
+  });
+  return data;
+}
+
+export async function bindGuidedTask(projectId: string, revision: number): Promise<GuidedTaskStatus> {
+  const { data } = await api.post(`/projects/${projectId}/guided-task/bind`, { revision }, { timeout: 90000 });
+  return data;
+}
+
+export async function prepareGuidedTask(
+  projectId: string, choice: Generated.GuidedPrepareRequest,
+): Promise<Generated.GuidedPlanReceipt> {
+  const { data } = await api.post(`/projects/${projectId}/guided-task/prepare`, choice, { timeout: 90000 });
+  return data;
+}
+
+export async function getGuidedPlan(projectId: string, signal?: AbortSignal): Promise<Generated.GuidedPlanReceipt> {
+  const { data } = await api.get(`/projects/${projectId}/guided-task/plan`, { timeout: 90000, signal });
+  return data;
+}
+
+export async function getGuidedConfirmation(
+  projectId: string, signal?: AbortSignal,
+): Promise<Generated.GuidedConfirmationRead> {
+  const { data } = await api.get(`/projects/${projectId}/guided-task/confirmation`, { timeout: 90000, signal });
+  return data;
+}
+
+export async function confirmGuidedPlan(
+  projectId: string, plan: TaskPlan, approvedBy: string,
+): Promise<Generated.GuidedConfirmationReceipt> {
+  const approval: Generated.TaskApprovalRequest = {
+    plan_id: plan.plan_id, preview_record_id: plan.preview_record_id,
+    formal_record_ids: plan.formal_record_ids, approved_by: approvedBy,
+  };
+  const { data } = await api.post(`/projects/${projectId}/guided-task/confirmation`, approval, { timeout: 90000 });
+  return data;
+}
+
+export type TaskPreview = Generated.TaskPreviewRead;
+
+export async function listTaskPreviews(projectId: string): Promise<TaskPreview[]> {
+  const { data } = await api.get(`/projects/${projectId}/guided-task/previews`);
+  return data;
+}
+
+export async function startTaskPreview(
+  projectId: string, recordId: string, confirmationId: string, idempotencyKey: string,
+): Promise<TaskPreview> {
+  const { data } = await api.post(`/projects/${projectId}/guided-task/previews`, {
+    record_id: recordId, confirmation_id: confirmationId, idempotency_key: idempotencyKey,
+  }, { timeout: 90000 });
+  return data;
+}
+
+export async function startGuidedRun(projectId: string, request: Generated.GuidedRunRequest): Promise<ExecutionJob> {
+  const { data } = await api.post(`/projects/${projectId}/guided-task/runs`, request, { timeout: 90000 });
+  return data;
+}
+
+export async function getTaskPreview(projectId: string, attemptId: string, signal?: AbortSignal): Promise<TaskPreview> {
+  const { data } = await api.get(`/projects/${projectId}/guided-task/previews/${attemptId}`, { signal });
+  return data;
+}
+
+export async function cancelTaskPreview(projectId: string, attemptId: string): Promise<TaskPreview> {
+  const { data } = await api.post(`/projects/${projectId}/guided-task/previews/${attemptId}/cancel`);
+  return data;
+}
+
+export function taskPreviewArtifactUrl(projectId: string, attemptId: string, relativePath: string): string {
+  return `/api/projects/${projectId}/guided-task/previews/${attemptId}/artifact?path=${encodeURIComponent(relativePath)}`;
+}
+
+export async function getTaskPreviewTimeline(
+  projectId: string, attemptId: string, window: { start_s: number; end_s?: number; offset: number }, signal: AbortSignal,
+): Promise<Generated.PreviewTimelinePage> {
+  const { data } = await api.get(`/projects/${projectId}/guided-task/previews/${attemptId}/timeline`, {
+    params: window, signal,
+  });
+  return data;
 }

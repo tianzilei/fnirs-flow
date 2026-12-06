@@ -7,6 +7,10 @@ from typing import Any, cast
 from fastapi import APIRouter, HTTPException
 
 from fnirs_flow.api.models import AtomTemplate, EmptyMarkerSpec, FlowChecklist, FlowChecklistSummary
+from fnirs_flow.dependencies.models import PlanStatus
+from fnirs_flow.dependencies.module_probe import module_exists
+from fnirs_flow.dependencies.resolver import resolve_dependencies
+from fnirs_flow.execution.operation_contracts import canonical_operation
 
 router = APIRouter()
 
@@ -32,12 +36,21 @@ def _unique_parameter_options(values: list[Any]) -> list[Any]:
 def _template_parameter_options(template: Any, templates: list[Any]) -> dict[str, list[Any]]:
     default_config = dict(getattr(template, "default_config", {}) or {})
     explicit = dict(getattr(template, "parameter_options", {}) or {})
-    atom_type = getattr(template, "atom_type", "")
-    peers = [item for item in templates if getattr(item, "atom_type", "") == atom_type]
+    operation = canonical_operation(template.operation or template.atom_type)
+    peers = [
+        item for item in templates
+        if canonical_operation(item.operation or item.atom_type) == operation
+        and item.backend_binding == template.backend_binding
+    ]
     options: dict[str, list[Any]] = {}
     for name, value in default_config.items():
-        values = list(explicit.get(name, []))
-        values.extend(dict(getattr(peer, "default_config", {}) or {}).get(name) for peer in peers)
+        values = explicit.get(name)
+        if values is None:
+            spec = template.parameter_specs.get(name)
+            values = [value, *(
+                peer.default_config.get(name) for peer in peers
+                if peer.parameter_specs.get(name) == spec
+            )]
         merged = _unique_parameter_options(values)
         if len(merged) > 1 or explicit.get(name):
             current_included = any(str(item) == str(value) for item in merged)
@@ -57,10 +70,36 @@ async def list_atom_templates() -> list[dict[str, Any]]:
     attach_common_parameter_options(all_templates)
     operation_registry = create_default_registry()
     templates: list[dict[str, Any]] = []
+    environments: dict[tuple[str, str | None], str] = {}
     for template in all_templates:
         readiness_status = getattr(template, "default_readiness_status", None)
         operation = template.operation or template.atom_type
         operation_spec = operation_registry.get(operation)
+        binding = template.backend_binding
+        route = operation_spec.execution_route if operation_spec else "literature_candidate"
+        if binding and (operation_spec is None or operation_spec.handler_factory_for(binding.backend_id) is None):
+            route = "literature_candidate"
+        backend = binding.backend_id if binding else "core" if route == "delegated" else "mne_nirs"
+        profile = template.dependency_profile_id or (binding.dependency_profile_id if binding else None)
+        environment = "not_applicable"
+        if route != "literature_candidate" and (backend != "core" or profile):
+            key = (backend, profile)
+            if key not in environments:
+                dependency_plan = resolve_dependencies({
+                    "atoms": [{
+                        "atom_id": template.template_id,
+                        "backend_id": backend,
+                        "dependency_profile_id": profile,
+                    }],
+                })
+                environments[key] = (
+                    "not_checked" if not dependency_plan.requirements
+                    else "available" if dependency_plan.status == PlanStatus.SATISFIED
+                    else "needs_dependencies"
+                )
+            environment = environments[key]
+            if route == "deep_learning" and not module_exists("torch"):
+                environment = "needs_dependencies"
         blueprint = library.create_atom(template.template_id, atom_id="__METHOD_ATOM_INSTANCE_ID__")
         if blueprint is None:  # pragma: no cover - guarded by iteration over this library
             continue
@@ -103,22 +142,31 @@ async def list_atom_templates() -> list[dict[str, Any]]:
                 "origin": template.origin.value,
                 "reference": template.reference,
                 "tags": list(template.tags),
+                "evidence_conditions": template.metadata.get("evidence_conditions", {}),
                 "flow_atom_blueprint": blueprint_data,
                 "implementation_module": template.implementation_module,
                 "implementation_callable": template.implementation_callable,
                 "implementation_status": template.implementation_status,
                 "capability_manifest": (
-                    template.capability_manifest.model_dump(mode="json") if template.capability_manifest else None
+                    template.capability_manifest.model_dump(mode="json")
+                    if template.capability_manifest
+                    else None
                 ),
                 "operation_contract": (
                     {
-                        "canonical_operation": operation_spec.operation_id,
+                        "canonical_operation": canonical_operation(operation_spec.operation_id),
                         "execution_scope": operation_spec.execution_scope,
+                        "execution_route": route,
+                        "environment_status": environment,
+                        "numerical_equivalence": "not_applicable" if route in {
+                            "delegated", "literature_candidate",
+                        } else "unverified",
                         "capabilities": operation_spec.capabilities,
                         "supported_backends": operation_spec.supported_backends,
                         "handler_backends": sorted(operation_spec.backend_handler_factories),
                         "artifact_contract": operation_spec.artifact_contract,
                         "allow_reviewed_noop": operation_spec.allow_reviewed_noop,
+                        "blocked_reason": operation_spec.blocked_reason,
                     }
                     if operation_spec is not None
                     else None

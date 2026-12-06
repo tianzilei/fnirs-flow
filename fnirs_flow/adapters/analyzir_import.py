@@ -8,7 +8,6 @@ Supports:
 from __future__ import annotations
 
 import json
-import math
 import re
 from pathlib import Path
 from typing import Any
@@ -234,30 +233,16 @@ R_PARAM_PARSERS: dict[str, Any] = {
 }
 
 
-# Full numeric token, including scientific notation.  The previous
-# ``[-+]?\d*\.?\d+`` pattern stopped at the mantissa and read ``1e-3``
-# as ``1.0`` (a 1000x error for high cutoffs).
-_R_NUMERIC_TOKEN = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
-
-
 def _extract_r_param(r_params: str, param_name: str) -> float | None:
-    """Extract a numeric parameter from an R function call string.
-
-    The full scientific-notation token is consumed.  A matched value that
-    cannot be represented as a finite float raises instead of silently
-    falling back to a default.
-    """
-    pattern = rf"\b{re.escape(param_name)}\s*=\s*({_R_NUMERIC_TOKEN})"
+    """Extract a numeric parameter from R function call string."""
+    pattern = rf"{param_name}\s*=\s*([-+]?\d*\.?\d+)"
     match = re.search(pattern, r_params)
-    if match is None:
-        return None
-    try:
-        value = float(match.group(1))
-    except ValueError as exc:  # pragma: no cover - the regex only matches numbers
-        raise ValueError(f"invalid numeric value for R parameter {param_name!r}: {match.group(1)!r}") from exc
-    if not math.isfinite(value):
-        raise ValueError(f"non-finite numeric value for R parameter {param_name!r}: {match.group(1)!r}")
-    return value
+    if match:
+        try:
+            return float(match.group(1))
+        except ValueError:
+            return None
+    return None
 
 
 def _extract_balanced_parens(text: str, start: int) -> str | None:
@@ -374,7 +359,7 @@ def parse_analyzir_r_script(r_path: str | Path) -> AnalyzIRImportResult:
     for match in pattern.finditer(content):
         # Skip matches inside comments (# ...)
         line_start = content.rfind("\n", 0, match.start()) + 1
-        line_prefix = content[line_start : match.start()].lstrip()
+        line_prefix = content[line_start:match.start()].lstrip()
         if line_prefix.startswith("#"):
             continue
 

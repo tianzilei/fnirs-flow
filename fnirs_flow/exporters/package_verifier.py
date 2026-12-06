@@ -19,6 +19,7 @@ from fnirs_flow.infrastructure.filesystem import is_macos_metadata_path
 from fnirs_flow.infrastructure.portability import (
     find_archive_absolute_path_records,
     format_archive_portability_error,
+    is_checksummed_atom_output,
 )
 
 
@@ -35,19 +36,12 @@ class VerificationResult(BaseModel):
     schema_version: str = ""
 
 
-def verify_package(
-    package_path: str | Path,
-    expected_profile: str | None = None,
-    *,
-    allow_large_package: bool = False,
-) -> VerificationResult:
+def verify_package(package_path: str | Path, expected_profile: str | None = None) -> VerificationResult:
     """Verify a .fnirsflow.zip package.
 
     Args:
         package_path: Path to the .fnirsflow.zip file
         expected_profile: Expected package profile (optional)
-        allow_large_package: Honor a manifest-declared size policy larger than
-            the local defaults. Only enable for trusted package sources.
 
     Returns:
         VerificationResult with verification details
@@ -73,11 +67,7 @@ def verify_package(
     try:
         with zipfile.ZipFile(package_path, "r") as zf:
             try:
-                validate_archive_size(
-                    zf,
-                    package_path.stat().st_size,
-                    allow_large_package=allow_large_package,
-                )
+                validate_archive_size(zf, package_path.stat().st_size)
             except ValueError as exc:
                 result.valid = False
                 result.errors.append(str(exc))
@@ -143,12 +133,12 @@ def verify_package(
                         actual_checksum = _compute_file_hash(zf, file_path)
                         if actual_checksum != expected_checksum:
                             result.checksum_mismatches.append(file_path)
-                elif file_path in required_files:
-                    # A manifest entry is not proof that the member exists.
-                    if file_path not in result.missing_files:
-                        result.missing_files.append(file_path)
                 else:
-                    result.warnings.append(f"File in manifest but not in archive: {file_path}")
+                    if file_path in required_files:
+                        # Already reported as missing
+                        pass
+                    else:
+                        result.warnings.append(f"File in manifest but not in archive: {file_path}")
 
             # Check for unexpected files
             archive_files = set(zf.namelist())
@@ -156,6 +146,22 @@ def verify_package(
             unexpected = archive_files - manifest_file_set - {manifest_path}
             if unexpected:
                 result.warnings.append(f"Unexpected files in archive: {unexpected}")
+
+            if profile in {"reproducibility_package", "reviewer_package"} and "artifact_manifest.json" in archive_files:
+                artifact_manifest = json.loads(zf.read("artifact_manifest.json"))
+                excluded = {member["name"] for member in manifest_data.get("excluded_members", [])}
+                prefix = "project://outputs/"
+                for artifact in artifact_manifest.get("artifacts", []):
+                    uri = artifact.get("uri", "")
+                    if not uri.startswith(prefix):
+                        continue
+                    member = uri.removeprefix(prefix)
+                    if not is_checksummed_atom_output(member) or member in excluded:
+                        continue
+                    if member not in archive_files or member not in manifest_files:
+                        result.missing_files.append(member)
+                    elif not artifact.get("sha256") or artifact["sha256"] != manifest_files[member].get("sha256"):
+                        result.checksum_mismatches.append(member)
 
             # Update validity
             if result.missing_files or result.checksum_mismatches:
@@ -181,29 +187,23 @@ def _get_required_files(profile: str) -> list[str]:
 
     # Profile-specific requirements
     if profile == "reproducibility_package":
-        required.extend(
-            [
-                "execution_dag.json",
-                "adapter_manifest.json",
-                "risk_register.json",
-                "reproducibility_manifest.json",
-            ]
-        )
+        required.extend([
+            "execution_dag.json",
+            "adapter_manifest.json",
+            "risk_register.json",
+            "reproducibility_manifest.json",
+        ])
     elif profile == "reviewer_package":
-        required.extend(
-            [
-                "execution_dag.json",
-                "adapter_manifest.json",
-                "risk_register.json",
-                "reproducibility_manifest.json",
-            ]
-        )
+        required.extend([
+            "execution_dag.json",
+            "adapter_manifest.json",
+            "risk_register.json",
+            "reproducibility_manifest.json",
+        ])
     elif profile == "submission_package":
-        required.extend(
-            [
-                "risk_register.json",
-            ]
-        )
+        required.extend([
+            "risk_register.json",
+        ])
 
     return required
 
@@ -216,7 +216,11 @@ def _is_safe_member_path(name: str) -> bool:
     path = PurePosixPath(name.rstrip("/"))
     if is_macos_metadata_path(path):
         return False
-    return not path.is_absolute() and bool(path.parts) and not any(part in {"", ".", ".."} for part in path.parts)
+    return (
+        not path.is_absolute()
+        and bool(path.parts)
+        and not any(part in {"", ".", ".."} for part in path.parts)
+    )
 
 
 def _validate_archive_bounds(zf: zipfile.ZipFile, result: VerificationResult) -> bool:
@@ -244,18 +248,9 @@ def _compute_file_hash(zf: zipfile.ZipFile, file_path: str) -> str:
         return ""
 
 
-def verify_and_print(
-    package_path: str | Path,
-    expected_profile: str | None = None,
-    *,
-    allow_large_package: bool = False,
-) -> int:
+def verify_and_print(package_path: str | Path, expected_profile: str | None = None) -> int:
     """Verify a package and print results. Returns 0 if valid, 1 otherwise."""
-    result = verify_package(
-        package_path,
-        expected_profile,
-        allow_large_package=allow_large_package,
-    )
+    result = verify_package(package_path, expected_profile)
 
     def ascii_text(value: object) -> str:
         return str(value).encode("ascii", errors="backslashreplace").decode("ascii")

@@ -6,8 +6,6 @@ This adapter generates an R script using the AnalyzIR-compatible function calls.
 
 from __future__ import annotations
 
-import math
-import re
 from pathlib import Path
 from typing import Any
 
@@ -130,78 +128,18 @@ ATOM_TO_ANALYZIR: dict[str, dict[str, Any]] = {
 }
 
 
-# R literal encoding.  Values are always rendered through these helpers so a
-# quote, backslash, or newline in a path/parameter cannot break the generated
-# script or inject R code.
-def _r_quote(value: Any) -> str:
-    """Encode a Python value as a double-quoted R string literal."""
-    text = str(value)
-    escaped = (
-        text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
-    )
-    return f'"{escaped}"'
-
-
-def _r_literal(value: Any) -> str:
-    """Encode a Python value as an R literal."""
-    if value is None:
-        return "NULL"
-    if isinstance(value, bool):
-        return "TRUE" if value else "FALSE"
-    if isinstance(value, str):
-        return _r_quote(value)
-    if isinstance(value, (list, tuple)):
-        return f"c({', '.join(_r_literal(item) for item in value)})"
-    if isinstance(value, int):
-        return str(value)
-    if isinstance(value, float):
-        if math.isnan(value):
-            return "NaN"
-        if math.isinf(value):
-            return "Inf" if value > 0 else "-Inf"
-        return repr(value)
-    # Unknown objects are rendered as strings; never interpolate raw text.
-    return _r_quote(value)
-
-
-def _r_number(value: Any, name: str) -> str:
-    """Render a required numeric R argument, rejecting non-numeric input."""
-    try:
-        number = float(value)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"R parameter {name} must be numeric, got {value!r}") from exc
-    if not math.isfinite(number):
-        raise ValueError(f"R parameter {name} must be finite, got {value!r}")
-    return repr(number)
-
-
-_R_ARGUMENT_NAME = re.compile(r"[A-Za-z_.][A-Za-z0-9_.]*")
-
-
-def _r_argument_name(key: Any) -> str:
-    name = str(key)
-    if not _R_ARGUMENT_NAME.fullmatch(name):
-        raise ValueError(f"invalid R argument name: {key!r}")
-    return name
-
-
-def _r_comment(text: Any) -> str:
-    """Flatten a value so it cannot start a new line of executed R code."""
-    return str(text).replace("\r", " ").replace("\n", " ")
-
-
 # Parameter mappers for R script generation
 def _r_bandpass_params(params: dict[str, Any]) -> str:
     """Generate R parameter string for bandpass filter."""
-    h_freq = params.get("h_freq", params.get("lpf", 0.2))
+    h_freq = params.get("h_freq", params.get("lpf", 0.5))
     l_freq = params.get("l_freq", params.get("hpf", 0.01))
-    return f"lpf={_r_number(h_freq, 'h_freq')}, hpf={_r_number(l_freq, 'l_freq')}"
+    return f"lpf={h_freq}, hpf={l_freq}"
 
 
 def _r_wavelet_params(params: dict[str, Any]) -> str:
     """Generate R parameter string for wavelet motion correction."""
     threshold = params.get("threshold", params.get("iqr", 1.5))
-    return f"iqr={_r_number(threshold, 'threshold')}"
+    return f"iqr={threshold}"
 
 
 def _r_spline_params(params: dict[str, Any]) -> str:
@@ -209,46 +147,40 @@ def _r_spline_params(params: dict[str, Any]) -> str:
     p = params.get("threshold", params.get("p", 0.99))
     frame = params.get("spline_segments", params.get("FrameSize", 10))
     weight = params.get("Weight", 5)
-    return (
-        f"p={_r_number(p, 'threshold')}, "
-        f"FrameSize={_r_number(frame, 'spline_segments')}, "
-        f"Weight={_r_number(weight, 'Weight')}"
-    )
+    return f"p={p}, FrameSize={frame}, Weight={weight}"
 
 
 def _r_pca_params(params: dict[str, Any]) -> str:
     """Generate R parameter string for PCA motion correction."""
     n = params.get("n_components", params.get("SVDCut", 1.0))
-    return f"SVDCut={_r_number(n, 'n_components')}"
+    return f"SVDCut={n}"
 
 
 def _r_cbsi_params(params: dict[str, Any]) -> str:
     """Generate R parameter string for CBSI."""
     alpha = params.get("alpha", 0.7)
-    return f"alpha={_r_number(alpha, 'alpha')}"
+    return f"alpha={alpha}"
 
 
 def _r_bll_params(params: dict[str, Any]) -> str:
     """Generate R parameter string for Beer-Lambert law."""
-    ppf = _r_number(params.get("ppf", 6.0), "ppf")
+    ppf = params.get("ppf", 6.0)
     return f"DPF=c({ppf}, {ppf})"
 
 
 def _r_sci_params(params: dict[str, Any]) -> str:
     """Generate R parameter string for SCI."""
     thresh = params.get("sci_threshold", params.get("sciThresh", 0.8))
-    return f"sciThresh={_r_number(thresh, 'sci_threshold')}"
+    return f"sciThresh={thresh}"
 
 
 def _r_block_avg_params(params: dict[str, Any]) -> str:
     """Generate R parameter string for block averaging."""
     baseline = params.get("baseline_window", [-5, 0])
     response = params.get("response_window", [0, 20])
-    if not isinstance(baseline, (list, tuple)) or not isinstance(response, (list, tuple)):
-        raise ValueError("baseline_window and response_window must be two-value sequences")
-    if len(baseline) != 2 or len(response) != 2:
-        raise ValueError("baseline_window and response_window must contain exactly two values")
-    return f"tRange=c({_r_number(baseline[0], 'baseline_window')}, {_r_number(response[1], 'response_window')})"
+    if isinstance(baseline, (list, tuple)) and isinstance(response, (list, tuple)):
+        return f"tRange=c({baseline[0]}, {response[1]})"
+    return "tRange=c(-5, 20)"
 
 
 R_PARAM_MAPPERS: dict[str, Any] = {
@@ -281,7 +213,15 @@ def _format_r_params(
 
     parts = []
     for key, val in merged.items():
-        parts.append(f"{_r_argument_name(key)}={_r_literal(val)}")
+        if isinstance(val, bool):
+            parts.append(f"{key}={'TRUE' if val else 'FALSE'}")
+        elif isinstance(val, str):
+            parts.append(f'{key}="{val}"')
+        elif isinstance(val, list):
+            r_vec = ", ".join(str(v) for v in val)
+            parts.append(f"{key}=c({r_vec})")
+        else:
+            parts.append(f"{key}={val}")
     return ", ".join(parts)
 
 
@@ -304,9 +244,9 @@ def convert_flow_to_analyzir(
 
     # Data loading command
     if data_path:
-        script.data_load_cmd = f"data <- load({_r_quote(data_path)})"
+        script.data_load_cmd = f'data <- load("{data_path}")'
     else:
-        script.data_load_cmd = '# TODO: Set data path\ndata <- load("your_data.snirf")'
+        script.data_load_cmd = "# TODO: Set data path\ndata <- load(\"your_data.snirf\")"
 
     for atom in flow_atoms:
         atom_type = atom.get("atom_type") or atom.get("type", "")
@@ -343,9 +283,9 @@ def convert_flow_to_analyzir(
     # Output commands
     if output_dir:
         script.output_cmds = [
-            f"# Save results to {_r_comment(output_dir)}",
-            f"dir.create({_r_quote(output_dir)}, showWarnings = FALSE, recursive = TRUE)",
-            f'save(data, file = file.path({_r_quote(output_dir)}, "analyzir_result.RData"))',
+            f'# Save results to {output_dir}',
+            f'dir.create("{output_dir}", showWarnings = FALSE, recursive = TRUE)',
+            f'save(data, file = file.path("{output_dir}", "analyzir_result.RData"))',
         ]
     else:
         script.output_cmds = ["# TODO: Add output commands"]
@@ -382,7 +322,7 @@ def generate_r_script(script: AnalyzIRScript, include_comments: bool = True) -> 
     for i, step in enumerate(script.steps, 1):
         # Comment
         if include_comments and step.r_comment:
-            lines.append(f"# Step {i}: {_r_comment(step.r_comment)}")
+            lines.append(f"# Step {i}: {step.r_comment}")
 
         # Build R call
         mapping = ATOM_TO_ANALYZIR.get(step.name)

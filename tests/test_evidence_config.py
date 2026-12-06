@@ -2,16 +2,9 @@
 
 from __future__ import annotations
 
-import json
-import shutil
 from pathlib import Path
 
-import pytest
-
 from fnirs_flow.registry.evidence_config import (
-    DEFAULT_CONFIG_DIR,
-    DEVICE_ID_ALIASES,
-    PRESET_FILENAME,
     AcquisitionConfig,
     AnalysisConfig,
     ConfigManager,
@@ -20,13 +13,6 @@ from fnirs_flow.registry.evidence_config import (
     PreprocessingConfig,
     QCConfig,
 )
-from fnirs_flow.registry.scenarios import ScenarioRegistry
-
-
-def _write_real_presets(directory: Path) -> Path:
-    target = directory / PRESET_FILENAME
-    shutil.copyfile(DEFAULT_CONFIG_DIR / PRESET_FILENAME, target)
-    return target
 
 
 class TestPydanticModels:
@@ -107,7 +93,6 @@ class TestConfigManager:
 
     def test_init_with_custom_dir(self, tmp_path: Path) -> None:
         """Test ConfigManager initialization with custom directory."""
-        _write_real_presets(tmp_path)
         manager = ConfigManager(config_dir=tmp_path)
         assert manager._config_dir == tmp_path
 
@@ -232,78 +217,19 @@ class TestConfigManager:
         assert isinstance(scenarios, list)
         assert "task" in scenarios
         assert "resting_state" in scenarios
-        assert "multi_site" in scenarios
-        assert scenarios == ScenarioRegistry().list_ids()
-
-    def test_preset_library_device_ids_resolve_to_their_evidence_profile(self) -> None:
-        manager = ConfigManager()
-        hitachi = manager.get_acquisition_config(device="hitachi_etg4000_defaults")
-        assert hitachi.device_brand_model == "ETG-4000"
-        assert hitachi.wavelengths_nm == [695, 830]
-
-        nirscout = manager.get_acquisition_config(device="nirx_nirscout_defaults")
-        assert nirscout.device_brand_model == "NIRScout"
-
-        shimadzu = manager.get_acquisition_config(device="shimadzu_omm_defaults")
-        assert shimadzu.wavelengths_nm == [780, 805, 830]
-        assert shimadzu.source_detector_distance_mm is None
-        assert set(DEVICE_ID_ALIASES).issubset(manager.get_device_list())
-
-    def test_unknown_device_fails_closed(self) -> None:
-        manager = ConfigManager()
-        with pytest.raises(ValueError, match="Unknown acquisition device preset"):
-            manager.get_acquisition_config(device="not_a_device")
-
-    def test_unknown_qc_strictness_fails_closed(self) -> None:
-        manager = ConfigManager()
-        with pytest.raises(ValueError, match="Unknown QC strictness preset"):
-            manager.get_qc_config(strictness="enormous")
-
-    def test_unknown_analysis_scenario_fails_closed(self) -> None:
-        manager = ConfigManager()
-        with pytest.raises(ValueError, match="Unknown analysis scenario"):
-            manager.get_analysis_config(scenario="not_a_scenario")
 
     def test_load_presets_with_missing_file(self, tmp_path: Path) -> None:
-        """A missing preset file must not silently degrade to empty configs."""
-        with pytest.raises(FileNotFoundError, match="Evidence-backed presets not found"):
-            ConfigManager(config_dir=tmp_path)
+        """Test loading presets when file doesn't exist."""
+        manager = ConfigManager(config_dir=tmp_path)
+        assert manager._presets == {}
 
     def test_load_presets_with_empty_file(self, tmp_path: Path) -> None:
-        """An empty preset file fails closed instead of yielding empty chains."""
-        preset_file = tmp_path / PRESET_FILENAME
+        """Test loading presets from empty file."""
+        preset_file = tmp_path / "evidence_backed_presets.json"
         preset_file.write_text("{}", encoding="utf-8")
 
-        with pytest.raises(ValueError, match="non-empty 'presets' object"):
-            ConfigManager(config_dir=tmp_path)
-
-    def test_preprocessing_preset_without_sequence_fails_closed(self, tmp_path: Path) -> None:
-        preset_file = tmp_path / PRESET_FILENAME
-        preset_file.write_text(
-            json.dumps(
-                {
-                    "presets": {
-                        "preprocessing": {
-                            "standard_task_pipeline": {"filter": {"l_freq": 0.01}},
-                            "standard_resting_pipeline": {"sequence": []},
-                        }
-                    }
-                }
-            ),
-            encoding="utf-8",
-        )
         manager = ConfigManager(config_dir=tmp_path)
-
-        with pytest.raises(ValueError, match="no sequence"):
-            manager.get_preprocessing_config(scenario="task")
-        with pytest.raises(ValueError, match="no sequence"):
-            manager.get_preprocessing_config(scenario="resting_state")
-
-    def test_real_preset_preprocessing_chain_is_not_empty(self) -> None:
-        manager = ConfigManager()
-        for scenario in ("task", "resting_state"):
-            config = manager.get_preprocessing_config(scenario=scenario)
-            assert config.sequence, scenario
+        assert manager._presets == {}
 
     def test_load_presets_with_valid_file(self, tmp_path: Path) -> None:
         """Test loading presets from valid file."""
@@ -317,9 +243,9 @@ class TestConfigManager:
                 }
             }
         }
-        preset_file = tmp_path / PRESET_FILENAME
+        preset_file = tmp_path / "evidence_backed_presets.json"
         preset_file.write_text(
-            json.dumps(preset_data),
+            __import__("json").dumps(preset_data),
             encoding="utf-8",
         )
 

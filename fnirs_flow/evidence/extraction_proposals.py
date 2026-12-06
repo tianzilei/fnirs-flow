@@ -78,17 +78,8 @@ class ExtractionProposal(BaseModel):
 
 
 CRITICAL_FIELDS = (
-    "claim_type",
-    "subject",
-    "predicate",
-    "object",
-    "numeric",
-    "direction",
-    "target_type",
-    "target_id",
-    "study_id",
-    "dataset_id",
-    "locator",
+    "claim_type", "subject", "predicate", "object", "numeric", "direction",
+    "target_type", "target_id", "study_id", "dataset_id", "locator",
 )
 
 

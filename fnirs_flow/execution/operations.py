@@ -22,6 +22,7 @@ from fnirs_flow.execution.operation_contracts import (
     OperationHandler,
     OperationSpec,
     canonical_operation,
+    resolve_observations,
 )
 
 __all__ = [
@@ -71,10 +72,12 @@ class BackendMethodOperationHandler:
             raise ValueError(
                 f"Backend {getattr(context.adapter, 'backend_id', 'unknown')} does not implement {self.method_name}"
             )
-        parameters = {key: value for key, value in context.parameters.items() if not key.startswith("_")}
-        if context.raw is None:
+        parameters = {key: value for key, value in context.parameters.items()
+                      if not key.startswith("_") and key != "observations"}
+        observations = resolve_observations(context)
+        if observations is None:
             return method(**parameters)
-        return method(context.raw, **parameters)
+        return method(observations, **parameters)
 
 
 def backend_method_factory(method_name: str) -> Callable[[OperationSpec], OperationHandler]:
@@ -92,6 +95,10 @@ def reviewed_noop_factory(spec: OperationSpec) -> OperationHandler:
 
 def delegated_handler_factory(spec: OperationSpec) -> OperationHandler:
     return DelegatedOperationHandler(spec)
+
+
+def study_design_handler_factory(spec: OperationSpec) -> OperationHandler:
+    return CallableOperationHandler(spec, lambda context: {"design_spec": context.parameters["design_spec"]})
 
 
 def local_callable_factory(module_name: str, callable_name: str) -> Callable[[OperationSpec], OperationHandler]:
@@ -184,7 +191,8 @@ class OperationRegistry:
                 + ", ".join(sorted(missing_capabilities))
             )
         if require_handler and spec.handler_factory_for(backend_id) is None:
-            errors.append(f"Operation {operation_id} has no registered handler")
+            message = f": {spec.blocked_reason}" if spec.blocked_reason else " has no registered handler"
+            errors.append(f"Operation {operation_id}{message}")
         if contract_variant_id and spec.contract_variants and contract_variant_id not in spec.contract_variants:
             errors.append(f"Operation {operation_id} has no contract variant {contract_variant_id}")
         return errors
@@ -198,6 +206,8 @@ class OperationRegistry:
             backend_id = "cedalion" if "cedalion" in getattr(context.adapter, "versions", {}) else "mne_nirs"
         factory = spec.handler_factory_for(str(backend_id))
         if factory is None:
+            if spec.blocked_reason:
+                raise ValueError(f"Operation {operation_id}: {spec.blocked_reason}")
             raise ValueError(f"Operation has no registered handler: {operation_id}")
         return factory(spec).execute(context)
 
@@ -216,14 +226,18 @@ class OperationRegistry:
         return [s for s in spec.input_schemas if s not in available_schemas]
 
 
-def create_default_registry() -> OperationRegistry:
-    """Create and return the default operation registry with all known operations."""
+def _builtin_handler_factory(spec: OperationSpec) -> OperationHandler:
     from fnirs_flow.execution.builtin_handlers import builtin_handler_factory
 
+    return builtin_handler_factory(spec)
+
+
+def create_default_registry() -> OperationRegistry:
+    """Build the operation catalogue without importing runtime implementations."""
     registry = OperationRegistry()
 
-    mne_handlers = {"mne_nirs": builtin_handler_factory}
-    cedalion_handlers = {"cedalion": builtin_handler_factory}
+    mne_handlers = {"mne_nirs": _builtin_handler_factory}
+    cedalion_handlers = {"cedalion": _builtin_handler_factory}
 
     # Preprocessing operations
     registry.register(
@@ -232,6 +246,7 @@ def create_default_registry() -> OperationRegistry:
             category="data",
             execution_scope="run",
             description="Discover and index project data before run execution",
+            execution_route="delegated",
             handler_factory=delegated_handler_factory,
             backend_handler_factories={"core": delegated_handler_factory},
         )
@@ -284,7 +299,8 @@ def create_default_registry() -> OperationRegistry:
                 category="preprocessing",
                 description=desc,
                 supported_backends=sorted(backend_handlers),
-                handler_factory=builtin_handler_factory,
+                execution_route="native_adapter",
+                handler_factory=_builtin_handler_factory,
                 backend_handler_factories=backend_handlers,
             )
         )
@@ -299,6 +315,9 @@ def create_default_registry() -> OperationRegistry:
         ("channel_output", "Export channel-level results"),
         ("roi_output", "Export ROI-level results"),
         ("block_averaging", "Compute event-related block averages"),
+        ("block_average", "Compute event-related block averages"),
+        ("cardiac_coupling_report", "Report windowed cardiac-band coupling for paired wavelengths"),
+        ("short_channel_pca_design", "Append short-channel PCA regressors to the Task GLM design"),
     ]:
         registry.register(
             OperationSpec(
@@ -306,7 +325,8 @@ def create_default_registry() -> OperationRegistry:
                 category="analysis",
                 description=desc,
                 supported_backends=["mne_nirs"],
-                handler_factory=builtin_handler_factory,
+                execution_route="native_adapter",
+                handler_factory=_builtin_handler_factory,
                 backend_handler_factories=mne_handlers,
             )
         )
@@ -317,18 +337,21 @@ def create_default_registry() -> OperationRegistry:
         ("project_report", "Generate project-level summary report"),
         ("group_summary", "Compute group-level statistics across subjects"),
         ("package_export", "Export a project-level reproducibility package"),
+        ("data_export", "Export a typed derivative from a completed project execution"),
     ]:
         scope = "run"
         if op_id == "group_summary":
             scope = "group"
-        elif op_id in {"project_report", "package_export"}:
+        elif op_id in {"project_report", "package_export", "data_export"}:
             scope = "project"
         registry.register(
             OperationSpec(
                 operation_id=op_id,
                 category="output",
                 execution_scope=scope,
+                supported_backends=["core"] if op_id == "data_export" else [],
                 description=desc,
+                execution_route="delegated",
                 handler_factory=delegated_handler_factory,
                 backend_handler_factories={"core": delegated_handler_factory},
             )
@@ -339,6 +362,7 @@ def create_default_registry() -> OperationRegistry:
             operation_id="empty_marker",
             category="control",
             description="Mark a reviewed empty/no-op processing stage without transforming data",
+            execution_route="delegated",
             handler_factory=delegated_handler_factory,
             backend_handler_factories={"core": delegated_handler_factory},
         )
@@ -375,6 +399,7 @@ def create_default_registry() -> OperationRegistry:
                 category="group",
                 execution_scope="group",
                 description=desc,
+                execution_route="delegated",
                 handler_factory=delegated_handler_factory,
                 backend_handler_factories={"core": delegated_handler_factory},
             )
@@ -385,38 +410,47 @@ def create_default_registry() -> OperationRegistry:
     # unimplemented scientific MethodAtom has no handler and therefore fails
     # the compile gate instead of degrading to a pass-through.
     from fnirs_flow.adapters.cedalion_bindings import is_verified_cedalion_atom
-    from fnirs_flow.execution.deep_learning_handlers import DEEP_LEARNING_OPERATIONS, deep_learning_handler_factory
-    from fnirs_flow.execution.processed_hb_handlers import (
-        aggregate_window_modality_availability_handler,
-        evaluate_processed_hb_window_qc_handler,
-        extract_processed_hb_channel_window_features_handler,
-        freeze_processed_hb_feature_artifacts_handler,
-        ingest_frozen_window_set_handler,
-        join_channel_annotation_table_handler,
-        nested_grouped_regression_handler,
-        run_continuous_vas_models_handler,
-        validate_information_boundary_handler,
-        write_processed_hb_ml_derivatives_handler,
+    from fnirs_flow.execution.scientific_handlers import (
+        DEEP_LEARNING_OPERATIONS,
+        SCIENTIFIC_OPERATIONS,
+        UNVERIFIED_SCIENTIFIC_OPERATIONS,
+        deep_learning_handler_factory,
+        generic_handler_factory,
     )
-    from fnirs_flow.execution.scientific_handlers import SCIENTIFIC_OPERATIONS, generic_handler_factory
     from fnirs_flow.registry import atom_templates
 
     atom_templates.refresh_method_atom_templates()
 
-    processed_hb_handlers = {
-        "ingest_frozen_window_set": ingest_frozen_window_set_handler,
-        "join_channel_annotation_table": join_channel_annotation_table_handler,
-        "evaluate_processed_hb_window_qc": evaluate_processed_hb_window_qc_handler,
-        "aggregate_window_modality_availability": aggregate_window_modality_availability_handler,
-        "extract_processed_hb_channel_window_features": extract_processed_hb_channel_window_features_handler,
-        "write_processed_hb_ml_derivatives": write_processed_hb_ml_derivatives_handler,
-        "freeze_processed_hb_feature_artifacts": freeze_processed_hb_feature_artifacts_handler,
-        "nested_grouped_regression": nested_grouped_regression_handler,
-        "validate_information_boundary": validate_information_boundary_handler,
-        "run_continuous_vas_models": run_continuous_vas_models_handler,
-    }
-    for operation_id, handler in processed_hb_handlers.items():
+    registry.register(
+        OperationSpec(
+            operation_id="multi_site_harmonization",
+            category="preprocessing",
+            input_schemas=["HaemoglobinData", "SiteMetadata"],
+            output_schemas=["HaemoglobinData"],
+            execution_route="literature_candidate",
+            blocked_reason=(
+                "the legacy haemoglobin-stream interface has no verified implementation. "
+                "Use group-scope combat_harmonization with participant-level features and matching site metadata."
+            ),
+        )
+    )
+
+    for operation_id in (
+        "ingest_frozen_window_set",
+        "join_channel_annotation_table",
+        "evaluate_processed_hb_window_qc",
+        "aggregate_window_modality_availability",
+        "extract_processed_hb_channel_window_features",
+        "write_processed_hb_ml_derivatives",
+        "freeze_processed_hb_feature_artifacts",
+        "nested_grouped_regression",
+        "validate_information_boundary",
+        "run_continuous_vas_models",
+    ):
         if not registry.has(operation_id):
+            handler = local_callable_factory(
+                "fnirs_flow.execution.processed_hb_handlers", f"{operation_id}_handler",
+            )
             registry.register(
                 OperationSpec(
                     operation_id=operation_id,
@@ -477,21 +511,38 @@ def create_default_registry() -> OperationRegistry:
         # unverified wrapper must fail the compile gate instead of becoming
         # executable merely because the catalog names a backend method.
         declared_backend_handlers = dict(verified_backend_handlers)
+        blocked_reason = UNVERIFIED_SCIENTIFIC_OPERATIONS.get(operation_id)
+        if verified_backend_handlers:
+            route = "native_adapter"
+            if scientific_handler:
+                declared_backend_handlers["mne_nirs"] = scientific_handler
+        elif operation_id == "study_design":
+            route = "delegated"
+        elif operation_handler is generic_handler_factory:
+            route = "generic_scientific"
+        elif operation_handler is deep_learning_handler_factory:
+            route = "deep_learning"
+        elif operation_handler is None:
+            route = "literature_candidate"
+        else:
+            route = "dedicated_handler"
         registry.register(
             OperationSpec(
                 operation_id=operation_id,
                 category=str(template.category.value),
+                aliases=["connectivity_analysis"] if operation_id == "pearson" else [],
                 input_schemas=input_schemas,
                 output_schemas=output_schemas,
                 capabilities=list(template.required_capabilities),
                 execution_scope=scope,
                 supported_backends=[template.backend_binding.backend_id] if template.backend_binding else [],
                 description=template.description,
-                allow_reviewed_noop=operation_id == "study_design",
-                handler_factory=(reviewed_noop_factory if operation_id == "study_design" else operation_handler),
+                execution_route=route,
+                blocked_reason=blocked_reason,
+                handler_factory=(study_design_handler_factory if operation_id == "study_design" else operation_handler),
                 backend_handler_factories=(
                     declared_backend_handlers
-                    or ({"core": reviewed_noop_factory} if operation_id == "study_design" else {})
+                    or ({"core": study_design_handler_factory} if operation_id == "study_design" else {})
                     or ({"mne_nirs": operation_handler} if operation_handler else {})
                 ),
                 contract_variants={

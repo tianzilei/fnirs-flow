@@ -9,7 +9,6 @@ but are discouraged for new code.
 
 from __future__ import annotations
 
-from fnirs_flow.flow.atoms import MethodAtomOrigin
 from fnirs_flow.registry import methodatom_library
 from fnirs_flow.registry.node_library import MethodAtomLibrary, MethodAtomTemplate
 
@@ -38,6 +37,7 @@ def _merge_compatible_operation_templates(
     merged. Backend-specific templates remain separate because selecting a
     backend is executable policy, not a presentation duplicate.
     """
+    descriptive_fields = {"template_id", "name", "description", "reference", "tags", "evidence_refs"}
     consolidated: list[MethodAtomTemplate] = []
     canonical_by_operation: dict[tuple[str, object], int] = {}
     merged_ids: dict[str, str] = {}
@@ -54,22 +54,12 @@ def _merge_compatible_operation_templates(
         if canonical.backend_binding is not None:
             consolidated.append(template)
             continue
-        # Local (user-created/imported) atoms are never folded into a built-in
-        # template with the same operation: the local ID, implementation and
-        # provenance must remain selectable, and one source must not silently
-        # shadow the other.
-        if template.origin in {MethodAtomOrigin.USER_CREATED, MethodAtomOrigin.IMPORTED} or canonical.origin in {
-            MethodAtomOrigin.USER_CREATED,
-            MethodAtomOrigin.IMPORTED,
-        }:
-            consolidated.append(template)
-            continue
-        # Different port contracts or executable defaults are distinct atoms,
-        # even when they share an operation name. They must remain selectable
-        # separately and are only linked through the operation alias.
-        if [port.model_dump(mode="json", by_alias=True) for port in canonical.ports] != [
-            port.model_dump(mode="json", by_alias=True) for port in template.ports
-        ] or canonical.default_config != template.default_config:
+        # A matching operation cannot substitute for the template contract.
+        canonical_definition = canonical.model_dump(exclude=descriptive_fields)
+        canonical_metadata = canonical_definition["metadata"]
+        for field in ("merged_template_variants", "merged_template_ids"):
+            canonical_metadata.pop(field, None)
+        if canonical_definition != template.model_dump(exclude=descriptive_fields):
             consolidated.append(template)
             continue
         # Preserve a complete definition snapshot for evidence/audit views.
@@ -109,29 +99,29 @@ def refresh_method_atom_templates(
     if local_changed:
         local_discovery = discover_local_method_atom_templates(configured_local_atom_dir)
         if local_discovery.errors:
-            local_errors = list(local_discovery.errors)
-        local_templates: list[MethodAtomTemplate] = []
-        reserved_ids = {
-            template.template_id for template in [*HANDWRITTEN_ATOM_TEMPLATES, *LITERATURE_METHOD_ATOM_TEMPLATES]
-        }
-        for template in local_discovery.templates:
-            if template.template_id in reserved_ids:
-                local_errors.append(
-                    f"{template.metadata.get('local_atom_file', '<local>')}: "
-                    f"template_id {template.template_id!r} conflicts with a bundled Atom"
-                )
-                continue
-            if any(item.template_id == template.template_id for item in local_templates):
-                local_errors.append(
-                    f"{template.metadata.get('local_atom_file', '<local>')}: "
-                    f"duplicate local template_id {template.template_id!r}"
-                )
-                continue
-            local_templates.append(template)
-        # Always publish the successfully parsed subset: a single broken file
-        # must not keep stale templates (or hide the valid ones) after an edit.
-        LOCAL_METHOD_ATOM_TEMPLATES[:] = local_templates
-        _LOCAL_LIBRARY_STATE = local_state
+            local_errors = local_discovery.errors
+        else:
+            local_templates: list[MethodAtomTemplate] = []
+            reserved_ids = {
+                template.template_id
+                for template in [*HANDWRITTEN_ATOM_TEMPLATES, *LITERATURE_METHOD_ATOM_TEMPLATES]
+            }
+            for template in local_discovery.templates:
+                if template.template_id in reserved_ids:
+                    local_errors.append(
+                        f"{template.metadata.get('local_atom_file', '<local>')}: "
+                        f"template_id {template.template_id!r} conflicts with a bundled Atom"
+                    )
+                    continue
+                if any(item.template_id == template.template_id for item in local_templates):
+                    local_errors.append(
+                        f"{template.metadata.get('local_atom_file', '<local>')}: "
+                        f"duplicate local template_id {template.template_id!r}"
+                    )
+                    continue
+                local_templates.append(template)
+            LOCAL_METHOD_ATOM_TEMPLATES[:] = local_templates
+            _LOCAL_LIBRARY_STATE = local_state
     raw_combined = [
         *HANDWRITTEN_ATOM_TEMPLATES,
         *LITERATURE_METHOD_ATOM_TEMPLATES,

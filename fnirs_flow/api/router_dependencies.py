@@ -11,13 +11,16 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Callable
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import Request
 
+if TYPE_CHECKING:
+    from fnirs_flow.api.jobs import ExecutionJobManager
+
 _store_context: ContextVar[Any] = ContextVar("fnirs_flow_api_store")
 _service_context: ContextVar[Any] = ContextVar("fnirs_flow_api_service")
-_jobs_context: ContextVar[Any] = ContextVar("fnirs_flow_api_jobs")
+_jobs_context: ContextVar[ExecutionJobManager] = ContextVar("fnirs_flow_api_jobs")
 _validation_context: ContextVar[Callable[[Any, str], bool]] = ContextVar("fnirs_flow_api_validation")
 _path_resolver_context: ContextVar[Callable[[str, str, str], Path]] = ContextVar("fnirs_flow_api_path_resolver")
 
@@ -47,7 +50,7 @@ def current_service() -> Any:
     return _service_context.get()
 
 
-def current_job_manager() -> Any:
+def current_job_manager() -> ExecutionJobManager:
     return _jobs_context.get()
 
 

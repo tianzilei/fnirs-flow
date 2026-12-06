@@ -95,7 +95,9 @@ def sample_risks() -> list[dict]:
 class TestGenerateRunReportlet:
     """Tests for generate_run_reportlet function."""
 
-    def test_generates_markdown_file(self, tmp_path: Path, sample_run_ctx: dict, sample_artifacts: list[dict]) -> None:
+    def test_generates_markdown_file(
+        self, tmp_path: Path, sample_run_ctx: dict, sample_artifacts: list[dict]
+    ) -> None:
         """Test that markdown reportlet is generated."""
         md_path = generate_run_reportlet(sample_run_ctx, sample_artifacts, tmp_path)
 
@@ -103,7 +105,9 @@ class TestGenerateRunReportlet:
         assert md_path.name == "sub-01_ses-01_run-01_reportlet.md"
         assert md_path.suffix == ".md"
 
-    def test_generates_json_file(self, tmp_path: Path, sample_run_ctx: dict, sample_artifacts: list[dict]) -> None:
+    def test_generates_json_file(
+        self, tmp_path: Path, sample_run_ctx: dict, sample_artifacts: list[dict]
+    ) -> None:
         """Test that JSON reportlet is generated."""
         generate_run_reportlet(sample_run_ctx, sample_artifacts, tmp_path)
 
@@ -138,7 +142,9 @@ class TestGenerateRunReportlet:
         assert "read_run" in content
         assert "optical_density" in content
 
-    def test_handles_empty_artifacts(self, tmp_path: Path, sample_run_ctx: dict) -> None:
+    def test_handles_empty_artifacts(
+        self, tmp_path: Path, sample_run_ctx: dict
+    ) -> None:
         """Test handling of empty artifacts list."""
         md_path = generate_run_reportlet(sample_run_ctx, [], tmp_path)
 
@@ -146,7 +152,9 @@ class TestGenerateRunReportlet:
         content = md_path.read_text(encoding="utf-8")
         assert "**Artifacts:** 0" in content
 
-    def test_handles_errors(self, tmp_path: Path, sample_artifacts: list[dict]) -> None:
+    def test_handles_errors(
+        self, tmp_path: Path, sample_artifacts: list[dict]
+    ) -> None:
         """Test handling of run with errors."""
         run_ctx = {
             "run_id": "sub-01_failed",
@@ -165,7 +173,9 @@ class TestGenerateRunReportlet:
         assert "MNE not available" in content
         assert "Timeout during QC" in content
 
-    def test_creates_output_directory(self, tmp_path: Path, sample_run_ctx: dict, sample_artifacts: list[dict]) -> None:
+    def test_creates_output_directory(
+        self, tmp_path: Path, sample_run_ctx: dict, sample_artifacts: list[dict]
+    ) -> None:
         """Test that output directory is created if it doesn't exist."""
         nested_dir = tmp_path / "reports" / "sub-01"
         md_path = generate_run_reportlet(sample_run_ctx, sample_artifacts, nested_dir)
@@ -177,14 +187,18 @@ class TestGenerateRunReportlet:
 class TestGenerateProjectReport:
     """Tests for generate_project_report function."""
 
-    def test_generates_markdown_file(self, tmp_path: Path, sample_runs: list[dict], sample_risks: list[dict]) -> None:
+    def test_generates_markdown_file(
+        self, tmp_path: Path, sample_runs: list[dict], sample_risks: list[dict]
+    ) -> None:
         """Test that project report markdown is generated."""
         md_path = generate_project_report(sample_runs, sample_risks, tmp_path)
 
         assert md_path.exists()
         assert md_path.name == "project_report.md"
 
-    def test_generates_json_file(self, tmp_path: Path, sample_runs: list[dict], sample_risks: list[dict]) -> None:
+    def test_generates_json_file(
+        self, tmp_path: Path, sample_runs: list[dict], sample_risks: list[dict]
+    ) -> None:
         """Test that project report JSON is generated."""
         generate_project_report(sample_runs, sample_risks, tmp_path)
 
@@ -197,7 +211,9 @@ class TestGenerateProjectReport:
         assert data["summary"]["failed"] == 1
         assert data["summary"]["pending"] == 1
 
-    def test_markdown_contains_summary(self, tmp_path: Path, sample_runs: list[dict], sample_risks: list[dict]) -> None:
+    def test_markdown_contains_summary(
+        self, tmp_path: Path, sample_runs: list[dict], sample_risks: list[dict]
+    ) -> None:
         """Test that markdown contains summary section."""
         md_path = generate_project_report(sample_runs, sample_risks, tmp_path)
 
@@ -229,7 +245,9 @@ class TestGenerateProjectReport:
         assert "fatal" in content
         assert "atom-manifest-missing" in content
 
-    def test_handles_empty_runs(self, tmp_path: Path, sample_risks: list[dict]) -> None:
+    def test_handles_empty_runs(
+        self, tmp_path: Path, sample_risks: list[dict]
+    ) -> None:
         """Test handling of empty runs list."""
         md_path = generate_project_report([], sample_risks, tmp_path)
 
@@ -237,7 +255,9 @@ class TestGenerateProjectReport:
         content = md_path.read_text(encoding="utf-8")
         assert "**Total runs:** 0" in content
 
-    def test_handles_empty_risks(self, tmp_path: Path, sample_runs: list[dict]) -> None:
+    def test_handles_empty_risks(
+        self, tmp_path: Path, sample_runs: list[dict]
+    ) -> None:
         """Test handling of empty risks list."""
         md_path = generate_project_report(sample_runs, [], tmp_path)
 
@@ -249,7 +269,9 @@ class TestGenerateProjectReport:
 class TestGeneratePackageReport:
     """Tests for generate_package_report function."""
 
-    def test_generates_markdown_file(self, tmp_path: Path, sample_runs: list[dict], sample_risks: list[dict]) -> None:
+    def test_generates_markdown_file(
+        self, tmp_path: Path, sample_runs: list[dict], sample_risks: list[dict]
+    ) -> None:
         """Test that package report markdown is generated."""
         # Create project report first
         project_report_path = generate_project_report(sample_runs, sample_risks, tmp_path)
@@ -261,31 +283,43 @@ class TestGeneratePackageReport:
             md_path.write_text(f"# Report for {run['run_id']}")
             run_reportlets.append(md_path)
 
-        md_path = generate_package_report(project_report_path, run_reportlets, "reproducibility_package", tmp_path)
+        md_path = generate_package_report(
+            project_report_path, run_reportlets, "reproducibility_package", tmp_path
+        )
 
         assert md_path.exists()
         assert md_path.name == "package_report.md"
 
-    def test_contains_profile_info(self, tmp_path: Path, sample_runs: list[dict], sample_risks: list[dict]) -> None:
+    def test_contains_profile_info(
+        self, tmp_path: Path, sample_runs: list[dict], sample_risks: list[dict]
+    ) -> None:
         """Test that package report contains profile information."""
         project_report_path = generate_project_report(sample_runs, sample_risks, tmp_path)
 
-        md_path = generate_package_report(project_report_path, [], "submission_package", tmp_path)
+        md_path = generate_package_report(
+            project_report_path, [], "submission_package", tmp_path
+        )
 
         content = md_path.read_text(encoding="utf-8")
         assert "submission_package" in content
 
-    def test_includes_project_summary(self, tmp_path: Path, sample_runs: list[dict], sample_risks: list[dict]) -> None:
+    def test_includes_project_summary(
+        self, tmp_path: Path, sample_runs: list[dict], sample_risks: list[dict]
+    ) -> None:
         """Test that package report includes project summary."""
         project_report_path = generate_project_report(sample_runs, sample_risks, tmp_path)
 
-        md_path = generate_package_report(project_report_path, [], "reproducibility_package", tmp_path)
+        md_path = generate_package_report(
+            project_report_path, [], "reproducibility_package", tmp_path
+        )
 
         content = md_path.read_text(encoding="utf-8")
         assert "Summary" in content
         assert "Total runs" in content
 
-    def test_lists_run_reportlets(self, tmp_path: Path, sample_runs: list[dict], sample_risks: list[dict]) -> None:
+    def test_lists_run_reportlets(
+        self, tmp_path: Path, sample_runs: list[dict], sample_risks: list[dict]
+    ) -> None:
         """Test that package report lists run reportlets."""
         project_report_path = generate_project_report(sample_runs, sample_risks, tmp_path)
 
@@ -295,18 +329,24 @@ class TestGeneratePackageReport:
             md_path.write_text(f"# Report for {run['run_id']}")
             run_reportlets.append(md_path)
 
-        md_path = generate_package_report(project_report_path, run_reportlets, "reproducibility_package", tmp_path)
+        md_path = generate_package_report(
+            project_report_path, run_reportlets, "reproducibility_package", tmp_path
+        )
 
         content = md_path.read_text(encoding="utf-8")
         assert "Run Reportlets" in content
         assert "sub-01_ses-01_run-01_reportlet.md" in content
         assert "sub-02_ses-01_run-01_reportlet.md" in content
 
-    def test_handles_missing_project_report(self, tmp_path: Path) -> None:
+    def test_handles_missing_project_report(
+        self, tmp_path: Path
+    ) -> None:
         """Test handling of missing project report."""
         missing_path = tmp_path / "nonexistent" / "project_report.md"
 
-        md_path = generate_package_report(missing_path, [], "reviewer_package", tmp_path)
+        md_path = generate_package_report(
+            missing_path, [], "reviewer_package", tmp_path
+        )
 
         assert md_path.exists()
         content = md_path.read_text(encoding="utf-8")
@@ -318,6 +358,8 @@ class TestGeneratePackageReport:
         """Test handling of empty run reportlets list."""
         project_report_path = generate_project_report(sample_runs, sample_risks, tmp_path)
 
-        md_path = generate_package_report(project_report_path, [], "reproducibility_package", tmp_path)
+        md_path = generate_package_report(
+            project_report_path, [], "reproducibility_package", tmp_path
+        )
 
         assert md_path.exists()

@@ -3,9 +3,12 @@ from __future__ import annotations
 import csv
 import json
 
+import numpy as np
 import pytest
 
 from fnirs_flow.data.group_analysis import (
+    GroupContrastSpec,
+    GroupDesignResult,
     build_group_design_matrix,
     compile_contrast_expression,
     compile_group_contrasts,
@@ -205,7 +208,7 @@ def test_fit_group_glm_f_contrast():
         ),
     )
     assert glm.contrasts[0]["contrast_type"] == "F"
-    assert float(glm.contrasts[0]["f_value"]) > 0
+    assert glm.contrasts[0]["f_value"] == pytest.approx(187.5)
     assert glm.effect_sizes[0]["effect_size_metric"] == "partial_eta_squared"
 
 
@@ -283,25 +286,91 @@ def test_fit_group_glm_robust_permutation_and_sensitivity():
         {"participant_id": "sub-06", "group": "patient", "site": "B", "beta": 1.9, "roi": "motor"},
     ]
     design = build_group_design_matrix(rows, design_type="two_sample_t")
+    contrasts = compile_group_contrasts(
+        [{"name": "Patient > Control", "type": "T", "expression": "group[patient] - group[control]"}],
+        design.column_names,
+    )
+    robust = fit_group_glm(design, contrasts=contrasts, covariance="hc0")
+    assert robust.contrasts[0]["covariance"] == "hc0"
+    with pytest.raises(ValueError, match="requires OLS covariance"):
+        fit_group_glm(design, contrasts=contrasts, covariance="hc0", permutation_count=9)
     glm = fit_group_glm(
-        design,
-        contrasts=compile_group_contrasts(
-            [{"name": "Patient > Control", "type": "T", "expression": "group[patient] - group[control]"}],
-            design.column_names,
-        ),
-        covariance="hc0",
+        design, contrasts=contrasts,
         permutation_count=9,
         random_seed=7,
         sensitivity_branches=[{"name": "site A only", "filter": {"site": "A"}}],
     )
 
-    assert glm.contrasts[0]["covariance"] == "hc0"
+    assert glm.contrasts[0]["covariance"] == "ols"
     assert 0.0 < float(glm.contrasts[0]["permutation_p_value"]) <= 1.0
     assert glm.corrected[0]["permutation_count"] == 9
     assert glm.contrasts[0]["permutation_seed"] == 7
     assert glm.contrasts[0]["permutation_chunk_size"] == 256
     assert glm.contrasts[0]["permutation_executed"] == 9
     assert glm.sensitivity and glm.sensitivity[0]["branch_name"] == "site A only"
+
+
+def test_group_glm_rejects_feature_specific_rank_deficiency():
+    rows = [
+        {"participant_id": f"sub-{index}", "group": "a" if index < 4 else "b", "beta": float(index)}
+        for index in range(8)
+    ]
+    design = build_group_design_matrix(rows, design_type="two_sample_t")
+    for row in design.analysis_table:
+        row["roi"] = "group-specific" if row["group"] == "a" else "other"
+    with pytest.raises(ValueError, match="GROUP_GLM_RANK_DEFICIENT"):
+        fit_group_glm(design)
+
+
+def test_blocked_group_fit_is_reported_as_a_failed_atom(tmp_path):
+    from fnirs_flow.execution.group_executor import finalize_group_model_atoms
+    from fnirs_flow.execution.models import AtomExecutionResult
+
+    group = tmp_path / "derivatives" / "group"
+    group.mkdir(parents=True)
+    (group / "group_glm_validation.json").write_text(json.dumps({
+        "status": "blocked", "error": "GROUP_GLM_RANK_DEFICIENT: motor",
+    }), encoding="utf-8")
+    result = AtomExecutionResult(
+        atom_id="glm", status="completed", output_handles={"status": "deferred_to_group_summary"},
+        provenance={"operation": "group_level_glm"},
+    )
+    finalize_group_model_atoms([result], tmp_path)
+    assert result.status == "failed" and result.error == "GROUP_GLM_RANK_DEFICIENT: motor"
+
+
+def test_group_glm_permutation_uses_reduced_fit_with_nuisance_covariate():
+    from statsmodels.api import OLS
+
+    nuisance = np.linspace(-2, 2, 10)
+    predictor = np.tile([0, 1], 5)
+    data = np.column_stack([np.ones(len(predictor)), nuisance, predictor])
+    response = 4 + 25 * nuisance + predictor * .3 + np.array([0, 1, -1, 2, 0, 1, 1, -1, 0, -1]) / 5
+    columns = ["intercept", "nuisance", "target"]
+    design = GroupDesignResult(
+        analysis_table=[{"participant_id": f"p{i}", "beta": response[i]} for i in range(len(predictor))],
+        design_matrix=[dict(zip(columns, row, strict=True)) for row in data],
+        column_names=columns, rank=3, condition_number=float(np.linalg.cond(data)),
+    )
+    contrast = GroupContrastSpec(name="target", weights=[0, 0, 1])
+    count, seed = 41, 11
+    actual = fit_group_glm(design, contrasts=[contrast], permutation_count=count, random_seed=seed).contrasts[0]
+    reduced = OLS(response, data[:, :2]).fit()
+    observed = abs(OLS(response, data).fit().tvalues[-1])
+    rng = np.random.default_rng(np.random.SeedSequence(seed).spawn(1)[0])
+    extreme = sum(
+        abs(OLS(reduced.fittedvalues + rng.permutation(reduced.resid), data).fit().tvalues[-1]) >= observed - 1e-10
+        for _ in range(count)
+    )
+    assert actual["permutation_p_value"] == (extreme + 1) / (count + 1)
+    assert actual["permutation_method"] == "freedman_lane_ols"
+
+
+def test_group_glm_rejects_row_permutation_of_a_one_sample_mean():
+    rows = [{"participant_id": f"p{i}", "beta": float(i)} for i in range(1, 7)]
+    design = build_group_design_matrix(rows, design_type="one_sample_t")
+    with pytest.raises(ValueError, match="retain the intercept"):
+        fit_group_glm(design, permutation_count=11)
 
 
 def test_group_permutation_can_cancel_at_chunk_boundary():

@@ -6,6 +6,7 @@ into different numerical implementations for the same fNIRS operation.
 
 from __future__ import annotations
 
+from fnirs_flow.execution.builtin_handlers import BuiltinOperationHandler
 from fnirs_flow.execution.operations import OperationContext, create_default_registry
 from fnirs_flow.registry.methodatom_library import load_literature_method_atom_templates
 
@@ -45,7 +46,10 @@ def _execute(operation, adapter, raw=None, **parameters):
 
 
 def test_literature_core_atoms_use_native_adapter_routes():
-    operations = {str(template.operation or template.atom_type) for template in load_literature_method_atom_templates()}
+    operations = {
+        str(template.operation or template.atom_type)
+        for template in load_literature_method_atom_templates()
+    }
     assert {
         "data_import",
         "hardware_import",
@@ -66,7 +70,9 @@ def test_literature_core_atoms_use_native_adapter_routes():
     ):
         spec = registry.get(operation)
         assert spec is not None
-        assert spec.handler_factory_for("mne_nirs").__module__.endswith("builtin_handlers")
+        factory = spec.handler_factory_for("mne_nirs")
+        assert factory is not None
+        assert isinstance(factory(spec), BuiltinOperationHandler)
 
 
 def test_literature_aliases_call_native_methods_with_unit_normalization():
@@ -75,15 +81,12 @@ def test_literature_aliases_call_native_methods_with_unit_normalization():
     assert _execute("bandpass_filter", adapter, raw="od", l_freq=0.01, h_freq=0.2) == "filtered"
     assert _execute("mbll_conversion", adapter, raw="od", ppf=6.0) == "hb"
     assert _execute("signal_quality_check", adapter, raw="od") == {"native": True}
-    assert (
-        _execute(
-            "short_channel_regression",
-            adapter,
-            raw="hb",
-            short_channel_distance_mm=8,
-        )
-        == "scr"
-    )
+    assert _execute(
+        "short_channel_regression",
+        adapter,
+        raw="hb",
+        short_channel_distance_mm=8,
+    ) == "scr"
 
     names = [call[0] for call in adapter.calls]
     assert names == [

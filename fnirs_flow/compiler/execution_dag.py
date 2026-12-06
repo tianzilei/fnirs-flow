@@ -34,6 +34,7 @@ class DagNode(BaseModel):
     reference: str = ""
     tags: list[str] = Field(default_factory=list)
     template_snapshot: dict[str, Any] = Field(default_factory=dict)
+    template_definition_sha256: str | None = None
     origin: str = "builtin"
     execution_trust_level: str = "builtin_managed"
     security_status: str = "trusted"
@@ -72,7 +73,6 @@ class ExecutionDag(BaseModel):
     atoms: list[DagNode] = Field(default_factory=list)
     edges: list[dict[str, str]] = Field(default_factory=list)
     execution_layers: list[list[str]] = Field(default_factory=list)
-
     @property
     def nodes(self) -> list[DagNode]:
         """Deprecated read-only alias for legacy Python callers."""

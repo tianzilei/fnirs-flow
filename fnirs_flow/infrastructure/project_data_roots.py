@@ -3,12 +3,9 @@
 from __future__ import annotations
 
 import json
-import logging
 from pathlib import Path
 
-from fnirs_flow.infrastructure.filesystem import atomic_write_text
-
-logger = logging.getLogger(__name__)
+from fnirs_flow.infrastructure.concurrency import get_lock_registry
 
 
 class ProjectDataRootStore:
@@ -17,44 +14,29 @@ class ProjectDataRootStore:
     def __init__(self, base_dir: Path) -> None:
         self._base_dir = Path(base_dir)
         self._roots_file = self._base_dir / "project_data_roots.json"
-        self._roots: dict[str, str] = {}
-        self._load()
 
-    def _load(self) -> None:
-        if not self._roots_file.exists():
-            return
+    def _load(self) -> dict[str, str]:
         try:
-            raw = self._roots_file.read_text(encoding="utf-8")
-        except OSError as exc:
-            logger.warning("Cannot read project data roots from %s: %s", self._roots_file, exc)
-            return
-        try:
-            data = json.loads(raw)
-        except json.JSONDecodeError as exc:
-            logger.warning("Ignoring corrupt project data roots file %s: %s", self._roots_file, exc)
-            return
-        if not isinstance(data, dict):
-            logger.warning("Ignoring project data roots file with a non-object 'roots' value: %s", self._roots_file)
-            return
-        roots = data.get("roots", {})
-        if not isinstance(roots, dict):
-            logger.warning("Ignoring project data roots file with a non-object 'roots' value: %s", self._roots_file)
-            return
-        self._roots = {str(key): str(value) for key, value in roots.items()}
-
-    def _save(self) -> None:
-        atomic_write_text(
-            self._roots_file,
-            json.dumps({"version": "1.0.0", "roots": self._roots}, indent=2),
-        )
+            data = json.loads(self._roots_file.read_text(encoding="utf-8"))
+            roots = data.get("roots", {})
+            if isinstance(roots, dict):
+                return {str(key): str(value) for key, value in roots.items()}
+        except (json.JSONDecodeError, OSError):
+            pass
+        return {}
 
     def set(self, project_id: str, data_root: str) -> None:
-        clean_root = data_root.strip()
-        if clean_root:
-            self._roots[project_id] = clean_root
-        else:
-            self._roots.pop(project_id, None)
-        self._save()
+        registry = get_lock_registry(self._base_dir / ".locks")
+        with registry.write_lock("project-data-roots", "save_data_root"):
+            roots = self._load()
+            clean_root = data_root.strip()
+            if clean_root:
+                roots[project_id] = clean_root
+            else:
+                roots.pop(project_id, None)
+            temporary = self._roots_file.with_suffix(".tmp")
+            temporary.write_text(json.dumps({"version": "1.0.0", "roots": roots}, indent=2), encoding="utf-8")
+            temporary.replace(self._roots_file)
 
     def get(self, project_id: str) -> str:
-        return self._roots.get(project_id, "")
+        return self._load().get(project_id, "")

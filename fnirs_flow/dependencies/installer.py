@@ -214,15 +214,12 @@ class DependencyInstaller:
                 # Update progress
                 task.progress = (i / total) * 100
                 task.log_lines.append(f"Installing {req.package.distribution}...")
-                self._notify_subscribers(
-                    task_id,
-                    InstallProgress(
-                        task_id=task_id,
-                        status=InstallerStatus.INSTALLING,
-                        progress=task.progress / 100,
-                        message=f"Installing {req.package.distribution}",
-                    ),
-                )
+                self._notify_subscribers(task_id, InstallProgress(
+                    task_id=task_id,
+                    status=InstallerStatus.INSTALLING,
+                    progress=task.progress / 100,
+                    message=f"Installing {req.package.distribution}",
+                ))
 
                 # Install package
                 success = self._install_package(
@@ -365,15 +362,14 @@ class DependencyInstaller:
         usernames, and credentials.
         """
         import re
-
         # Remove potential tokens in key=value format
-        output = re.sub(r"token=[^\s]+", "token=***", output)
-        output = re.sub(r"password=[^\s]+", "password=***", output)
+        output = re.sub(r'token=[^\s]+', 'token=***', output)
+        output = re.sub(r'password=[^\s]+', 'password=***', output)
         # Remove credentials in URLs (e.g., https://user:token@host)
-        output = re.sub(r"(https?://)([^:]+):([^@]+)@", r"\1\2:***@", output)
+        output = re.sub(r'(https?://)([^:]+):([^@]+)@', r'\1\2:***@', output)
         # Remove home directory paths
         home = str(Path.home())
-        output = output.replace(home, "~")
+        output = output.replace(home, '~')
         return output
 
     def _freeze_requirements(self, env_path: Path) -> str:
@@ -383,12 +379,8 @@ class DependencyInstaller:
         installation completes.
         """
         pip_cmd = [
-            sys.executable,
-            "-m",
-            "pip",
-            "freeze",
-            "--path",
-            str(env_path),
+            sys.executable, "-m", "pip", "freeze",
+            "--path", str(env_path),
         ]
 
         try:
@@ -424,14 +416,11 @@ class DependencyInstaller:
             return False
 
         self._cancel_flags[task_id] = True
-        self._notify_subscribers(
-            task_id,
-            InstallProgress(
-                task_id=task_id,
-                status=InstallerStatus.CANCELLED,
-                message="Cancellation requested",
-            ),
-        )
+        self._notify_subscribers(task_id, InstallProgress(
+            task_id=task_id,
+            status=InstallerStatus.CANCELLED,
+            message="Cancellation requested",
+        ))
         return True
 
     def _notify_subscribers(self, task_id: str, progress: InstallProgress) -> None:

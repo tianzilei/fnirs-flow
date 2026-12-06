@@ -2,23 +2,49 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
+import sys
 import threading
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from fnirs_flow.application.errors import ProjectLockTimeoutError
 
 logger = logging.getLogger(__name__)
 
-_STALE_TIMEOUT = 300.0  # seconds before a cross-process lock is considered stale
+_STALE_TIMEOUT = 300.0  # seconds before a legacy lock is considered stale
 _HEARTBEAT_INTERVAL = 30.0  # seconds between heartbeat updates
+
+
+def try_open_file_lock(path: Path) -> BinaryIO | None:
+    """Hold a nonblocking file lock until its handle is closed."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stream = path.open("a+b")
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            stream.seek(0)
+            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        stream.close()
+        if exc.errno in {errno.EACCES, errno.EAGAIN}:
+            return None
+        raise
+    return stream
 
 
 @dataclass
@@ -27,7 +53,9 @@ class LockHolder:
 
     operation: str  # "compile" | "execute" | "save" | "restore" | ...
     holder_id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
-    acquired_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    acquired_at: str = field(
+        default_factory=lambda: datetime.now(timezone.utc).isoformat()
+    )
     thread_id: int = field(default_factory=threading.get_ident)
 
 
@@ -47,7 +75,9 @@ class ProjectLock:
 
     # -- write lock ----------------------------------------------------------
 
-    def acquire_write(self, operation: str, timeout: float = 30.0) -> LockHolder:
+    def acquire_write(
+        self, operation: str, timeout: float = 30.0
+    ) -> LockHolder:
         """Block until the write lock is acquired or *timeout* expires.
 
         Returns a :class:`LockHolder` on success.
@@ -93,16 +123,16 @@ class ProjectLock:
 
 
 class CrossProcessLock:
-    """Cross-process file lock using atomic file creation.
+    """Cross-process ownership backed by the OS and a legacy holder record.
 
-    Lock file is a JSON document containing the holder metadata.  A
-    background heartbeat thread keeps the mtime fresh so that stale
-    detection works reliably.
+    The lease file stays in place so all processes lock the same file. The
+    heartbeat keeps the JSON holder record compatible with older processes.
     """
 
     def __init__(self, lock_path: Path) -> None:
         self._lock_path = lock_path
-        self._holder_id: str | None = None
+        self._lease_path = lock_path.with_suffix(".lease")
+        self._lease: BinaryIO | None = None
         self._heartbeat_thread: threading.Thread | None = None
         self._heartbeat_stop = threading.Event()
 
@@ -114,95 +144,61 @@ class CrossProcessLock:
         """
         holder = LockHolder(operation=operation)
         deadline = time.monotonic() + timeout
-
-        self._lock_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps({
+            "pid": os.getpid(),
+            "operation": operation,
+            "holder_id": holder.holder_id,
+            "acquired_at": holder.acquired_at,
+            "kernel_lease": True,
+        })
 
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise ProjectLockTimeoutError(self._lock_path.stem, timeout)
-
-            try:
-                fd = os.open(
-                    str(self._lock_path),
-                    os.O_CREAT | os.O_EXCL | os.O_WRONLY,
-                    0o644,
+                raise ProjectLockTimeoutError(
+                    self._lock_path.stem, timeout
                 )
-                payload = json.dumps(
-                    {
-                        "pid": os.getpid(),
-                        "operation": operation,
-                        "holder_id": holder.holder_id,
-                        "acquired_at": holder.acquired_at,
-                    }
-                )
-                os.write(fd, payload.encode("utf-8"))
-                os.close(fd)
-                self._holder_id = holder.holder_id
-                # Start heartbeat
-                self._start_heartbeat()
-                return holder
-            except FileExistsError:
-                if self._is_stale():
-                    self._take_over_stale()
-                time.sleep(min(0.2, max(0, deadline - time.monotonic())))
 
-    def _take_over_stale(self) -> bool:
-        """Remove a stale lock without deleting one that was just refreshed.
+            lease = try_open_file_lock(self._lease_path)
+            if lease is not None:
+                try:
+                    if self._claim_holder(payload):
+                        self._start_heartbeat()
+                        self._lease = lease
+                        return holder
+                finally:
+                    if self._lease is not lease:
+                        lease.close()
+            time.sleep(min(0.2, max(0, deadline - time.monotonic())))
 
-        The rename is atomic; re-reading the renamed file's mtime detects a
-        heartbeat that landed between the staleness check and the takeover,
-        in which case the lock is restored instead of being dropped.
-        """
-        quarantine = self._lock_path.with_name(f".{self._lock_path.name}.stale-{uuid.uuid4().hex[:12]}")
+    def _claim_holder(self, payload: str) -> bool:
+        previous = self.read_holder()
+        if (previous and previous.get("kernel_lease") is True) or self._is_stale():
+            self._lock_path.unlink(missing_ok=True)
         try:
-            os.replace(self._lock_path, quarantine)
-        except (FileNotFoundError, OSError):
+            stream = self._lock_path.open("x", encoding="utf-8")
+        except FileExistsError:
             return False
         try:
-            refreshed = (time.time() - quarantine.stat().st_mtime) <= _STALE_TIMEOUT
-        except FileNotFoundError:
-            return False
-        if refreshed:
-            try:
-                os.link(quarantine, self._lock_path)
-            except FileExistsError:
-                pass  # a new holder already claimed the path
-            except OSError:
-                if not self._lock_path.exists():
-                    try:
-                        os.replace(quarantine, self._lock_path)
-                    except OSError:
-                        pass
-            finally:
-                quarantine.unlink(missing_ok=True)
-            return False
-        quarantine.unlink(missing_ok=True)
+            with stream:
+                stream.write(payload)
+        except OSError:
+            self._lock_path.unlink(missing_ok=True)
+            raise
         return True
 
     def release(self) -> None:
-        """Release the cross-process lock only if this holder still owns it.
-
-        A holder whose heartbeat lapsed may release after another process has
-        taken over; unconditionally unlinking would delete the successor's
-        lock and let two writers run concurrently.
-        """
+        """Release the cross-process lock."""
+        if self._lease is None:
+            return
         self._stop_heartbeat()
-        holder_id = self._holder_id
-        if holder_id is None:
-            return
-        current = self.read_holder()
-        # An unreadable or missing lock cannot prove ownership. Leave it in
-        # place; stale takeover is responsible for reclaiming abandoned locks.
-        if current is None or str(current.get("holder_id", "")) != holder_id:
-            self._holder_id = None
-            return
         try:
             self._lock_path.unlink(missing_ok=True)
         except OSError:
             pass
         finally:
-            self._holder_id = None
+            self._lease.close()
+            self._lease = None
 
     def read_holder(self) -> dict[str, Any] | None:
         """Read the current lock holder info from the lock file."""
@@ -217,7 +213,7 @@ class CrossProcessLock:
             mtime = self._lock_path.stat().st_mtime
             return (time.time() - mtime) > stale_timeout
         except FileNotFoundError:
-            return True
+            return False
 
     def _start_heartbeat(self) -> None:
         self._heartbeat_stop.clear()
@@ -230,7 +226,9 @@ class CrossProcessLock:
                 except OSError:
                     break
 
-        self._heartbeat_thread = threading.Thread(target=_beat, daemon=True, name="lock-heartbeat")
+        self._heartbeat_thread = threading.Thread(
+            target=_beat, daemon=True, name="lock-heartbeat"
+        )
         self._heartbeat_thread.start()
 
     def _stop_heartbeat(self) -> None:
@@ -294,7 +292,7 @@ class ProjectLockRegistry:
         # Then cross-process (best-effort, may fail on NFS etc.)
         try:
             cross_lock.acquire(operation, timeout=max(0.1, timeout - 5))
-        except ProjectLockTimeoutError:
+        except (OSError, ProjectLockTimeoutError):
             in_lock.release_write()
             raise
 
@@ -310,6 +308,18 @@ class ProjectLockRegistry:
         cross_lock.release()
         in_lock = self._get_in_process_lock(project_id)
         in_lock.release_write()
+
+    @contextmanager
+    def write_lock(self, project_id: str, operation: str) -> Iterator[None]:
+        holder, cross_lock = self.acquire_write(project_id, operation)
+        try:
+            yield
+        finally:
+            self.release_write(project_id, holder, cross_lock)
+
+    def owns_write_lock(self, project_id: str) -> bool:
+        holder = self._get_in_process_lock(project_id).write_holder
+        return holder is not None and holder.thread_id == threading.get_ident()
 
     def get_lock_info(self, project_id: str) -> dict[str, Any]:
         """Return the current lock status for a project."""
@@ -352,16 +362,23 @@ class ProjectLockRegistry:
 # ---------------------------------------------------------------------------
 
 _registry: ProjectLockRegistry | None = None
+_registries: dict[Path, ProjectLockRegistry] = {}
 _registry_lock = threading.Lock()
 
 
 def get_lock_registry(lock_dir: Path | None = None) -> ProjectLockRegistry:
-    """Return the global :class:`ProjectLockRegistry` singleton."""
+    """Share in-process locks for the same project store directory."""
     global _registry
-    if _registry is None:
-        with _registry_lock:
+    with _registry_lock:
+        if lock_dir is None:
             if _registry is None:
-                if lock_dir is None:
-                    raise ValueError("lock_dir required on first call")
-                _registry = ProjectLockRegistry(lock_dir)
-    return _registry
+                raise ValueError("lock_dir required on first call")
+            return _registry
+        directory = lock_dir.resolve()
+        registry = _registries.get(directory)
+        if registry is None:
+            registry = ProjectLockRegistry(directory)
+            _registries[directory] = registry
+        if _registry is None:
+            _registry = registry
+        return registry

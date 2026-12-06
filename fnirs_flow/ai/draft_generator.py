@@ -30,7 +30,8 @@ TASK_GLM_TEMPLATE_ORDER = [
     ("design_matrix", "design_matrix"),
     ("first_level_glm", "first_level_glm"),
     ("contrast", "contrast"),
-    ("multiple_comparison_correction", "multiple_comparison_correction"),
+    # Channel and ROI outputs consume contrast results. The standalone
+    # correction requires an explicitly selected p-value family as input.
     ("channel_output", "channel_output"),
     ("roi_output", "roi_output"),
 ]

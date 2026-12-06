@@ -131,10 +131,10 @@ class FlowGraph(BaseModel):
     edges: list[FlowEdge] = Field(default_factory=list)
     adapter_registry: list[AdapterDefinition] = Field(default_factory=list)
     metadata: FlowMetadata = Field(default_factory=FlowMetadata)
+    study_design: dict[str, Any] = Field(default_factory=dict)
     data_semantics: DataSemantics = Field(default_factory=DataSemantics)
     solver: SolverContract = Field(default_factory=SolverContract)
     processed_hb: dict[str, Any] = Field(default_factory=dict)
-
     @property
     def nodes(self) -> list[FlowAtom]:
         """Deprecated read-only alias for source compatibility."""

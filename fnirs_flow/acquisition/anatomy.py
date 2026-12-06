@@ -125,20 +125,8 @@ def write_anatomical_labels(result, output_dir):
     out.mkdir(parents=True, exist_ok=True)
     paths[0].write_text(json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
     fields = [
-        "channel_id",
-        "mni_x",
-        "mni_y",
-        "mni_z",
-        "template_id",
-        "atlas_reference_id",
-        "radius_mm",
-        "atlas",
-        "status",
-        "sample_count",
-        "label_id",
-        "label",
-        "point_count",
-        "fraction",
+        "channel_id", "mni_x", "mni_y", "mni_z", "template_id", "atlas_reference_id", "radius_mm",
+        "atlas", "status", "sample_count", "label_id", "label", "point_count", "fraction",
     ]
     with paths[1].open("w", encoding="utf-8", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=fields)

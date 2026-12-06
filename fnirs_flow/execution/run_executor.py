@@ -103,7 +103,9 @@ class RunExecutor:
             )
 
         run_result.completed_steps = [item.atom_id for item in run_result.atom_results if item.status == "completed"]
-        run_result.failed_step = next((item.atom_id for item in run_result.atom_results if item.status == "failed"), "")
+        run_result.failed_step = next(
+            (item.atom_id for item in run_result.atom_results if item.status == "failed"), ""
+        )
         failed_atom = next((item for item in run_result.atom_results if item.status == "failed"), None)
         if failed_atom is not None:
             run_result.failed_error_code = failed_atom.error_code or ""

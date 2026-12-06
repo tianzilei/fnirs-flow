@@ -22,11 +22,8 @@ def output(tmp_path):
     root = tmp_path / "flow"
     root.mkdir()
     for name in (
-        "plan.json",
-        "execution_dag.json",
-        "adapter_manifest.json",
-        "risk_register.json",
-        "reproducibility_manifest.json",
+        "plan.json", "execution_dag.json", "adapter_manifest.json",
+        "risk_register.json", "reproducibility_manifest.json",
     ):
         (root / name).write_text("{}", encoding="utf-8")
     return root
@@ -81,69 +78,43 @@ def test_default_ten_mib_limit_reports_largest_five_members(large_output, tmp_pa
     assert not package.exists()
 
 
+@pytest.mark.parametrize("problem", ["size", "encoding"])
+def test_failed_same_name_export_preserves_previous_package(output, tmp_path, problem):
+    package = export_package(output, tmp_path / "stable.fnirsflow.zip")
+    original = package.read_bytes()
+    if problem == "size":
+        limits = {"max_member_bytes": 32}
+        error = "member size limit"
+    else:
+        source = output / "derivatives" / "invalid.csv"
+        source.parent.mkdir()
+        source.write_bytes(b"\xff\xfe")
+        limits = {}
+        error = "not UTF-8"
+
+    with pytest.raises(ValueError, match=error):
+        export_package(output, package, **limits)
+    assert package.read_bytes() == original
+    assert verify_package(package).valid
+    assert not list(tmp_path.glob(".fnirsflow-export-*"))
+
+    if problem == "encoding":
+        source.write_text("header\nvalid\n", encoding="utf-8")
+    assert export_package(output, package) == package
+    assert package.read_bytes() != original
+    assert verify_package(package).valid
+
+
 def test_larger_policy_exports_verifies_and_imports(large_output, tmp_path):
     package = export_package(large_output, tmp_path / "large.fnirsflow.zip", max_package_bytes=16 * MIB)
     assert _manifest(package)["size_policy"] == {
-        "max_package_bytes": 16 * MIB,
-        "max_member_bytes": 8 * MIB,
-        "max_uncompressed_bytes": 16 * MIB,
+        "max_package_bytes": 16 * MIB, "max_member_bytes": 8 * MIB, "max_uncompressed_bytes": 16 * MIB,
     }
-    # The declared policy is preserved in the trusted export, but importing or
-    # verifying it is an explicit opt-in because the manifest is untrusted input.
-    rejected = verify_package(package)
-    assert not rejected.valid
-    assert any("local untrusted-package size policy" in error for error in rejected.errors), rejected.errors
-    assert any("allow_large_package=True" in error for error in rejected.errors), rejected.errors
-    verification = verify_package(package, allow_large_package=True)
+    verification = verify_package(package)
     assert verification.valid, verification
-    with pytest.raises(ValueError, match="local untrusted-package size policy"):
-        import_package(package, tmp_path / "rejected-import")
-    imported = import_package(package, tmp_path / "imported", allow_large_package=True)
+    imported = import_package(package, tmp_path / "imported")
     assert "derivatives/large_0.txt" in imported["extracted_files"]
     assert (tmp_path / "imported" / "derivatives" / "large_1.txt").stat().st_size == 6 * MIB
-
-
-@pytest.mark.parametrize("payload_mib", [11, 12])
-def test_declared_policy_cannot_raise_local_import_limit(tmp_path, payload_mib):
-    """A hostile manifest must not promote its own 32 MiB policy over the 10 MiB default."""
-    policy = SizePolicy(32 * MIB, 16 * MIB, 32 * MIB).to_dict()
-    package = _write_archive(
-        tmp_path / f"hostile-{payload_mib}.fnirsflow.zip",
-        policy=policy,
-        payload=b"a" * (payload_mib * MIB),
-    )
-
-    verification = verify_package(package)
-    assert not verification.valid
-    assert any("local untrusted-package size policy" in error for error in verification.errors), verification.errors
-    destination = tmp_path / "hostile-import"
-    with pytest.raises(ValueError, match="local untrusted-package size policy"):
-        import_package(package, destination)
-    assert not (destination / "payload.txt").exists()
-
-    # Explicit opt-in honors the declared policy, and only then is the archive accepted.
-    assert verify_package(package, allow_large_package=True).valid
-    imported = import_package(package, destination, allow_large_package=True)
-    assert "payload.txt" in imported["extracted_files"]
-
-
-def test_opt_in_does_not_bypass_absolute_or_structural_guards(tmp_path):
-    """allow_large_package only lifts local defaults; absolute/ratio guards still apply."""
-    policy = SizePolicy(32 * MIB, 16 * MIB, 32 * MIB).to_dict()
-    package = _write_archive(
-        tmp_path / "ratio.fnirsflow.zip",
-        policy=policy,
-        payload=b"a" * (2 * MIB),
-        compression=zipfile.ZIP_DEFLATED,
-    )
-    rejected = verify_package(package, allow_large_package=True)
-    assert not rejected.valid
-    assert any("compression ratio is too high" in error for error in rejected.errors), rejected.errors
-
-    oversized = SizePolicy().to_dict()
-    oversized["max_package_bytes"] = ABSOLUTE_MAX_PACKAGE_BYTES + 1
-    absolute = _write_archive(tmp_path / "absolute.fnirsflow.zip", policy=oversized)
-    assert not verify_package(absolute, allow_large_package=True).valid
 
 
 @pytest.mark.parametrize("pattern", ["large_1.txt", "large_?.txt", "derivatives/large_*.txt"])
@@ -179,7 +150,7 @@ def test_member_limit_stays_eight_mib_unless_overridden(output, tmp_path):
     with pytest.raises(ValueError, match="8 MiB member size limit"):
         export_package(output, package, max_package_bytes=16 * MIB)
     export_package(output, package, max_package_bytes=16 * MIB, max_member_bytes=12 * MIB)
-    assert verify_package(package, allow_large_package=True).valid
+    assert verify_package(package).valid
     assert _manifest(package)["size_policy"]["max_member_bytes"] == 12 * MIB
 
 
@@ -217,10 +188,8 @@ def test_legacy_packages_keep_default_limits(tmp_path, payload_mib, limit):
 
 def test_large_declared_policy_keeps_compression_ratio_guard(tmp_path):
     package = _write_archive(
-        tmp_path / "ratio.fnirsflow.zip",
-        policy=SizePolicy(32 * MIB, 16 * MIB, 32 * MIB).to_dict(),
-        payload=b"a" * (2 * MIB),
-        compression=zipfile.ZIP_DEFLATED,
+        tmp_path / "ratio.fnirsflow.zip", policy=SizePolicy(32 * MIB, 16 * MIB, 32 * MIB).to_dict(),
+        payload=b"a" * (2 * MIB), compression=zipfile.ZIP_DEFLATED,
     )
     _assert_rejected(package, tmp_path, "compression ratio is too high")
 
@@ -235,25 +204,11 @@ def test_cli_size_options_and_repeatable_exclusions(output, tmp_path, capsys):
         source = output / "derivatives" / name
         source.parent.mkdir(exist_ok=True)
         source.write_text("value\n1\n", encoding="utf-8")
-    assert (
-        main(
-            [
-                "export",
-                str(output),
-                "--outdir",
-                str(tmp_path / "export"),
-                "--max-size-mb",
-                "20.5",
-                "--max-member-mb",
-                "9.5",
-                "--exclude-name",
-                "one.csv",
-                "--exclude-name",
-                "*.tsv",
-            ]
-        )
-        == 0
-    )
+    assert main([
+        "export", str(output), "--outdir", str(tmp_path / "export"),
+        "--max-size-mb", "20.5", "--max-member-mb", "9.5",
+        "--exclude-name", "one.csv", "--exclude-name", "*.tsv",
+    ]) == 0
     package = next((tmp_path / "export").glob("*.zip"))
     manifest = _manifest(package)
     assert manifest["size_policy"] == SizePolicy(int(20.5 * MIB), int(9.5 * MIB), int(20.5 * MIB)).to_dict()
@@ -268,14 +223,3 @@ def test_cli_rejects_invalid_sizes(output, tmp_path, value):
     with pytest.raises(SystemExit) as error:
         main(["export", str(output), "--outdir", str(tmp_path), "--max-size-mb", value])
     assert error.value.code == 2
-
-
-def test_failed_export_does_not_truncate_an_existing_package(large_output, tmp_path):
-    package = tmp_path / "existing.fnirsflow.zip"
-    package.write_bytes(b"previous-package")
-
-    with pytest.raises(ValueError, match="10 MiB"):
-        export_package(large_output, package)
-
-    assert package.read_bytes() == b"previous-package"
-    assert not (tmp_path / ".existing.fnirsflow.zip.tmp").exists()

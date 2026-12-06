@@ -22,6 +22,7 @@
       "artifact_mask_uri": {"type": "string", "minLength": 1},
       "artifact_mask_sha256": {"type": "string"},
       "window_set_uri": {"type": "string", "default": ""},
+      "window_set_sha256": {"type": "string", "default": ""},
       "input_sha256": {"type": "string"},
       "analysis_included": {"type": "boolean"},
       "absolute_unit_verified": {"const": false},

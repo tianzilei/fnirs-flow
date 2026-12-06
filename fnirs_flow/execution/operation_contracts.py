@@ -6,6 +6,18 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from fnirs_flow.flow.operation_parameters import OPERATION_ALIASES as OPERATION_ALIASES
+from fnirs_flow.flow.operation_parameters import canonical_operation as canonical_operation
+
+PRIMARY_OBSERVATION_PORTS = frozenset({
+    "input_data", "observations", "haemoglobin", "hb_data", "od_data", "raw_data", "p_values",
+})
+
+
+def resolve_atom_backend_id(atom: dict[str, Any], default_backend_id: str) -> str:
+    """Return the atom backend, treating missing/null backend ids as default."""
+    return atom.get("backend_id") or default_backend_id
+
 
 class OperationHandler(Protocol):
     spec: OperationSpec
@@ -19,6 +31,15 @@ class OperationContext:
     raw: Any
     parameters: dict[str, Any]
     service: Any = None
+
+
+def resolve_observations(context: OperationContext) -> Any:
+    """Bind an explicit observation value or the Atom's primary input edge."""
+    inputs = context.parameters.get("_inputs", {})
+    connected = [inputs[name] for name in inputs.keys() & PRIMARY_OBSERVATION_PORTS]
+    if len(connected) > 1 or (connected and "observations" in context.parameters):
+        raise ValueError("OBSERVATIONS_AMBIGUOUS: choose one input edge or configured observation value.")
+    return connected[0] if connected else context.parameters.get("observations", context.raw)
 
 
 class CallableOperationHandler:
@@ -46,6 +67,8 @@ class OperationSpec:
     handler_factory: Callable[..., OperationHandler] | None = None
     backend_handler_factories: dict[str, Callable[..., OperationHandler]] = field(default_factory=dict)
     contract_variants: dict[str, dict[str, Any]] = field(default_factory=dict)
+    execution_route: str = "dedicated_handler"
+    blocked_reason: str | None = None
 
     def handler_factory_for(self, backend_id: str | None = None) -> Callable[..., OperationHandler] | None:
         if backend_id and backend_id in self.backend_handler_factories:
@@ -53,35 +76,3 @@ class OperationSpec:
         if backend_id and self.supported_backends and backend_id not in self.supported_backends:
             return None
         return self.handler_factory
-
-
-OPERATION_ALIASES: dict[str, str] = {
-    "data_import": "read_run",
-    "hardware_import": "read_run",
-    "bandpass_filter": "filtering",
-    "hpf_lpf_filter": "filtering",
-    "mbll_conversion": "beer_lambert_law",
-    "signal_quality_check": "compute_qc",
-    "snirf_reader": "read_run",
-    "optical_density_conversion": "optical_density",
-    "qc_metrics": "compute_qc",
-    "sci_check": "compute_qc",
-    "cv_check": "compute_qc",
-    "snr_check": "compute_qc",
-    "bad_channel_detection": "compute_qc",
-    "tddr": "motion_correction",
-    "wavelet": "motion_correction",
-    "spline": "motion_correction",
-    "ica": "motion_correction",
-    "pca": "motion_correction",
-    "bandpass": "filtering",
-    "notch": "filtering",
-    "lowpass": "filtering",
-    "mbll": "beer_lambert_law",
-    "design_matrix": "build_design_matrix",
-    "contrast": "estimate_contrast",
-}
-
-
-def canonical_operation(operation_id: str) -> str:
-    return OPERATION_ALIASES.get(operation_id, operation_id)

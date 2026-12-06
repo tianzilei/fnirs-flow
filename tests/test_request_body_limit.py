@@ -1,10 +1,13 @@
 """Enforce the byte budget before downstream code consumes a request."""
 
+import asyncio
+
 import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from fnirs_flow.api import middleware
+from fnirs_flow.settings import Settings
 
 
 @pytest.mark.parametrize("chunked", [False, True])
@@ -41,3 +44,31 @@ def test_declared_length_does_not_replace_actual_byte_count(monkeypatch):
     app.add_middleware(middleware.RequestSizeLimitMiddleware)
     response = TestClient(app).post("/body", content=(b"xxx" for _ in range(3)), headers={"Content-Length": "1"})
     assert response.status_code == 413
+
+
+@pytest.mark.parametrize("api_key", ["", "test-key"])
+def test_disconnect_before_request_body_reaches_router(api_key):
+    app = FastAPI()
+    middleware.configure_http_middleware(app, Settings(api_key=api_key))
+
+    @app.post("/body")
+    async def consume():
+        pytest.fail("A disconnected request reached the router")
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/body",
+        "client": ("127.0.0.1", 8000),
+        "headers": [(b"x-api-key", api_key.encode())] if api_key else [],
+    }
+    messages = []
+
+    async def receive():
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        messages.append(message)
+
+    asyncio.run(app(scope, receive, send))
+    assert messages == []

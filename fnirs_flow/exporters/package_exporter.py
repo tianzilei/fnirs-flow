@@ -7,29 +7,37 @@ import fnmatch
 import hashlib
 import io
 import json
-import os
 import zipfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
+from contextlib import AbstractContextManager, closing, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, cast
+from tempfile import TemporaryDirectory
+from typing import Any, Protocol, TextIO, cast
 from urllib.parse import unquote, urlsplit
 
 from pydantic import BaseModel, Field
 
 import fnirs_flow
+from fnirs_flow.execution.processed_hb_inputs import FROZEN_WINDOW_DIR, read_record_window_config
 from fnirs_flow.exporters.package_policy import (
     MAX_MEMBER_BYTES,
     MAX_PACKAGE_BYTES,
     SizePolicy,
     validate_archive_size,
 )
-from fnirs_flow.infrastructure.filesystem import is_macos_metadata_path, is_visible_data_file
+from fnirs_flow.infrastructure.filesystem import is_macos_metadata_path, is_visible_data_file, sha256_file
 from fnirs_flow.infrastructure.portability import (
     SIGNAL_OR_WORK_EXTENSIONS,
+    TABULAR_EXTENSIONS,
     TRACKABLE_EXTENSIONS,
+    feature_freeze_identity_sha256,
     find_absolute_path_records,
+    find_tabular_absolute_path_records,
     is_absolute_local_path,
+    is_checksummed_atom_output,
+    portable_csv_field_limit,
+    portable_json_value,
 )
 from fnirs_flow.infrastructure.uri import ProjectURI, create_external_data_uri, create_project_uri
 
@@ -214,7 +222,9 @@ def _portable_data_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
             run["path"] = uri
             run["uri"] = uri
 
-        events_relative = _portable_relative_path(str(run.get("events_uri") or run.get("events_path", "")), old_root)
+        events_relative = _portable_relative_path(
+            str(run.get("events_uri") or run.get("events_path", "")), old_root
+        )
         if events_relative:
             events_uri = str(create_external_data_uri(dataset_id, events_relative))
             run["events_path"] = events_uri
@@ -269,13 +279,15 @@ def portable_tabular_bytes(source: Path, project_root: Path) -> tuple[bytes, lis
     Legacy provenance fields are handled first; rewrite records contain hashes
     and basenames only, never the original machine-local path.
     """
+    output = io.StringIO(newline="")
+    rewrites = list(_write_portable_table(source, project_root, output))
+    return output.getvalue().encode("utf-8"), rewrites
+
+
+def _write_portable_table(source: Path, project_root: Path, output: TextIO) -> Generator[dict, None, None]:
     delimiter = "\t" if source.suffix.lower() == ".tsv" else ","
     root = project_root.resolve()
-    rewrites: list[dict] = []
-    output = io.StringIO(newline="")
-    original_limit = csv.field_size_limit()
-    csv.field_size_limit(max(original_limit, 10 * 1024**2))
-    try:
+    with portable_csv_field_limit():
         with source.open(newline="", encoding="utf-8-sig") as stream:
             first_line = stream.readline()
             stream.seek(0)
@@ -284,7 +296,7 @@ def portable_tabular_bytes(source: Path, project_root: Path) -> tuple[bytes, lis
             writer = csv.writer(output, delimiter=delimiter, lineterminator=newline)
             header = next(reader, None)
             if header is None:
-                return b"", []
+                return
             writer.writerow(header)
             legacy = source.name in {"input_provenance.csv", "run_manifest.csv", "input_manifest.csv"}
             for row in reader:
@@ -294,13 +306,9 @@ def portable_tabular_bytes(source: Path, project_root: Path) -> tuple[bytes, lis
                     if legacy and column == "local_path":
                         value = ""
                     elif (
-                        (
-                            (source.name == "input_provenance.csv" and column == "input_uri")
-                            or (source.name == "run_manifest.csv" and column == "fnirs_signal_uri")
-                        )
-                        and value
-                        and not value.startswith(("project://", "external-data://"))
-                    ):
+                        (source.name == "input_provenance.csv" and column == "input_uri")
+                        or (source.name == "run_manifest.csv" and column == "fnirs_signal_uri")
+                    ) and value and not value.startswith(("project://", "external-data://")):
                         value = str(create_external_data_uri("vendor-processed-hb", _local_basename(value)))
                     if value and not value.startswith(("project://", "external-data://")):
                         if is_absolute_local_path(value):
@@ -319,18 +327,13 @@ def portable_tabular_bytes(source: Path, project_root: Path) -> tuple[bytes, lis
                             )
                     if value != original:
                         row[index] = value
-                        rewrites.append(
-                            {
-                                "column": column,
-                                "original_sha256": hashlib.sha256(original.encode("utf-8")).hexdigest(),
-                                "original_basename": _local_basename(original),
-                                "replacement": value,
-                            }
-                        )
+                        yield {
+                            "column": column,
+                            "original_sha256": hashlib.sha256(original.encode("utf-8")).hexdigest(),
+                            "original_basename": _local_basename(original),
+                            "replacement": value,
+                        }
                 writer.writerow(row)
-    finally:
-        csv.field_size_limit(original_limit)
-    return output.getvalue().encode("utf-8"), rewrites
 
 
 def export_package(
@@ -368,19 +371,111 @@ def export_package(
     Raises:
         ValueError: If profile_id is not recognized
     """
-    outdir = Path(outdir)
-    package_path = Path(package_path)
+    destination = Path(package_path)
     profile = get_package_profile(profile_id)
+    if not exclude_raw_data:
+        raise ValueError("Raw signal data cannot be embedded in a .fnirsflow package")
     size_limit = MAX_PACKAGE_BYTES if max_package_bytes is None else max_package_bytes
     size_policy = SizePolicy(
         max_package_bytes=size_limit,
         max_member_bytes=MAX_MEMBER_BYTES if max_member_bytes is None else max_member_bytes,
         max_uncompressed_bytes=size_limit,
     )
+    with TemporaryDirectory(dir=destination.parent, prefix=".fnirsflow-export-") as stage:
+        staged_package = Path(stage) / "package.zip"
+        _write_package(
+            Path(outdir), staged_package, profile, size_policy,
+            exclude_members=exclude_members, selected_snapshot=selected_snapshot,
+            selected_attempt=selected_attempt, snapshot_history=snapshot_history, attempt_history=attempt_history,
+        )
+        staged_package.replace(destination)
+    return destination
+
+
+def _write_package(
+    outdir: Path,
+    package_path: Path,
+    profile: PackageProfile,
+    size_policy: SizePolicy,
+    *,
+    exclude_members: Sequence[str],
+    selected_snapshot: Mapping[str, Any] | None,
+    selected_attempt: Mapping[str, Any] | None,
+    snapshot_history: Sequence[Mapping[str, Any]],
+    attempt_history: Sequence[Mapping[str, Any]],
+) -> None:
+    excluded = _write_package_members(
+        outdir, package_path.parent, profile, zipfile.ZipFile(package_path, "w", zipfile.ZIP_DEFLATED),
+        exclude_members=exclude_members, selected_snapshot=selected_snapshot, selected_attempt=selected_attempt,
+        snapshot_history=snapshot_history, attempt_history=attempt_history,
+    )
+    # The manifest describes bytes actually stored in the ZIP, including generated members.
+    with zipfile.ZipFile(package_path, "r") as zf:
+        files = {name: {"sha256": _hash_member(zf, name)} for name in zf.namelist() if name != "manifest.json"}
+    manifest = _package_manifest(profile, size_policy, files, excluded)
+    with zipfile.ZipFile(package_path, "a", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("manifest.json", json.dumps(manifest, indent=2))
+
+    with zipfile.ZipFile(package_path, "r") as zf:
+        infos = zf.infolist()
+        uncompressed_size = sum(info.file_size for info in infos)
+    exceeded = ""
+    if (
+        package_path.stat().st_size > size_policy.max_package_bytes
+        or uncompressed_size > size_policy.max_uncompressed_bytes
+    ):
+        exceeded = f"{size_policy.max_package_bytes / 1024**2:g} MiB package/extracted-size limit"
+    elif any(info.file_size > size_policy.max_member_bytes for info in infos):
+        exceeded = f"{size_policy.max_member_bytes / 1024**2:g} MiB member size limit"
+    if exceeded:
+        largest = "; ".join(
+            f"{info.filename} ({info.file_size} bytes)"
+            for info in sorted(infos, key=lambda info: info.file_size, reverse=True)[:5]
+        )
+        raise ValueError(
+            f"Export package exceeds the declared size policy: {exceeded}. "
+            f"Largest 5 members: {largest}. "
+            "Use --max-size-mb / --max-member-mb to raise limits or --exclude-name to omit members."
+        )
+
+    with zipfile.ZipFile(package_path, "r") as zf:
+        validate_archive_size(zf, package_path.stat().st_size)
+
+
+class _PackageMembers(Protocol):
+    def write(self, filename: Path, name: str, /) -> None: ...
+
+    def writestr(self, name: str, data: str | bytes, /) -> None: ...
+
+    def namelist(self) -> list[str]: ...
+
+
+def _write_package_members(
+    outdir: Path,
+    scratch: Path,
+    profile: PackageProfile,
+    members: AbstractContextManager[_PackageMembers],
+    *,
+    exclude_members: Sequence[str],
+    selected_snapshot: Mapping[str, Any] | None,
+    selected_attempt: Mapping[str, Any] | None,
+    snapshot_history: Sequence[Mapping[str, Any]],
+    attempt_history: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    profile_id = profile.profile_id
+    run_scoped = selected_attempt is not None and bool(selected_attempt.get("run_evidence_source"))
     excluded: dict[str, dict[str, Any]] = {}
-    path_rewrites: list[dict] = []
-    if not exclude_raw_data:
-        raise ValueError("Raw signal data cannot be embedded in a .fnirsflow package")
+    table_path = scratch / "table.tmp"
+    path_audit = scratch / "portability-audit.tmp"
+    window_members: set[str] = set()
+    mapping_member = "fnirs_re_channel_layout_mapping.csv"
+    realized_mapping = (
+        outdir / "derivatives" / "processed_hb_first_level" / "processed_hb_window_features"
+        / "channel_annotation_table.csv"
+    )
+
+    def sources(name: str, *directories: str) -> list[Path]:
+        return [outdir / directory / name for directory in directories]
 
     def is_excluded(arcname: str, size_bytes: int) -> bool:
         if any(
@@ -391,11 +486,35 @@ def export_package(
             return True
         return False
 
-    def write_generated(zf: zipfile.ZipFile, arcname: str, content: str) -> None:
+    def write_generated(zf: _PackageMembers, arcname: str, content: str) -> None:
         if not is_excluded(arcname, len(content.encode("utf-8"))):
             zf.writestr(arcname, content)
 
-    def add_portable_file(zf: zipfile.ZipFile, source: Path, arcname: str) -> None:
+    def freeze_record_windows(zf: _PackageMembers, manifest: dict[str, Any], source: Path) -> None:
+        for run in manifest.get("runs", []):
+            uri = run.get("window_set_uri")
+            if not uri or not run.get("analysis_included"):
+                continue
+            record_id = run.get("fnirs_record_id", "")
+            try:
+                content, digest = read_record_window_config(
+                    uri, run.get("window_set_sha256") or "", source.parent, manifest.get("local_root")
+                )
+            except (OSError, ValueError) as exc:
+                raise ValueError(f"Cannot freeze the window set for record {record_id}: {exc}") from exc
+            member = f"{FROZEN_WINDOW_DIR}/{digest}.json"
+            if member not in window_members:
+                if is_excluded(member, len(content)):
+                    raise ValueError(f"Cannot exclude the frozen window set required by record {record_id}")
+                findings = find_absolute_path_records(Path(member), content=content)
+                if findings:
+                    raise ValueError(f"Record {record_id} has a non-portable window set: {findings[0]}")
+                zf.writestr(member, content)
+                window_members.add(member)
+            run["window_set_uri"] = member
+            run["window_set_sha256"] = digest
+
+    def add_portable_file(zf: _PackageMembers, source: Path, arcname: str) -> None:
         if not source.is_file() or source.name.upper().endswith("_RE.TXT"):
             return
         # AppleDouble/resource-fork sidecars (``._name``) appear when a project
@@ -409,18 +528,36 @@ def export_package(
             return
         if is_excluded(arcname, source.stat().st_size):
             return
-        if source.suffix.lower() in {".csv", ".tsv"}:
+        if is_checksummed_atom_output(arcname):
+            findings = find_absolute_path_records(source)
+            if findings:
+                raise ValueError(f"Package file contains a machine-local path: {arcname}: {findings[0]}")
+            zf.write(source, arcname)
+            return
+        suffix = source.suffix.lower()
+        if suffix in TABULAR_EXTENSIONS:
             try:
-                content, rewrites = portable_tabular_bytes(source, outdir)
+                with (
+                    table_path.open("w+", encoding="utf-8", newline="") as table,
+                    path_audit.open("a", encoding="utf-8", newline="") as audit,
+                ):
+                    writer = csv.DictWriter(
+                        audit, fieldnames=["member", "column", "original_sha256", "original_basename", "replacement"]
+                    )
+                    with closing(_write_portable_table(source, outdir, table)) as rewrites:
+                        for rewrite in rewrites:
+                            if audit.tell() == 0:
+                                writer.writeheader()
+                            writer.writerow({"member": arcname, **rewrite})
+                    table.seek(0)
+                    findings = find_tabular_absolute_path_records(table, suffix)
             except UnicodeDecodeError as exc:
                 raise ValueError(
                     f"Package file is not UTF-8 text: {arcname}; re-encode it or exclude it with --exclude-name"
                 ) from exc
-            findings = find_absolute_path_records(source, content=content)
             if findings:
                 raise ValueError(f"Package file contains a machine-local path: {arcname}: {findings[0]}")
-            zf.writestr(arcname, content)
-            path_rewrites.extend({"member": arcname, **rewrite} for rewrite in rewrites)
+            zf.write(table_path, arcname)
             return
         if source.suffix.lower() == ".json":
             try:
@@ -429,7 +566,28 @@ def export_package(
                 pass
             else:
                 if source.name == "data_manifest.json":
+                    if payload.get("data_branch") == "vendor_processed_hb":
+                        freeze_record_windows(zf, payload, source)
                     payload = _portable_data_manifest(payload)
+                elif (
+                    source.name == "processed_hb_preset.json"
+                    and realized_mapping.is_file()
+                    and not is_excluded(mapping_member, realized_mapping.stat().st_size)
+                ):
+                    payload["channel_annotation_path"] = mapping_member
+                elif (
+                    source.name.startswith("feature_freeze_manifest")
+                    and isinstance(payload, dict)
+                    and "freeze_identity_sha256" in payload
+                ):
+                    command = payload.get("command")
+                    if isinstance(command, str) and portable_json_value(command) != command:
+                        # The original command and its identity remain in the source freeze.
+                        payload["command"] = "<machine-local command omitted>"
+                        try:
+                            payload["freeze_identity_sha256"] = feature_freeze_identity_sha256(payload)
+                        except KeyError as exc:
+                            raise ValueError(f"Incomplete feature freeze manifest: {arcname}") from exc
                 content = json.dumps(_portable_project_json(payload, outdir), indent=2).encode("utf-8")
                 findings = find_absolute_path_records(source, content=content)
                 if findings:
@@ -441,12 +599,7 @@ def export_package(
             raise ValueError(f"Package file contains a machine-local path: {arcname}: {findings[0]}")
         zf.write(source, arcname)
 
-    final_path = Path(package_path)
-    working_path = final_path.with_name(f".{final_path.name}.tmp")
-    working_path.unlink(missing_ok=True)
-    package_path = working_path
-
-    with zipfile.ZipFile(package_path, "w", zipfile.ZIP_DEFLATED) as zf:
+    with members as zf:
         if selected_snapshot is not None:
             portable_snapshot = _portable_project_json(dict(selected_snapshot), outdir)
             write_generated(zf, "flow_snapshot.json", json.dumps(portable_snapshot, indent=2))
@@ -461,17 +614,19 @@ def export_package(
             write_generated(zf, "history/snapshots.jsonl", "\n".join(snapshot_lines) + "\n")
         if attempt_history:
             attempt_lines = [
-                json.dumps(_portable_project_json(dict(attempt), outdir), sort_keys=True) for attempt in attempt_history
+                json.dumps(_portable_project_json(dict(attempt), outdir), sort_keys=True)
+                for attempt in attempt_history
             ]
             write_generated(zf, "history/attempts.jsonl", "\n".join(attempt_lines) + "\n")
 
-        # Add profile-specified files (check both root and compiled/ subdirectory)
+        run_members = {
+            "flow.json": "compiled", "plan.json": "compiled", "execution_dag.json": "compiled",
+            "data_manifest.json": "compiled", "artifact_manifest.json": "logs", "execution_summary.json": "logs",
+        }
         for pattern in profile.include_patterns:
-            candidates = [
-                outdir / pattern,
-                outdir / "logs" / pattern,
-                outdir / "compiled" / pattern,
-            ]
+            # A retained execution revision may also contain root-level reports from other operations.
+            location = run_members.get(pattern) if run_scoped else None
+            candidates = sources(pattern, location) if location else sources(pattern, "", "logs", "compiled")
             for candidate in candidates:
                 if candidate.exists():
                     add_portable_file(zf, candidate, candidate.name)
@@ -484,17 +639,12 @@ def export_package(
             if derivatives.exists():
                 for result_file in sorted(derivatives.rglob("*")):
                     if is_visible_data_file(result_file, root=outdir):
-                        add_portable_file(zf, result_file, result_file.relative_to(outdir).as_posix())
+                        add_portable_file(
+                            zf, result_file, result_file.relative_to(outdir).as_posix()
+                        )
                 # A processed-Hb rerun needs the reviewed spatial mapping but
                 # never the raw signal. The realized annotation table is a
                 # portable, hash-audited copy of that mapping.
-                realized_mapping = (
-                    derivatives
-                    / "processed_hb_first_level"
-                    / "processed_hb_window_features"
-                    / "channel_annotation_table.csv"
-                )
-                mapping_member = "fnirs_re_channel_layout_mapping.csv"
                 if realized_mapping.is_file() and mapping_member not in zf.namelist():
                     add_portable_file(zf, realized_mapping, mapping_member)
             for frozen_root in (outdir / "frozen_inputs", outdir / "compiled" / "frozen_inputs"):
@@ -547,10 +697,8 @@ def export_package(
 
         # Add provenance log if profile includes it
         if profile.include_provenance:
-            candidates = [
-                outdir / "provenance_log.json",
-                outdir / "logs" / "provenance_log.json",
-            ]
+            directories = ("logs",) if run_scoped else ("", "logs")
+            candidates = sources("provenance_log.json", *directories)
             for candidate in candidates:
                 if candidate.exists():
                     add_portable_file(zf, candidate, candidate.name)
@@ -558,10 +706,8 @@ def export_package(
 
         # Add failure manifest if profile includes it
         if profile.include_failure_manifest:
-            candidates = [
-                outdir / "failure_manifest.json",
-                outdir / "logs" / "failure_manifest.json",
-            ]
+            directories = ("logs",) if run_scoped else ("", "logs")
+            candidates = sources("failure_manifest.json", *directories)
             for candidate in candidates:
                 if candidate.exists():
                     add_portable_file(zf, candidate, candidate.name)
@@ -579,9 +725,8 @@ def export_package(
         }
 
         # Detect AI involvement from flow metadata
-        plan_path = outdir / "plan.json"
-        compiled_plan_path = outdir / "compiled" / "plan.json"
-        for candidate in [plan_path, compiled_plan_path]:
+        plan_sources = sources("plan.json", "compiled") if run_scoped else sources("plan.json", "", "compiled")
+        for candidate in plan_sources:
             if candidate.exists():
                 try:
                     plan_data = json.loads(candidate.read_text(encoding="utf-8"))
@@ -611,65 +756,74 @@ def export_package(
                 break
 
         write_generated(zf, "RELINK_INSTRUCTIONS.json", json.dumps(relink_content, indent=2))
-        if path_rewrites:
-            output = io.StringIO(newline="")
-            writer = csv.DictWriter(
-                output,
-                fieldnames=["member", "column", "original_sha256", "original_basename", "replacement"],
-            )
-            writer.writeheader()
-            writer.writerows(path_rewrites)
+        if path_audit.is_file() and path_audit.stat().st_size:
             # Policy and audit records always accompany the exported members.
-            zf.writestr("portable_path_rewrites.csv", output.getvalue())
+            zf.write(path_audit, "portable_path_rewrites.csv")
 
-    # Write an authoritative package manifest after all profile files are known.
-    with zipfile.ZipFile(package_path, "r") as zf:
-        file_manifest = {name: {"sha256": _hash_member(zf, name)} for name in zf.namelist() if name != "manifest.json"}
-    file_manifest["manifest.json"] = {"sha256": ""}
-    manifest = {
+    return list(excluded.values())
+
+
+def _package_manifest(
+    profile: PackageProfile, size_policy: SizePolicy, files: dict[str, dict[str, str]], excluded: list[dict[str, Any]],
+) -> dict[str, Any]:
+    return {
         "schema_version": "1.0.0",
-        "profile": profile_id,
-        "files": file_manifest,
+        "profile": profile.profile_id,
+        "files": {**files, "manifest.json": {"sha256": ""}},
         "size_policy": size_policy.to_dict(),
-        "excluded_members": list(excluded.values()),
+        "excluded_members": excluded,
     }
-    with zipfile.ZipFile(package_path, "a", zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("manifest.json", json.dumps(manifest, indent=2))
 
-    with zipfile.ZipFile(package_path, "r") as zf:
-        infos = zf.infolist()
-        uncompressed_size = sum(info.file_size for info in infos)
-    exceeded = ""
-    if (
-        package_path.stat().st_size > size_policy.max_package_bytes
-        or uncompressed_size > size_policy.max_uncompressed_bytes
-    ):
-        exceeded = f"{size_policy.max_package_bytes / 1024**2:g} MiB package/extracted-size limit"
-    elif any(info.file_size > size_policy.max_member_bytes for info in infos):
-        exceeded = f"{size_policy.max_member_bytes / 1024**2:g} MiB member size limit"
-    if exceeded:
-        largest = "; ".join(
-            f"{info.filename} ({info.file_size} bytes)"
-            for info in sorted(infos, key=lambda info: info.file_size, reverse=True)[:5]
+
+class _MemberDigests:
+    def __init__(self) -> None:
+        self.files: dict[str, dict[str, str]] = {}
+        self.relink: dict[str, Any] = {}
+
+    def _add(self, name: str, digest: str) -> None:
+        if name in self.files:
+            raise ValueError(f"Package contains duplicate paths: {name}")
+        self.files[name] = {"sha256": digest}
+
+    def write(self, filename: Path, name: str, /) -> None:
+        self._add(name, sha256_file(filename))
+
+    def writestr(self, name: str, data: str | bytes, /) -> None:
+        content = data.encode("utf-8") if isinstance(data, str) else data
+        self._add(name, hashlib.sha256(content).hexdigest())
+        if name == "RELINK_INSTRUCTIONS.json":
+            self.relink = json.loads(content)
+
+    def namelist(self) -> list[str]:
+        return list(self.files)
+
+
+def _single_run_content(manifest: dict[str, Any], relink: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    files = dict(manifest["files"])
+    del files["RELINK_INSTRUCTIONS.json"]
+    return {**manifest, "files": files}, {key: value for key, value in relink.items() if key != "created_at"}
+
+
+def read_single_run_content(path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Read content identity from a ZIP whose integrity the caller has checked."""
+    with zipfile.ZipFile(path) as package:
+        return _single_run_content(json.loads(package.read("manifest.json")),
+                                   json.loads(package.read("RELINK_INSTRUCTIONS.json")))
+
+
+def expected_single_run_content(
+    outdir: Path, snapshot: Mapping[str, Any], attempt: Mapping[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Derive the portable single-run manifest from the original evidence without compressing a ZIP."""
+    profile = get_package_profile("reproducibility_package")
+    size_policy = SizePolicy(max_uncompressed_bytes=MAX_PACKAGE_BYTES)
+    digests = _MemberDigests()
+    with TemporaryDirectory(prefix="fnirs-export-content-") as scratch:
+        excluded = _write_package_members(
+            outdir, Path(scratch), profile, nullcontext(digests), exclude_members=(),
+            selected_snapshot=snapshot, selected_attempt=attempt, snapshot_history=(), attempt_history=(),
         )
-        package_path.unlink(missing_ok=True)
-        raise ValueError(
-            f"Export package exceeds the declared size policy: {exceeded}. "
-            f"Largest 5 members: {largest}. "
-            "Use --max-size-mb / --max-member-mb to raise limits or --exclude-name to omit members."
-        )
-
-    try:
-        with zipfile.ZipFile(package_path, "r") as zf:
-            # The exporter owns these limits: they come from explicit CLI/API
-            # arguments, not from an archive received from another source.
-            validate_archive_size(zf, package_path.stat().st_size, trusted=True)
-    except ValueError:
-        package_path.unlink(missing_ok=True)
-        raise
-
-    os.replace(package_path, final_path)
-    return final_path
+    return _single_run_content(_package_manifest(profile, size_policy, digests.files, excluded), digests.relink)
 
 
 def _hash_member(zf: zipfile.ZipFile, member: str) -> str:

@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import csv
+import hashlib
+import json
+from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -100,20 +103,44 @@ def _find_workspace_root() -> Path:
 
 
 def _parse_bids_entities(path: Path) -> dict[str, str]:
-    """Parse common BIDS filename entities from a file path."""
+    """Parse filename entities used to match recordings and sidecars."""
     entities: dict[str, str] = {}
     for part in path.stem.split("_"):
         if "-" not in part:
             continue
         key, value = part.split("-", 1)
-        if key in {"sub", "ses", "task", "run"}:
-            entities[key] = value
+        entities[key] = value
     if "sub" not in entities:
         for parent in path.parents:
             if parent.name.startswith("sub-"):
                 entities["sub"] = parent.name[4:]
                 break
     return entities
+
+
+def _find_bids_events(
+    recording: Path,
+    entities: dict[str, str],
+    root: Path,
+    event_tables: dict[Path, list[tuple[Path, dict[str, str]]]],
+) -> str:
+    """Resolve the nearest applicable events table under BIDS inheritance."""
+    for directory in recording.parents:
+        matches = [
+            path.relative_to(root).as_posix()
+            for path, candidate in event_tables.get(directory, ())
+            if candidate.items() <= entities.items()
+        ]
+        if len(matches) > 1:
+            raise ValueError(
+                f"Ambiguous BIDS events for {recording.relative_to(root).as_posix()}: "
+                + ", ".join(matches)
+            )
+        if matches:
+            return matches[0]
+        if directory == root:
+            break
+    return ""
 
 
 def _is_ignored_sidecar(path: Path) -> bool:
@@ -139,6 +166,8 @@ def _discover_local_bids_nirs(
     files: list[DataFile] = []
     subject_runs: list[SubjectSessionRun] = []
     metadata_tables: list[MetadataTableReference] = []
+    run_sources: list[Path] = []
+    event_tables: defaultdict[Path, list[tuple[Path, dict[str, str]]]] = defaultdict(list)
 
     if local_root.exists():
         for f in sorted(p for p in local_root.rglob("*") if is_visible_data_file(p, root=local_root)):
@@ -152,10 +181,14 @@ def _discover_local_bids_nirs(
                 role = "vendor_sidecar"
             elif f.name.endswith("_events.tsv"):
                 role = "events"
+                event_tables[f.parent].append((f, _parse_bids_entities(f)))
             elif f.name.endswith("_channels.tsv"):
                 role = "channels"
             elif f.name.endswith("_nirs.json"):
                 role = "nirs_sidecar"
+
+            if f.name.endswith("_nirs.snirf") or role == "raw_omm":
+                run_sources.append(f)
 
             files.append(
                 DataFile(
@@ -192,30 +225,10 @@ def _discover_local_bids_nirs(
                 )
             )
 
-        run_sources = sorted(
-            p
-            for p in local_root.rglob("*")
-            if is_visible_data_file(p, root=local_root)
-            and (p.name.endswith("_nirs.snirf") or p.suffix.lower() == ".omm")
-        )
         for f in run_sources:
             rel_path = str(f.relative_to(local_root))
             entities = _parse_bids_entities(f)
-            # Find matching events TSV for this run
-            events_path = ""
-            events_suffix = "_events.tsv"
-            for ef in local_root.rglob(f"*{events_suffix}"):
-                if not is_visible_data_file(ef, root=local_root):
-                    continue
-                ef_entities = _parse_bids_entities(ef)
-                if (
-                    ef_entities.get("sub") == entities.get("sub")
-                    and ef_entities.get("ses") == entities.get("ses")
-                    and ef_entities.get("task") == entities.get("task")
-                    and ef_entities.get("run") == entities.get("run")
-                ):
-                    events_path = ef.relative_to(local_root).as_posix()
-                    break
+            events_path = _find_bids_events(f, entities, local_root, event_tables)
             subject_runs.append(
                 SubjectSessionRun(
                     source_file_role="raw_omm" if f.suffix.lower() == ".omm" else "raw_snirf",
@@ -256,7 +269,9 @@ def _discover_local_bids_nirs(
         files=files,
         subject_session_runs=subject_runs,
         metadata_tables=metadata_tables,
-        access_instructions=(f"Bind external-data://{entry.dataset_id}/ to the local BIDS-NIRS dataset directory."),
+        access_instructions=(
+            f"Bind external-data://{entry.dataset_id}/ to the local BIDS-NIRS dataset directory."
+        ),
         license=entry.license,
         created_at=datetime.now(timezone.utc).isoformat(),
     )
@@ -305,7 +320,7 @@ def discover_dataset(
             created_at=datetime.now(timezone.utc).isoformat(),
         )
 
-    write_data_manifest(manifest, compiled_dir)
+    manifest_path = write_data_manifest(manifest, compiled_dir)
     for metadata_table in manifest.metadata_tables:
         table_path = Path(manifest.runtime_local_root) / metadata_table.path
         if table_path.exists() and metadata_table.table_kind == "participant":
@@ -348,5 +363,22 @@ def discover_dataset(
                 ]
             )
 
+    dag_path = compiled_dir / "execution_dag.json"
+    if dag_path.is_file():
+        matching = [
+            node for node in json.loads(dag_path.read_text(encoding="utf-8")).get("atoms", [])
+            if node.get("operation") == "dataset_discovery" and node.get("template_definition_sha256")
+            and node.get("parameters", {}).get("dataset_id") == dataset_id
+        ]
+        if matching:
+            hashes = {
+                path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in (manifest_path, run_table_path)
+            }
+            (compiled_dir / "discovery_atom_artifacts.json").write_text(json.dumps([
+                {"atom_id": node["atom_id"], "template_id": node["template_id"],
+                 "template_definition_sha256": node["template_definition_sha256"], "artifacts": hashes}
+                for node in matching
+            ], indent=2) + "\n", encoding="utf-8")
     remove_macos_metadata_paths(compiled_dir)
     return manifest

@@ -17,22 +17,6 @@ from fnirs_flow.flow.models import (
 )
 from fnirs_flow.registry.node_library import NodeTemplate
 
-# Legacy scenario vocabulary that predates the MethodAtom template IDs. Scenario
-# requirements are matched against an atom's atom_type, template_id and
-# operation, so aliases here let hand-written or imported flows that only carry
-# the legacy label still satisfy the requirement.
-SCENARIO_ATOM_ALIASES: dict[str, tuple[str, ...]] = {
-    "filtering": ("filter", "bandpass_filter", "bandpass"),
-    "beer_lambert_law": ("mbll_conversion", "mbll", "beer_lambert_law"),
-    "multi_site_harmonization": ("combat_harmonization", "multi_site_harmonization"),
-    "connectivity_analysis": ("resting_connectivity", "connectivity_analysis"),
-}
-
-
-def scenario_atom_aliases(required: str) -> set[str]:
-    """Return every identifier that can satisfy a scenario requirement."""
-    return {required, *SCENARIO_ATOM_ALIASES.get(required, ())}
-
 
 class ScenarioDefinition(BaseModel):
     """Defines a scenario type with its required atoms, constraints, and defaults.
@@ -258,10 +242,9 @@ HYPERSCANNING_SCENARIO = ScenarioDefinition(
         "motion_correction",
         "filtering",
         "beer_lambert_law",
-        "connectivity_analysis",
+        "inter_brain_connectivity",
     ],
     optional_node_types=[
-        "inter_brain_connectivity",
         "dyad_analysis",
         "group_analysis",
         "sync_error_correction",
@@ -328,7 +311,7 @@ MACHINE_LEARNING_SCENARIO = ScenarioDefinition(
     ],
     constraints={
         "split_strategies": ["subject_wise", "group_wise", "session_wise"],
-        "prohibited": ["random_trial_split", "random_window_split", "random", "trial_wise"],
+        "prohibited": ["random_trial_split", "random_window_split"],
         "cv_folds_min": 5,
         "required_metrics": ["accuracy", "sensitivity", "specificity", "auc"],
         "model_types": [
@@ -382,21 +365,19 @@ MULTI_SITE_SCENARIO = ScenarioDefinition(
     required_node_types=[
         "dataset_discovery",
         "site_metadata_extraction",
-        "qc_metrics",
         "site_level_qc",
         "optical_density",
         "motion_correction",
         "filtering",
         "beer_lambert_law",
-        "combat_harmonization",
-        "study_design",
+        "multi_site_harmonization",
         "design_matrix",
         "first_level_glm",
         "contrast",
     ],
     optional_node_types=[
         "batch_effect_diagnostics",
-        "linear_mixed_effects_glm",
+        "mixed_effects_glm",
         "site_covariate_glm",
         "short_channel_regression",
         "bad_channel_detection",

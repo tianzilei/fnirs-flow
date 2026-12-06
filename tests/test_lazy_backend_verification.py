@@ -13,6 +13,7 @@ These tests verify:
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import time
 
@@ -49,7 +50,6 @@ class TestBackendRegistryLazyLoading:
         import importlib
 
         import fnirs_flow.adapters.backend_registry
-
         importlib.reload(fnirs_flow.adapters.backend_registry)
 
         # Verify cedalion adapter was NOT imported
@@ -62,7 +62,6 @@ class TestBackendRegistryLazyLoading:
                 del sys.modules[k]
 
         from fnirs_flow.adapters.backend_registry import get_registry
-
         reg = get_registry()
 
         desc = reg.describe("cedalion")
@@ -84,7 +83,6 @@ class TestBackendRegistryLazyLoading:
                 del sys.modules[k]
 
         from fnirs_flow.adapters.backend_registry import get_registry
-
         reg = get_registry()
 
         # This should use detector (find_spec) not import
@@ -96,21 +94,19 @@ class TestBackendRegistryLazyLoading:
 
     def test_list_all_no_import(self):
         """list_all() returns backend IDs without importing any backend."""
-        for k in list(sys.modules.keys()):
-            if "cedalion" in k.lower() or "mne" in k.lower():
-                del sys.modules[k]
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", """
+import sys
+from fnirs_flow.adapters.backend_registry import get_registry
 
-        from fnirs_flow.adapters.backend_registry import get_registry
-
-        reg = get_registry()
-
-        all_ids = reg.list_all()
-        assert "cedalion" in all_ids
-        assert "mne_nirs" in all_ids
-
-        # No backend modules imported
-        assert "fnirs_flow.adapters.cedalion_adapter" not in sys.modules
-        assert "fnirs_flow.adapters.mne_nirs_adapter" not in sys.modules
+assert {"cedalion", "mne_nirs"} <= set(get_registry().list_all())
+assert not {"cedalion", "mne", "mne_nirs"} & sys.modules.keys()
+assert "fnirs_flow.adapters.cedalion_adapter" not in sys.modules
+assert "fnirs_flow.adapters.mne_nirs_adapter" not in sys.modules
+"""],
+            capture_output=True, text=True, timeout=15, check=False,
+        )
+        assert result.returncode == 0, result.stderr
 
 
 # ============================================================================
@@ -146,7 +142,6 @@ class TestMethodAtomLibraryNoBackendImport:
 
         library = MethodAtomLibrary()
         from fnirs_flow.registry.atom_templates import ALL_METHOD_ATOM_TEMPLATES
-
         library.register_many(ALL_METHOD_ATOM_TEMPLATES)
 
         # Find a cedalion template
@@ -173,7 +168,6 @@ class TestMethodAtomLibraryNoBackendImport:
 
         library = MethodAtomLibrary()
         from fnirs_flow.registry.atom_templates import ALL_METHOD_ATOM_TEMPLATES
-
         library.register_many(ALL_METHOD_ATOM_TEMPLATES)
 
         # List all templates
@@ -389,11 +383,11 @@ class TestMissingCedalionNoFallback:
         # if backend is not available, not fall back to another backend
         with pytest.raises(ImportError, match="not available"):
             service._create_backend_adapter(
-                type(
-                    "MockRegistry",
-                    (),
-                    {"create": lambda self, bid, **kw: (_ for _ in ()).throw(BackendNotAvailableError(bid))},
-                )(),
+                type("MockRegistry", (), {
+                    "create": lambda self, bid, **kw: (_ for _ in ()).throw(
+                        BackendNotAvailableError(bid)
+                    )
+                })(),
                 "cedalion",
             )
 
@@ -503,7 +497,9 @@ class TestMixedBackendFlow:
                     "position": {"x": 0, "y": 0},
                     "readiness_status": "ready",
                     "backend_binding": {"backend_id": "mne_nirs"},
-                    "ports": [{"name": "out", "direction": "out", "schema": "raw", "required": True}],
+                    "ports": [
+                        {"name": "out", "direction": "out", "schema": "raw", "required": True}
+                    ],
                 },
                 {
                     "id": "ced-glm",
@@ -515,7 +511,9 @@ class TestMixedBackendFlow:
                     "readiness_status": "ready",
                     "backend_binding": {"backend_id": "cedalion"},
                     # No adapter binding - should fail
-                    "ports": [{"name": "in", "direction": "in", "schema": "raw", "required": True}],
+                    "ports": [
+                        {"name": "in", "direction": "in", "schema": "raw", "required": True}
+                    ],
                 },
             ],
             "edges": [
@@ -662,6 +660,5 @@ class TestDependencyPlanIntegration:
 
         # Should deserialize
         from fnirs_flow.dependencies.models import DependencyPlan
-
         plan2 = DependencyPlan.model_validate_json(json_str)
         assert plan2.plan_id == plan.plan_id

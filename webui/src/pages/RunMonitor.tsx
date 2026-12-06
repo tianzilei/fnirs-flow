@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from 'react';
+import { Fragment, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AlertTriangle, Boxes, CheckCircle2, ChevronDown, ChevronRight, Clock3, Copy, CopyCheck, FileJson, GitFork, Play, Radar, ShieldCheck, XCircle } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
@@ -11,7 +11,8 @@ import {
 } from '../features/execution/store';
 import { selectImportStatus } from '../features/packages/store';
 import { selectProjectStatus } from '../features/project/projectStatus';
-import { getProjectResults, type AtomExecutionSummary } from '../api/client';
+import type { AtomExecutionSummary } from '../api/client';
+import { resultRows, useProjectResults } from '../features/results/useProjectResults';
 
 interface ProcessedQcRow {
   fnirs_record_id?: string;
@@ -44,7 +45,6 @@ const statusIcons: Record<string, typeof Clock3> = {
 export function RunMonitor() {
   const navigate = useNavigate();
   const [expandedRunId, setExpandedRunId] = useState<string | null>(null);
-  const [processedQcRows, setProcessedQcRows] = useState<ProcessedQcRow[]>([]);
   const [processedQcFilter, setProcessedQcFilter] = useState<'all' | 'pass' | 'fail'>('all');
   const runs = useStore(selectRuns);
   const executeInfo = useStore(selectExecuteInfo);
@@ -70,21 +70,10 @@ export function RunMonitor() {
   ]));
   const quarantined = quarantinedAtoms.length > 0;
 
-  useEffect(() => {
-    if (!processedHb || !project?.id || runs.length === 0) return;
-    let active = true;
-    getProjectResults(project.id, 'qc').then((result) => {
-      if (!active) return;
-      const rows = result.files
-        .filter((file) => file.path.endsWith('residual_qc.csv') || file.path.endsWith('design_matrix_manifest.csv'))
-        .flatMap((file) => Array.isArray(file.data) ? file.data as ProcessedQcRow[] : []);
-      setProcessedQcRows(rows);
-    }).catch(() => {
-      if (active) setProcessedQcRows([]);
-    });
-    return () => { active = false; };
-  }, [processedHb, project?.id, runs.length, currentAttempt?.completed_at]);
-
+  const { data: qcResults } = useProjectResults(
+    processedHb && runs.length > 0 ? project?.id : undefined, 'qc', `${runs.length}:${currentAttempt?.completed_at ?? ''}`,
+  );
+  const processedQcRows = resultRows<ProcessedQcRow>(qcResults, 'residual_qc.csv', 'design_matrix_manifest.csv');
   const displayedProcessedQcRows = processedQcRows.filter((row) => {
     if (processedQcFilter === 'pass') return (row.qc_status || 'pass') === 'pass';
     if (processedQcFilter === 'fail') return row.qc_status === 'fail' || Boolean(row.reason_code);
@@ -290,6 +279,8 @@ export function RunMonitor() {
                                 <AtomResultDetails
                                   key={atom.atom_id}
                                   atom={atom}
+                                  archived={Boolean(currentAttempt?.result?.run_archive_sha256
+                                    && currentAttempt.attempt_id === executeInfo?.attempt_id)}
                                   hasLegacyUnassignedFiles={Boolean(
                                     run.artifacts?.some((artifact) => artifact.path && !artifact.atom_id)
                                   )}
@@ -382,9 +373,11 @@ function CheckItem({ done, label }: { done: boolean; label: string }) {
 
 function AtomResultDetails({
   atom,
+  archived,
   hasLegacyUnassignedFiles,
 }: {
   atom: AtomExecutionSummary;
+  archived: boolean;
   hasLegacyUnassignedFiles: boolean;
 }) {
   const derivativeFiles = (atom.artifacts || []).filter((artifact) => artifact.path);
@@ -411,7 +404,10 @@ function AtomResultDetails({
           {derivativeFiles.map((artifact) => (
             <div className="derivative-location" key={`${artifact.artifact_id}-${artifact.path}`}>
               <div>
-                <span>{artifact.type || 'Derivative file'}{artifact.exists === false ? ' · missing' : ''}</span>
+                <span>
+                  {artifact.type || 'Derivative file'}
+                  {archived ? ' · see run archive' : artifact.exists === false ? ' · missing' : ''}
+                </span>
                 {artifact.relative_path && <code>{artifact.relative_path}</code>}
                 <code title="Portable project URI">{artifact.uri || artifact.path}</code>
                 {artifact.resolved_path && <code title="Resolved local path">{artifact.resolved_path}</code>}

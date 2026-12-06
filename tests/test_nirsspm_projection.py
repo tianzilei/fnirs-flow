@@ -68,12 +68,9 @@ def test_run_nirsspm_surface_projection_csv_writes_validation_outputs(tmp_path, 
     with output_csv.open(encoding="utf-8") as stream:
         rows = list(csv.DictReader(stream))
     assert rows[0]["projected_mni_x"] == "11.0"
-    assert (
-        json.loads((tmp_path / "out" / "G1_nirsspm_surface_projection_manifest.json").read_text(encoding="utf-8"))[
-            "projection_stage"
-        ]
-        == "head_surface_mni_to_cortical_surface_mni"
-    )
+    assert json.loads((tmp_path / "out" / "G1_nirsspm_surface_projection_manifest.json").read_text(encoding="utf-8"))[
+        "projection_stage"
+    ] == "head_surface_mni_to_cortical_surface_mni"
 
 
 def test_run_nirsspm_surface_projection_warns_when_reference_differs(tmp_path, monkeypatch):

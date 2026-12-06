@@ -77,10 +77,8 @@ async def create_project_recommendation(project_id: str, request: StaticRecommen
     if store.get(project_id) is None:
         raise HTTPException(status_code=404, detail="Project not found")
     decision = build_static_decision(
-        scenario=request.scenario,
-        slot_id=request.slot_id,
-        candidate_id=request.candidate_id,
-        reasons=tuple(request.reasons),
+        scenario=request.scenario, slot_id=request.slot_id,
+        candidate_id=request.candidate_id, reasons=tuple(request.reasons),
     )
     store.save_recommendation_decision(project_id, decision)
     return _dump(decision)

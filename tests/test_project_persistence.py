@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import zipfile
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -102,7 +103,9 @@ class TestProjectPersistence:
         store.update_flow(project.id, {"flow_id": "v2", "nodes": [], "edges": []})
 
         versions = sorted(
-            path for path in (tmp_path / ".versions" / project.id).glob("*.fnirsflow") if not path.name.startswith("._")
+            path
+            for path in (tmp_path / ".versions" / project.id).glob("*.fnirsflow")
+            if not path.name.startswith("._")
         )
         assert len(versions) == 2
         assert store.get(project.id).revision == 3
@@ -233,6 +236,20 @@ class TestProjectPersistence:
         assert flow["flow_id"] == "lazy-flow"
         assert (tmp_path / ".workspaces" / project.id / "project.json").is_file()
 
+    def test_already_open_stores_discover_new_projects(self, tmp_path):
+        listing = ProjectStore(tmp_path)
+        reading = ProjectStore(tmp_path)
+        writer = ProjectStore(tmp_path)
+        project = writer.create("Created on another worker")
+        writer.update_flow(project.id, {"flow_id": "shared-flow", "nodes": [], "edges": []})
+
+        with patch.object(listing._bundles, "verify", wraps=listing._bundles.verify) as verify:
+            assert [item.id for item in listing.list_all()] == [project.id]
+            verify.assert_not_called()
+        opened = reading.get(project.id)
+        assert opened is not None and opened.name == project.name
+        assert reading.get_flow(project.id)["flow_id"] == "shared-flow"
+
     def test_concurrent_first_load_materializes_workspace_once(self, tmp_path):
         import concurrent.futures
         import time
@@ -261,6 +278,71 @@ class TestProjectPersistence:
         ]
         assert calls == 1
 
+    def test_cold_workspace_reader_waits_for_writer_but_flow_read_does_not(self, tmp_path, monkeypatch):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+
+        from fnirs_flow.infrastructure.transaction import ProjectTransaction
+
+        writer = ProjectStore(tmp_path)
+        project_id = writer.create("Concurrent readers").id
+        writer.update_flow(project_id, {"flow_id": "original"})
+        observer = ProjectStore(tmp_path)
+        started = Event()
+        extracting = Event()
+        original_extract = observer._bundles.extract_verified
+
+        def observe_workspace(project_id):
+            extracting.set()
+            return original_extract(project_id)
+
+        def read_workspace():
+            started.set()
+            return observer.get_flow(project_id)
+
+        monkeypatch.setattr(observer._bundles, "extract_verified", observe_workspace)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            with ProjectTransaction(writer, project_id, reason="peer_update") as transaction:
+                writer.update_flow(project_id, {"flow_id": "new"})
+                reading = pool.submit(read_workspace)
+                assert started.wait(5)
+                assert not extracting.wait(0.2)
+                flow, _ = pool.submit(observer.get_flow_state, project_id).result(timeout=5)
+                assert flow["flow_id"] == "original"
+                transaction.commit()
+
+            assert reading.result(timeout=5)["flow_id"] == "new"
+        assert extracting.is_set()
+
+    def test_loaded_project_reads_peer_revision_and_recovers_deleted_workspace(self, tmp_path):
+        writer = ProjectStore(tmp_path)
+        project_id = writer.create("Refresh cached project").id
+        assert writer.get_flow(project_id) == {}
+        observer = ProjectStore(tmp_path)
+        assert observer.get_flow(project_id) == {}
+
+        writer.update_flow(project_id, {"flow_id": "new"})
+        assert observer.get_flow(project_id)["flow_id"] == "new"
+        workspace = observer._bundles.workspace_path(project_id)
+        project_bundle.remove_macos_metadata_paths(workspace)
+        shutil.rmtree(workspace)
+        assert observer.get_flow(project_id)["flow_id"] == "new"
+        assert (workspace / "project.json").is_file()
+
+    def test_unreadable_bundle_requires_explicit_restore(self, tmp_path):
+        store = ProjectStore(tmp_path)
+        project_id = store.create("Restore a damaged bundle").id
+        store.update_flow(project_id, {"flow_id": "first"})
+        store.update_flow(project_id, {"flow_id": "second"})
+        bundle = store.get_package_path(project_id)
+        bundle.write_bytes(b"damaged")
+
+        with pytest.raises(ProjectBundleError):
+            store.update_flow(project_id, {"flow_id": "must not overwrite"})
+        assert bundle.read_bytes() == b"damaged"
+        assert store.restore_bundle_revision(project_id, 2) is not None
+        assert ProjectStore(tmp_path).get_flow(project_id)["flow_id"] == "first"
+
     def test_bundle_header_read_is_size_bounded(self, tmp_path, monkeypatch):
         store = ProjectStore(tmp_path)
         project = store.create("Bounded Header")
@@ -269,6 +351,62 @@ class TestProjectPersistence:
 
         with pytest.raises(ProjectBundleError, match="manifest exceeds"):
             manager.read_bundle_header(tmp_path / f"{project.id}.fnirsflow")
+
+    @pytest.mark.parametrize("writer", ["workspace", "staging", "old_header"])
+    def test_large_valid_project_can_be_listed_and_opened_after_restart(self, tmp_path, writer):
+        project_id = "large-history"
+        manager = ProjectBundleManager(tmp_path)
+        source = (tmp_path / "staging") if writer == "staging" else manager.workspace_path(project_id)
+        source.mkdir(parents=True)
+        project = {
+            "id": project_id,
+            "name": "Large History",
+            "description": "A project with several saved designs",
+            "flow": {},
+            "snapshots": [{"note": os.urandom(100_000).hex()} for _ in range(6)],
+        }
+        (source / "project.json").write_text(json.dumps(project), encoding="utf-8")
+        if writer == "staging":
+            manager.save_from_staging(project_id, source, reason="save_history")
+        else:
+            manager.save(project_id, reason="save_history")
+
+        bundle_path = manager.bundle_path(project_id)
+        if writer == "old_header":
+            old_bundle = tmp_path / "old-bundle.zip"
+            with zipfile.ZipFile(bundle_path) as source_archive, zipfile.ZipFile(old_bundle, "w") as target_archive:
+                manifest = json.loads(source_archive.read(project_bundle.BUNDLE_MANIFEST))
+                manifest.pop("project_metadata", None)
+                target_archive.writestr(project_bundle.BUNDLE_MANIFEST, json.dumps(manifest))
+                target_archive.writestr("project.json", source_archive.read("project.json"))
+            old_bundle.replace(bundle_path)
+
+        assert manager.verify(bundle_path, expected_project_id=project_id)["revision"] == 1
+        bundle_bytes = bundle_path.read_bytes()
+        restarted = ProjectStore(tmp_path)
+        listed = next(row for row in restarted.list_all() if row.id == project_id)
+        assert listed.name == project["name"]
+        assert listed.description == project["description"]
+        assert listed.integrity_status == "unknown"
+        assert restarted.ensure_project_loaded(project_id)
+        assert bundle_bytes == bundle_path.read_bytes()
+
+    def test_full_verification_checks_project_list_metadata(self, tmp_path):
+        store = ProjectStore(tmp_path)
+        project = store.create("Original Project")
+        manager = ProjectBundleManager(tmp_path)
+        changed_bundle = tmp_path / "changed.zip"
+        with zipfile.ZipFile(manager.bundle_path(project.id)) as source, zipfile.ZipFile(changed_bundle, "w") as target:
+            for name in source.namelist():
+                content = source.read(name)
+                if name == project_bundle.BUNDLE_MANIFEST:
+                    manifest = json.loads(content)
+                    manifest["project_metadata"]["name"] = "Incorrect Project Name"
+                    content = json.dumps(manifest).encode()
+                target.writestr(name, content)
+
+        with pytest.raises(ProjectBundleError, match="project metadata does not match"):
+            manager.verify(changed_bundle, expected_project_id=project.id)
 
     def test_bundle_never_exceeds_ten_mib(self, tmp_path):
         store = ProjectStore(tmp_path)
@@ -383,26 +521,46 @@ class TestProjectPersistence:
             assert "uri_bindings.json" not in archive.namelist()
         assert store.get_dataset_binding("dataset") == data_root.resolve()
 
+    def test_dataset_discovery_and_execution_resolution_keep_project_bindings_separate(self, tmp_path):
+        from fnirs_flow.application.project_use_cases import discover_project_data, load_project_discover_result
+        from fnirs_flow.execution.models import ExecutionRequest
+        from fnirs_flow.execution.plan_loader import resolve_runs
+
+        store_dir = tmp_path / "projects"
+        store = ProjectStore(store_dir)
+        projects = {}
+        for name in ("A", "B"):
+            data_root = tmp_path / name
+            run_dir = data_root / "sub-01" / "nirs"
+            run_dir.mkdir(parents=True)
+            (run_dir / "sub-01_task-tapping_nirs.snirf").write_text(name, encoding="utf-8")
+            (run_dir / "sub-01_task-tapping_events.tsv").write_text(
+                f"onset\tduration\ttrial_type\n0\t1\t{name}\n", encoding="utf-8"
+            )
+            project = store.create(name, data_root=str(data_root))
+            discover_project_data(store, project.id, "bids-nirs-tapping")
+            projects[name] = project.id
+
+        store = ProjectStore(store_dir)
+        for name, project_id in projects.items():
+            result = load_project_discover_result(store, project_id)
+            assert result is not None
+            outdir = store.get_output_dir(project_id)
+            request = ExecutionRequest(project_dir=str(outdir), data_root=result.local_root)
+            run = resolve_runs(outdir / "compiled", request)[0]
+            assert Path(run.data_path).read_text(encoding="utf-8") == name
+            assert Path(run.events_path).read_text(encoding="utf-8").endswith(f"\t{name}\n")
+
     def test_corrupt_bundles_do_not_consume_revision_slots(self, tmp_path):
         # Use ProjectBundleManager directly with retained_versions=2
         manager = ProjectBundleManager(tmp_path, retained_versions=2)
         project_id = "quarantine01"
         workspace = manager.workspace_path(project_id)
         workspace.mkdir(parents=True)
-        (workspace / "project.json").write_text(
-            json.dumps(
-                {
-                    "id": project_id,
-                    "name": "Q",
-                    "description": "",
-                    "flow": {},
-                    "snapshots": [],
-                    "attempts": [],
-                    "state": {},
-                }
-            ),
-            encoding="utf-8",
-        )
+        (workspace / "project.json").write_text(json.dumps({
+            "id": project_id, "name": "Q", "description": "",
+            "flow": {}, "snapshots": [], "attempts": [], "state": {},
+        }), encoding="utf-8")
         # Save 3 revisions — with retained_versions=2, oldest gets evicted
         manager.save(project_id, reason="v1")
         manager.save(project_id, reason="v2")
@@ -430,7 +588,6 @@ class TestProjectPersistence:
 
     def test_debounce_flush_and_cancel(self, tmp_path):
         import time
-
         store = ProjectStore(tmp_path)
         project = store.create("Debounce")
         # Debounced update should not persist immediately
@@ -445,6 +602,22 @@ class TestProjectPersistence:
         loaded_flow = store2.get_flow(project.id)
         # Bundle should reflect the last non-debounced state (initial creation)
         assert loaded_flow == {}
+
+    @pytest.mark.parametrize("peer_saves_first", [False, True])
+    def test_delayed_flow_save_respects_peer_revision(self, tmp_path, peer_saves_first):
+        store = ProjectStore(tmp_path)
+        project_id = store.create("Delayed save").id
+        store._debounce_delay = 60
+        store.update_flow(project_id, {"flow_id": "delayed"}, debounce=True)
+        timer = store._debounce_timers[project_id]
+        timer.cancel()
+        if peer_saves_first:
+            ProjectStore(tmp_path).update_flow(project_id, {"flow_id": "peer"})
+
+        timer.function()
+
+        expected = "peer" if peer_saves_first else "delayed"
+        assert ProjectStore(tmp_path).get_flow(project_id)["flow_id"] == expected
 
     def test_save_failure_preserves_original_bundle(self, tmp_path):
         store = ProjectStore(tmp_path)

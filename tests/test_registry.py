@@ -144,12 +144,25 @@ class TestNodeLibrary:
         assert atom is not None
         assert atom.type == "optical_density"
         assert {(p.name, p.direction) for p in atom.ports} == {
-            ("raw_data", "in"),
-            ("geometry", "in"),
-            ("od_data", "out"),
-        }
+            ("raw_data", "in"), ("geometry", "in"), ("od_data", "out")}
         assert next(p for p in atom.ports if p.name == "geometry").required is False
 
     def test_create_atom_unknown_returns_none(self):
         lib = NodeLibrary()
         assert lib.create_atom("nonexistent") is None
+
+    def test_declarative_catalog_preserves_legacy_exports(self):
+        from fnirs_flow.registry import node_templates
+
+        assert len(ALL_NODE_TEMPLATES) == 104
+        templates = {template.template_id: template for template in ALL_NODE_TEMPLATES}
+        assert templates["read_run"] is node_templates.RUN_READER
+        assert isinstance(node_templates.CEDALION_OPTICAL_DENSITY.backend_binding, node_templates.BackendBinding)
+        assert isinstance(node_templates.OPTICAL_DENSITY.ports[0], node_templates.AtomPort)
+        assert node_templates.DESIGN_MATRIX.parameter_options["hrf_model"] == list(node_templates.TASK_HRF_MODELS)
+        assert node_templates.SHORT_CHANNEL_REGRESSION.parameter_options["method"] == list(
+            node_templates.SHORT_CHANNEL_METHODS
+        )
+        assert node_templates.infer_common_parameter_spec("sci_threshold", 0.8) == {
+            "type": "number", "control": "number", "minimum": 0, "maximum": 1,
+        }

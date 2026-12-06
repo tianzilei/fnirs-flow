@@ -3,14 +3,10 @@
 from __future__ import annotations
 
 import json
-import logging
 import re
 from pathlib import Path, PurePosixPath
+from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
-
-from fnirs_flow.infrastructure.filesystem import atomic_write_text
-
-logger = logging.getLogger(__name__)
 
 _SUPPORTED_SCHEMES = {"project", "external-data"}
 _DATASET_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -60,36 +56,20 @@ class ProjectURI:
             self._uri = f"external-data://{self._dataset_id}/{self._path.as_posix()}"
 
     @property
-    def scheme(self) -> str:
-        return self._scheme
-
+    def scheme(self) -> str: return self._scheme
     @property
-    def authority(self) -> str:
-        return self._authority
-
+    def authority(self) -> str: return self._authority
     @property
-    def dataset_id(self) -> str | None:
-        return self._dataset_id
-
+    def dataset_id(self) -> str | None: return self._dataset_id
     @property
-    def path(self) -> PurePosixPath:
-        return self._path
-
+    def path(self) -> PurePosixPath: return self._path
     @property
-    def uri(self) -> str:
-        return self._uri
-
-    def __str__(self) -> str:
-        return self._uri
-
-    def __repr__(self) -> str:
-        return f"ProjectURI({self._uri!r})"
-
+    def uri(self) -> str: return self._uri
+    def __str__(self) -> str: return self._uri
+    def __repr__(self) -> str: return f"ProjectURI({self._uri!r})"
     def __eq__(self, other: object) -> bool:
         return self._uri == other._uri if isinstance(other, ProjectURI) else NotImplemented
-
-    def __hash__(self) -> int:
-        return hash(self._uri)
+    def __hash__(self) -> int: return hash(self._uri)
 
 
 def create_project_uri(relative_path: str) -> ProjectURI:
@@ -147,31 +127,22 @@ class URIBindingStore:
 
     def _load(self) -> None:
         try:
-            raw = self._bindings_file.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return
-        except OSError as exc:
-            logger.warning("Cannot read URI bindings from %s: %s", self._bindings_file, exc)
-            return
-        try:
-            data = json.loads(raw)
-        except json.JSONDecodeError as exc:
-            logger.warning("Ignoring corrupt URI bindings file %s: %s", self._bindings_file, exc)
-            return
-        if not isinstance(data, dict):
-            logger.warning("Ignoring URI bindings file with a non-object root: %s", self._bindings_file)
-            return
-        bindings = data.get("bindings", {})
-        if not isinstance(bindings, dict):
-            logger.warning("Ignoring URI bindings file with a non-object 'bindings' value: %s", self._bindings_file)
-            return
-        self._bindings = {str(key): str(value) for key, value in bindings.items()}
+            data = json.loads(self._bindings_file.read_text(encoding="utf-8"))
+            bindings = data.get("bindings", {})
+            self._bindings = {str(k): str(v) for k, v in bindings.items()} if isinstance(bindings, dict) else {}
+        except (FileNotFoundError, json.JSONDecodeError, OSError):
+            self._bindings = {}
 
     def _save(self) -> None:
-        atomic_write_text(
-            self._bindings_file,
-            json.dumps({"version": "1.0.0", "bindings": self._bindings}, indent=2),
-        )
+        self._project_dir.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=self._project_dir, delete=False) as stream:
+            temporary = Path(stream.name)
+            try:
+                json.dump({"version": "1.0.0", "bindings": self._bindings}, stream, indent=2)
+                stream.close()
+                temporary.replace(self._bindings_file)
+            finally:
+                temporary.unlink(missing_ok=True)
 
     def bind(self, dataset_id: str, local_path: Path) -> None:
         self._bindings[_validate_dataset_id(dataset_id)] = str(local_path.resolve())
@@ -180,6 +151,9 @@ class URIBindingStore:
     def unbind(self, dataset_id: str) -> None:
         self._bindings.pop(_validate_dataset_id(dataset_id), None)
         self._save()
+
+    def has_binding(self, dataset_id: str) -> bool:
+        return _validate_dataset_id(dataset_id) in self._bindings
 
     def get_binding(self, dataset_id: str) -> Path | None:
         path = self._bindings.get(_validate_dataset_id(dataset_id))

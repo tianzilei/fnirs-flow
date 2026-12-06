@@ -134,7 +134,7 @@
       "position": {"x": 1400, "y": 100},
       "config": {
         "hrf_model": "glover",
-        "noise_model": "ar1",
+        "noise_model": "ols",
         "nonfinite_policy": "error"
       },
       "ports": [

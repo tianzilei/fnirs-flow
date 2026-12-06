@@ -32,9 +32,6 @@ def guess_mime(path: str) -> str:
 
 @router.get("/{full_path:path}")
 async def serve_spa(request: Request, full_path: str) -> Response:
-    # The SPA fallback must never answer unknown API routes with 200 HTML.
-    if full_path == "api" or full_path.startswith("api/"):
-        return JSONResponse(status_code=404, content={"detail": "Not found"})
     dist_dir = _dist_dir(request)
     requested = PurePosixPath(full_path)
     if requested.is_absolute() or ".." in requested.parts:

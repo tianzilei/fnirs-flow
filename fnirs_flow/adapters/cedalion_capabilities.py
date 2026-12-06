@@ -34,7 +34,6 @@ def detect_cedalion() -> dict[str, Any]:
 
     try:
         import cedalion
-
         result["installed"] = True
         version_str: str = str(getattr(cedalion, "__version__", "unknown"))
         result["version"] = version_str
@@ -107,7 +106,6 @@ def get_cedalion_info() -> dict[str, Any]:
     if info["installed"]:
         try:
             import cedalion
-
             info["python_package"] = cedalion.__name__
             info["python_file"] = getattr(cedalion, "__file__", "")
         except (ImportError, AttributeError) as e:

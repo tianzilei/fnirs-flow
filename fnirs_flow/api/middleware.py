@@ -4,13 +4,11 @@ from __future__ import annotations
 
 import hmac
 import ipaddress
-from collections.abc import Awaitable, Callable
-from urllib.parse import urlparse, urlsplit
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from fnirs_flow.settings import Settings
@@ -22,36 +20,19 @@ DEFAULT_CORS_ORIGINS = [
     "http://localhost:5173",
     "http://localhost:8000",
 ]
-CallNext = Callable[[Request], Awaitable[Response]]
 
 
 def is_loopback_host(host: str | None) -> bool:
-    """Return whether a host name or address is local.
-
-    ``None`` is not trusted: a UDS deployment can report ``request.client is
-    None`` even when the request came through a reverse proxy. Callers must
-    treat it as remote.
-    """
+    """Return whether a client host is local, including the test client."""
     if not host:
-        return False
+        return True
     normalized = host.strip().lower()
-    if normalized in {"localhost", "testclient", "testserver"} or normalized.endswith(".localhost"):
+    if normalized in {"localhost", "testclient"} or normalized.endswith(".localhost"):
         return True
     try:
         return ipaddress.ip_address(normalized).is_loopback
     except ValueError:
         return False
-
-
-def _host_header_name(value: str | None) -> str | None:
-    """Extract a hostname from a Host header, including bracketed IPv6."""
-    if not value:
-        return None
-    try:
-        parsed = urlsplit(f"//{value}")
-        return parsed.hostname
-    except ValueError:
-        return None
 
 
 def validate_cors_origin(origin: str) -> bool:
@@ -128,58 +109,45 @@ class RequestSizeLimitMiddleware:
         )
 
 
-class LocalOnlyWithoutAPIKeyMiddleware(BaseHTTPMiddleware):
-    def __init__(self, app, *, api_key: str) -> None:
-        super().__init__(app)
+class LocalOnlyWithoutAPIKeyMiddleware:
+    def __init__(self, app: ASGIApp, *, api_key: str) -> None:
+        self.app = app
         self.api_key = api_key
 
-    async def dispatch(self, request: Request, call_next: CallNext) -> Response:
-        if self.api_key or request.url.path in PUBLIC_PATHS:
-            return await call_next(request)
-        client_host = request.client.host if request.client else None
-        host_header = _host_header_name(request.headers.get("host"))
-        # Both checks are required. A loopback peer is not enough when a
-        # browser reaches 127.0.0.1 through DNS rebinding (Host: evil.com);
-        # a loopback Host is not enough when a reverse proxy forwards a remote
-        # peer with client=None.
-        if client_host is None or not is_loopback_host(host_header) or not is_loopback_host(client_host):
-            return JSONResponse(
-                status_code=403,
-                content={
-                    "detail": (
-                        "Remote API access requires FNIRS_API_KEY. "
-                        "Bind to localhost or set FNIRS_API_KEY before exposing the server."
-                    )
-                },
-            )
-        return await call_next(request)
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and not self.api_key:
+            request = Request(scope)
+            host = request.client.host if request.client else None
+            if request.url.path not in PUBLIC_PATHS and not is_loopback_host(host):
+                await JSONResponse(
+                    status_code=403,
+                    content={
+                        "detail": (
+                            "Remote API access requires FNIRS_API_KEY. "
+                            "Bind to localhost or set FNIRS_API_KEY before exposing the server."
+                        )
+                    },
+                )(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
 
 
-def _api_key_matches(provided: str, expected: str) -> bool:
-    """Constant-time comparison that tolerates non-ASCII header values."""
-    return hmac.compare_digest(provided.encode("utf-8", "surrogateescape"), expected.encode("utf-8"))
-
-
-class APIKeyAuthMiddleware(BaseHTTPMiddleware):
-    def __init__(self, app, *, api_key: str) -> None:
-        super().__init__(app)
+class APIKeyAuthMiddleware:
+    def __init__(self, app: ASGIApp, *, api_key: str) -> None:
+        self.app = app
         self.api_key = api_key
 
-    async def dispatch(self, request: Request, call_next: CallNext) -> Response:
-        api_key = self.api_key
-        path = request.url.path
-        if not api_key or path in PUBLIC_PATHS:
-            return await call_next(request)
-        # Static WebUI assets cannot attach an X-API-Key header from a browser;
-        # only the JSON API is protected. Remote access still requires the key
-        # because LocalOnlyWithoutAPIKeyMiddleware rejects non-loopback peers
-        # whenever no key is configured.
-        if not (path == "/api" or path.startswith("/api/")):
-            return await call_next(request)
-        provided = request.headers.get("x-api-key", "")
-        if not _api_key_matches(provided, api_key):
-            return JSONResponse(status_code=401, content={"detail": "Invalid or missing API key"})
-        return await call_next(request)
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and self.api_key:
+            request = Request(scope)
+            if request.url.path not in PUBLIC_PATHS and not hmac.compare_digest(
+                request.headers.get("x-api-key", ""), self.api_key,
+            ):
+                await JSONResponse(status_code=401, content={"detail": "Invalid or missing API key"})(
+                    scope, receive, send,
+                )
+                return
+        await self.app(scope, receive, send)
 
 
 def configure_http_middleware(app: FastAPI, settings: Settings) -> None:

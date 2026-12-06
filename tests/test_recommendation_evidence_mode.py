@@ -16,7 +16,9 @@ def test_evidence_mode_stays_reviewable_without_calibration() -> None:
         candidates=(MethodFit(candidate_id="A", status="eligible"),),
         appraisals=(),
         syntheses=(
-            EvidenceSynthesis(claim_id="c1", strength=EvidenceStrength.MODERATE, direction=EvidenceDirection.SUPPORTS),
+            EvidenceSynthesis(
+                claim_id="c1", strength=EvidenceStrength.MODERATE, direction=EvidenceDirection.SUPPORTS
+            ),
         ),
         evidence_ready=False,
     )

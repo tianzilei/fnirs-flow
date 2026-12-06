@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass
 
 import numpy as np
@@ -41,14 +43,24 @@ def _axis(total_s: float = 900.0, hz: float = 1.0):
     return np.arange(0.0, total_s, 1.0 / hz)
 
 
-def test_drift_order_zero_preserves_historical_design():
+@pytest.mark.parametrize("compiler", [compile_condition_glm, compile_post_event_fir, compile_event_order_glm])
+def test_drift_order_zero_preserves_historical_design(compiler):
     t = _axis()
     events = _events()
-    baseline = compile_condition_glm(t, events)
-    with_zero = compile_condition_glm(t, events, drift_order=0)
-    assert baseline.regressor_names == with_zero.regressor_names
-    assert np.array_equal(baseline.matrix, with_zero.matrix)
-    assert baseline.design_hash == with_zero.design_hash
+    default = compiler(t, events)
+    with_zero = compiler(t, events, drift_order=0)
+    assert default.regressor_names == with_zero.regressor_names
+    assert np.array_equal(default.matrix, with_zero.matrix)
+
+    # Legacy payloads did not include drift_order. Reconstruct their hash for this matrix.
+    assert with_zero.hash_payload is not None
+    parameters = with_zero.hash_payload["design_parameters"]
+    assert isinstance(parameters, dict)
+    legacy_parameters = dict(parameters)
+    legacy_parameters.pop("drift_order", None)
+    legacy_payload = {**with_zero.hash_payload, "design_parameters": legacy_parameters}
+    encoded = json.dumps(legacy_payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    assert default.design_hash == with_zero.design_hash == hashlib.sha256(encoded).hexdigest()
 
 
 @pytest.mark.parametrize("order", [1, 2, 3])
@@ -77,7 +89,7 @@ def test_drift_order_recovers_event_amplitude_under_quadratic_drift():
     design0 = compile_condition_glm(t, events, drift_order=0)
     design2 = compile_condition_glm(t, events, drift_order=2)
     u = (t - t.mean()) / (t[-1] - t[0])
-    drift = 4.0 * u**2 - 2.0 * u
+    drift = 4.0 * u ** 2 - 2.0 * u
 
     truth = 0.8
     response = design0.matrix[:, 0] * truth
@@ -96,3 +108,7 @@ def test_all_models_accept_drift_order():
     for compile_model in (compile_condition_glm, compile_post_event_fir, compile_event_order_glm):
         bundle = compile_model(t, events, drift_order=2)
         assert any(name.startswith("drift_") for name in bundle.regressor_names)
+        assert bundle.hash_payload is not None
+        parameters = bundle.hash_payload["design_parameters"]
+        assert isinstance(parameters, dict)
+        assert parameters["drift_order"] == 2

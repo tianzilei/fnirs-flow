@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -124,127 +123,88 @@ HOMER3_TO_ATOM: dict[str, dict[str, Any]] = {
 }
 
 
-# Parameter mappers: Homer3 param names -> fnirs-flow param names.
-# Each mapper returns ``(fnirs_flow_params, consumed_homer3_keys)`` so the
-# import can report Homer3 values it could not represent instead of dropping
-# them silently.
-Homer3ParamMapper = Callable[[dict[str, Any]], tuple[dict[str, Any], set[str]]]
-
-
-def _map_bandpass_params(homer3_params: dict[str, Any]) -> tuple[dict[str, Any], set[str]]:
-    """Map Homer3 bandpass filter params to fnirs-flow.
-
-    ``Order`` has no fnirs-flow equivalent and is intentionally reported as
-    unconsumed by the caller.
-    """
+# Parameter mappers: Homer3 param names -> fnirs-flow param names
+def _map_bandpass_params(homer3_params: dict[str, Any]) -> dict[str, Any]:
+    """Map Homer3 bandpass filter params to fnirs-flow."""
     params: dict[str, Any] = {}
-    consumed: set[str] = set()
     if "lpf" in homer3_params:
         params["h_freq"] = homer3_params["lpf"]
-        consumed.add("lpf")
     if "hpf" in homer3_params:
         params["l_freq"] = homer3_params["hpf"]
-        consumed.add("hpf")
     # Detect notch filter (lpf=-1, hpf=-1)
     if homer3_params.get("lpf") == -1 and homer3_params.get("hpf") == -1:
         params["method"] = "notch"
     else:
         params["method"] = "bandpass"
-    return params, consumed
+    return params
 
 
-def _map_wavelet_params(homer3_params: dict[str, Any]) -> tuple[dict[str, Any], set[str]]:
+def _map_wavelet_params(homer3_params: dict[str, Any]) -> dict[str, Any]:
     """Map Homer3 wavelet motion correction params."""
     params: dict[str, Any] = {"method": "wavelet"}
-    consumed: set[str] = set()
     if "iqr" in homer3_params:
         params["threshold"] = homer3_params["iqr"]
-        consumed.add("iqr")
-    return params, consumed
+    return params
 
 
-def _map_spline_params(homer3_params: dict[str, Any]) -> tuple[dict[str, Any], set[str]]:
-    """Map Homer3 spline motion correction params.
-
-    ``Weight`` has no fnirs-flow equivalent; it is reported as unconsumed.
-    """
+def _map_spline_params(homer3_params: dict[str, Any]) -> dict[str, Any]:
+    """Map Homer3 spline motion correction params."""
     params: dict[str, Any] = {"method": "spline"}
-    consumed: set[str] = set()
     if "p" in homer3_params:
         params["threshold"] = homer3_params["p"]
-        consumed.add("p")
     if "FrameSize" in homer3_params:
         params["spline_segments"] = homer3_params["FrameSize"]
-        consumed.add("FrameSize")
-    return params, consumed
+    return params
 
 
-def _map_pca_params(homer3_params: dict[str, Any]) -> tuple[dict[str, Any], set[str]]:
+def _map_pca_params(homer3_params: dict[str, Any]) -> dict[str, Any]:
     """Map Homer3 PCA motion correction params."""
     params: dict[str, Any] = {"method": "pca"}
-    consumed: set[str] = set()
     if "SVDCut" in homer3_params:
         params["n_components"] = homer3_params["SVDCut"]
-        consumed.add("SVDCut")
-    return params, consumed
+    return params
 
 
-def _map_cbsi_params(homer3_params: dict[str, Any]) -> tuple[dict[str, Any], set[str]]:
+def _map_cbsi_params(homer3_params: dict[str, Any]) -> dict[str, Any]:
     """Map Homer3 CBSI motion correction params."""
     params: dict[str, Any] = {"method": "cbsi"}
-    consumed: set[str] = set()
     if "alpha" in homer3_params:
         params["alpha"] = homer3_params["alpha"]
-        consumed.add("alpha")
-    return params, consumed
+    return params
 
 
-def _map_bll_params(homer3_params: dict[str, Any]) -> tuple[dict[str, Any], set[str]]:
-    """Map Homer3 Beer-Lambert law params.
-
-    Homer3 writes a per-wavelength DPF vector while fnirs-flow stores one
-    partial pathlength factor; the first entry is used for both wavelengths.
-    """
+def _map_bll_params(homer3_params: dict[str, Any]) -> dict[str, Any]:
+    """Map Homer3 Beer-Lambert law params."""
     params: dict[str, Any] = {}
-    consumed: set[str] = set()
     if "DPF" in homer3_params:
         dpf = homer3_params["DPF"]
         if isinstance(dpf, list) and len(dpf) >= 1:
             params["ppf"] = dpf[0]
         else:
             params["ppf"] = float(dpf)
-        consumed.add("DPF")
-    return params, consumed
+    return params
 
 
-def _map_sci_params(homer3_params: dict[str, Any]) -> tuple[dict[str, Any], set[str]]:
+def _map_sci_params(homer3_params: dict[str, Any]) -> dict[str, Any]:
     """Map Homer3 SCI params."""
     params: dict[str, Any] = {}
-    consumed: set[str] = set()
     if "sciThresh" in homer3_params:
         params["sci_threshold"] = homer3_params["sciThresh"]
-        consumed.add("sciThresh")
-    return params, consumed
+    return params
 
 
-def _map_block_avg_params(homer3_params: dict[str, Any]) -> tuple[dict[str, Any], set[str]]:
-    """Map Homer3 block averaging params.
-
-    ``tRangeMan`` (manual rejection) has no fnirs-flow equivalent and is
-    reported as unconsumed by the caller.
-    """
+def _map_block_avg_params(homer3_params: dict[str, Any]) -> dict[str, Any]:
+    """Map Homer3 block averaging params."""
     params: dict[str, Any] = {}
-    consumed: set[str] = set()
     if "tRange" in homer3_params:
         tr = homer3_params["tRange"]
         if isinstance(tr, list) and len(tr) == 2:
             params["baseline_window"] = (float(tr[0]), 0.0)
             params["response_window"] = (0.0, float(tr[1]))
-            consumed.add("tRange")
-    return params, consumed
+    return params
 
 
-PARAM_MAPPERS: dict[str, Homer3ParamMapper] = {
+PARAM_MAPPERS: dict[str, Any] = {
     "_map_bandpass_params": _map_bandpass_params,
     "_map_wavelet_params": _map_wavelet_params,
     "_map_spline_params": _map_spline_params,
@@ -256,60 +216,33 @@ PARAM_MAPPERS: dict[str, Homer3ParamMapper] = {
 }
 
 
-# Known positional parameter order for Homer3 process functions.  The leading
-# data handle is removed before this table is applied.
-POSITIONAL_PARAM_ORDERS: dict[str, list[str]] = {
-    "hmrR_BandpassFilt": ["lpf", "hpf", "Order"],
-    "hmrR_MotionCorrectWavelet": ["iqr"],
-    "hmrR_MotionCorrectSpline": ["p", "FrameSize", "Weight"],
-    "hmrR_MotionCorrectPCA": ["SVDCut"],
-    "hmrR_MotionCorrectCBSI": ["alpha"],
-    "hmrR_OD2Conc": ["DPF"],
-    "hmrR_Sci": ["sciThresh"],
-    "hmrR_BlockAvg": ["tRange", "tRangeMan"],
-    "hmrR_GLM": ["SDpairsInclude", "tCCAfilter", "rcMap"],
-}
-
-
 def _map_homer3_function(
     func_name: str,
     homer3_params: dict[str, Any],
-) -> tuple[dict[str, Any] | None, dict[str, Any] | None, list[str]]:
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """Map a Homer3 function to an fnirs-flow atom.
 
     Returns:
-        Tuple of (atom_dict, unmapped_info, warnings).  Exactly one of
-        ``atom_dict`` and ``unmapped_info`` is not None.
+        Tuple of (atom_dict, unmapped_info). One will be None.
     """
     mapping = HOMER3_TO_ATOM.get(func_name)
     if mapping is None:
-        return (
-            None,
-            {
-                "function": func_name,
-                "params": homer3_params,
-                "reason": "no_mapping_available",
-            },
-            [],
-        )
+        return None, {
+            "function": func_name,
+            "params": homer3_params,
+            "reason": "no_mapping_available",
+        }
 
     # Start with default params
     params = dict(mapping.get("default_params", {}))
-    warnings: list[str] = []
 
     # Apply parameter mapper if available
     mapper_name = mapping.get("param_mapper")
     if mapper_name and mapper_name in PARAM_MAPPERS:
-        mapped, consumed = PARAM_MAPPERS[mapper_name](homer3_params)
+        mapped = PARAM_MAPPERS[mapper_name](homer3_params)
         params.update(mapped)
-        unconsumed = sorted(str(key) for key in homer3_params if key not in consumed)
-        if unconsumed:
-            warnings.append(
-                f"UNMAPPED_HOMER3_PARAMETERS: {func_name}: {', '.join(unconsumed)} "
-                "(no fnirs-flow equivalent; values were not imported)"
-            )
     else:
-        # No mapper: pass through named params directly so no value is lost.
+        # Pass through params directly
         params.update(homer3_params)
 
     atom = {
@@ -320,7 +253,7 @@ def _map_homer3_function(
         "source": "homer3_import",
         "source_function": func_name,
     }
-    return atom, None, warnings
+    return atom, None
 
 
 def parse_homer3_cfg(cfg_path: str | Path) -> Homer3ImportResult:
@@ -359,24 +292,13 @@ def parse_homer3_cfg(cfg_path: str | Path) -> Homer3ImportResult:
     )
 
     for match in pattern.finditer(content):
-        # Skip commented-out steps (MATLAB `%` and `#` comments).
-        line_start = content.rfind("\n", 0, match.start()) + 1
-        line_prefix = content[line_start : match.start()].lstrip()
-        if line_prefix.startswith(("%", "#")):
-            continue
-
         func_name = match.group(1)
         raw_params = match.group(2).strip()
 
-        # Parse parameters.  `.cfg` files use positional arguments, which must
-        # be mapped through the function's known parameter order; the leading
-        # data handle is not a parameter.
+        # Parse parameters
         params = _parse_homer3_params(raw_params)
-        if "positional" in params:
-            params = _positional_to_dict(func_name, _strip_data_handle(list(params["positional"])))
 
-        atom, unmapped, warnings = _map_homer3_function(func_name, params)
-        result.warnings.extend(warnings)
+        atom, unmapped = _map_homer3_function(func_name, params)
         if atom:
             result.atoms.append(atom)
         elif unmapped:
@@ -424,8 +346,7 @@ def parse_homer3_json(json_path: str | Path) -> Homer3ImportResult:
         func_name: str = str(step.get("func", step.get("name", "")))
         params: dict[str, Any] = step.get("params", step.get("parameters", {})) or {}
 
-        atom, unmapped, warnings = _map_homer3_function(func_name, params)
-        result.warnings.extend(warnings)
+        atom, unmapped = _map_homer3_function(func_name, params)
         if atom:
             result.atoms.append(atom)
         elif unmapped:
@@ -450,53 +371,16 @@ def parse_homer3_process_func(process_func: list[dict[str, Any]]) -> Homer3Impor
         params = call.get("param", call.get("params", {}))
 
         if isinstance(params, list):
-            # Convert positional params to dict, dropping the leading data
-            # handle when a caller includes it.
-            params = _positional_to_dict(func_name, _strip_data_handle(list(params)))
+            # Convert positional params to dict
+            params = _positional_to_dict(func_name, params)
 
-        atom, unmapped, warnings = _map_homer3_function(func_name, params)
-        result.warnings.extend(warnings)
+        atom, unmapped = _map_homer3_function(func_name, params)
         if atom:
             result.atoms.append(atom)
         elif unmapped:
             result.unmapped_functions.append(unmapped)
 
     return result
-
-
-def _split_top_level(raw: str) -> list[str]:
-    """Split comma-separated arguments while respecting brackets and quotes.
-
-    Array-valued arguments such as ``[6, 6]`` and ``c(-5, 20)`` contain
-    commas that must not separate parameters.
-    """
-    parts: list[str] = []
-    current: list[str] = []
-    depth = 0
-    quote = ""
-    for char in raw:
-        if quote:
-            current.append(char)
-            if char == quote:
-                quote = ""
-            continue
-        if char in {"'", '"'}:
-            quote = char
-            current.append(char)
-            continue
-        if char in "([{":
-            depth += 1
-        elif char in ")]}":
-            depth = max(depth - 1, 0)
-        if char == "," and depth == 0:
-            parts.append("".join(current).strip())
-            current = []
-            continue
-        current.append(char)
-    tail = "".join(current).strip()
-    if tail or parts:
-        parts.append(tail)
-    return parts
 
 
 def _parse_homer3_params(raw: str) -> dict[str, Any]:
@@ -522,14 +406,15 @@ def _parse_homer3_params(raw: str) -> dict[str, Any]:
     # Try key=value format
     if "=" in raw:
         params: dict[str, Any] = {}
-        for part in _split_top_level(raw):
+        for part in raw.split(","):
+            part = part.strip()
             if "=" in part:
                 key, val = part.split("=", 1)
                 params[key.strip()] = _try_parse_value(val.strip())
         return params
 
     # Positional format - return as list wrapped in dict
-    values = [_try_parse_value(v.strip()) for v in _split_top_level(raw)]
+    values = [_try_parse_value(v.strip()) for v in raw.split(",")]
     return {"positional": values}
 
 
@@ -542,10 +427,9 @@ def _try_parse_value(val: str) -> Any:
         return True
     if val.lower() == "false":
         return False
-    # Number (including scientific notation such as 1e-3)
+    # Number
     try:
-        lowered = val.lower()
-        if "." in val or "e" in lowered:
+        if "." in val:
             return float(val)
         return int(val)
     except ValueError:
@@ -560,24 +444,24 @@ def _try_parse_value(val: str) -> Any:
     return val.strip("\"'")
 
 
-def _strip_data_handle(params: list[Any]) -> list[Any]:
-    """Drop a leading ``data``/``d`` handle from positional parameters.
-
-    The handle is a variable reference, not a parameter value.  Only an exact
-    string match is removed so that genuine string-valued first arguments are
-    preserved.
-    """
-    if params and isinstance(params[0], str) and params[0].strip() in {"data", "d"}:
-        return params[1:]
-    return params
-
-
 def _positional_to_dict(func_name: str, params: list[Any]) -> dict[str, Any]:
     """Convert positional Homer3 params to named dict.
 
     Uses known parameter orders for common functions.
     """
-    order = POSITIONAL_PARAM_ORDERS.get(func_name)
+    known_orders: dict[str, list[str]] = {
+        "hmrR_BandpassFilt": ["lpf", "hpf", "Order"],
+        "hmrR_MotionCorrectWavelet": ["iqr"],
+        "hmrR_MotionCorrectSpline": ["p", "FrameSize", "Weight"],
+        "hmrR_MotionCorrectPCA": ["SVDCut"],
+        "hmrR_MotionCorrectCBSI": ["alpha"],
+        "hmrR_OD2Conc": ["DPF"],
+        "hmrR_Sci": ["sciThresh"],
+        "hmrR_BlockAvg": ["tRange", "tRangeMan"],
+        "hmrR_GLM": ["SDpairsInclude", "tCCAfilter", "rcMap"],
+    }
+
+    order = known_orders.get(func_name)
     if order is None:
         return {f"param_{i}": v for i, v in enumerate(params)}
 

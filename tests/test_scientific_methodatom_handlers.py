@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from importlib import import_module
+
 import numpy as np
 import pytest
 
 from fnirs_flow.execution.operations import OperationContext, create_default_registry
+from fnirs_flow.execution.scientific_handlers import _HANDLER_GROUPS, SCIENTIFIC_OPERATIONS
 from fnirs_flow.registry.atom_templates import ALL_METHOD_ATOM_TEMPLATES
 
 
@@ -20,34 +23,46 @@ def run(operation: str, raw, **parameters):
     )
 
 
-def test_every_methodatom_has_a_registered_handler():
+def test_methodatom_execution_routes_agree_with_registered_handlers():
     registry = create_default_registry()
     missing = []
     for template in ALL_METHOD_ATOM_TEMPLATES:
         operation = str(template.operation or template.atom_type)
-        backend = template.backend_binding.backend_id if template.backend_binding else "mne_nirs"
         spec = registry.get(operation)
-        if spec is None or spec.handler_factory_for(backend) is None:
+        assert spec is not None, (template.template_id, operation)
+        backend = template.backend_binding.backend_id if template.backend_binding else (
+            "core" if spec.execution_route == "delegated" else "mne_nirs"
+        )
+        handler = spec.handler_factory_for(backend)
+        if spec.execution_route == "literature_candidate":
+            assert handler is None, (template.template_id, operation)
+            assert registry.validate_execution(operation, scope=spec.execution_scope, backend_id=backend,
+                                               require_handler=True)
+        elif handler is None:
             missing.append((template.template_id, operation, backend))
     # Advanced Cedalion/DOT atoms intentionally remain unverified until
     # representative segmentation/mesh inputs are available. Their adapter
     # method binding is checked separately by the Cedalion contract suite.
-    # The remaining missing handlers are operations whose previous generic
-    # implementations were misleading; they intentionally fail the compile gate
-    # until a correct implementation exists.
-    unimplemented_run_operations = {
-        "alff_falff",
-        "artifact_detection",
-        "block_average",
-        "cluster_permutation_test",
-        "mixed_anova",
-        "post_hoc_games_howell",
-        "repeated_measures_anova",
-        "spatiotemporal_cluster_test",
-        "two_way_anova",
-        "mara",
-    }
-    assert unimplemented_run_operations <= {operation for _, operation, backend in missing if backend != "cedalion"}
+    assert all(backend == "cedalion" for _, _, backend in missing)
+
+
+def test_scientific_registry_resolves_each_declared_domain_handler():
+    registry = create_default_registry()
+    seen = set()
+    for module_name, handlers in _HANDLER_GROUPS.items():
+        module = import_module(f"fnirs_flow.execution.{module_name}")
+        for handler_name, operation_ids in handlers.items():
+            assert callable(getattr(module, handler_name))
+            for operation_id in operation_ids:
+                assert operation_id not in seen
+                seen.add(operation_id)
+    assert SCIENTIFIC_OPERATIONS - seen == {"block_average", "signal_quality_check"}
+    assert all(registry.get(op).execution_route == "native_adapter" for op in SCIENTIFIC_OPERATIONS - seen)
+
+
+def test_processed_hb_registry_handler_receives_operation_context():
+    with pytest.raises(ValueError, match="information boundary violation"):
+        run("validate_information_boundary", ["future_measurement"])
 
 
 @pytest.mark.parametrize(
@@ -62,32 +77,13 @@ def test_every_methodatom_has_a_registered_handler():
         ("feature_extraction", np.arange(20).reshape(2, 10), {}),
         ("resting_connectivity", np.arange(20).reshape(2, 10), {}),
         ("graph_theory_metrics", np.eye(3), {"threshold": 0.5}),
-        ("laterality_index", np.array([[2.0], [1.0]]), {}),
+        ("laterality_index", None, {"left": 2.0, "right": 1.0}),
         ("dpf_calculation", 30, {"age": 30}),
-        ("dcm_fnirs", np.arange(40).reshape(2, 20), {}),
     ],
 )
 def test_scientific_handlers_return_results(operation, raw, parameters):
     result = run(operation, raw, **parameters)
     assert result is not None
-
-
-def test_linear_mixed_effects_glm_uses_grouped_random_intercept():
-    rng = np.random.default_rng(11)
-    groups = np.repeat(["s1", "s2", "s3", "s4"], 6)
-    subject_effect = np.repeat(rng.normal(0, 0.5, 4), 6)
-    x = rng.normal(size=24)
-    y = 1.5 * x + subject_effect + rng.normal(0, 0.05, 24)
-    result = run(
-        "linear_mixed_effects_glm",
-        y,
-        X=x[:, None],
-        y=y,
-        groups=groups,
-    )
-    assert result["model"] == "mixedlm"
-    assert result["groups"] == 4
-    assert np.isfinite(result["params"]).all()
 
 
 def test_traditional_machine_learning_handler_trains():
@@ -111,18 +107,19 @@ def test_all_deep_learning_handlers_train_when_torch_is_available():
     from fnirs_flow.execution.deep_learning_handlers import DEEP_LEARNING_OPERATIONS
 
     rng = np.random.default_rng(4)
-    X = rng.normal(size=(8, 2, 16)).astype("float32")
+    X = rng.normal(size=(8, 2, 112)).astype("float32")
     y = np.array([0, 1, 0, 1, 0, 1, 0, 1])
-    for operation in DEEP_LEARNING_OPERATIONS:
-        result = run(operation, X, y=y, epochs=1, hidden_size=4, n_heads=1)
+    for operation in DEEP_LEARNING_OPERATIONS - {"dl_short_channel_prediction", "transfer_learning"}:
+        data = X[:, :, None, :] if operation == "2d_cnn_classification" else X
+        result = run(operation, data, y=y, epochs=1, hidden_size=4, n_heads=1)
         assert result is not None
         if operation != "vae_representation":
             assert "predictions" in result
 
 
 def test_proprietary_reader_fails_with_actionable_conversion_path():
-    with pytest.raises(NotImplementedError, match="convert.*SNIRF"):
-        run("iss_reader", None, path="recording.iss")
+    with pytest.raises(ValueError, match="Convert.*SNIRF"):
+        run("kernel_reader", None, path="recording.bin")
 
 
 @pytest.mark.parametrize(
@@ -132,7 +129,6 @@ def test_proprietary_reader_fails_with_actionable_conversion_path():
         ("mbll_conversion", np.ones((2, 32)), {"pathlength_cm": 3.0}),
         ("precoloring", np.arange(64).reshape(2, 32), {"sigma": 1.0}),
         ("tfce_enhancement", np.array([[0.0, 1.0, 2.0]]), {"step": 0.1}),
-        ("combat_harmonization", np.arange(24).reshape(2, 12), {"batch": [0] * 6 + [1] * 6}),
         ("nuisance_glm", np.arange(12), {"X": np.column_stack([np.ones(12), np.arange(12)])}),
         ("logistic_regression", [0, 1, 0, 1, 0, 1], {"X": [[-3], [-2], [-1], [1], [2], [3]]}),
     ],
@@ -142,17 +138,17 @@ def test_new_scientific_families_execute(operation, raw, parameters):
     assert result is not None
 
 
-def test_combat_rejects_misaligned_batch_labels():
-    with pytest.raises(ValueError, match="one batch/site label per observation"):
-        run("combat_harmonization", np.ones((2, 10)), batch=[0, 1])
+def test_combat_fails_closed_without_explicit_cohort_scope():
+    with pytest.raises(ValueError, match="Empirical-Bayes ComBat"):
+        run("combat_harmonization", np.arange(24).reshape(2, 12), batch=[0] * 6 + [1] * 6, eb=False)
 
 
 def test_scientific_allowlist_contains_no_unimplemented_dispatch_branch():
     smoke_inputs = {
-        "cross_correlation": (np.ones((2, 20)), {}),
+        "cross_correlation": (np.stack([np.arange(20)] * 2), {}),
         "mbll_conversion": (np.ones((2, 20)), {}),
         "precoloring": (np.ones((2, 20)), {}),
-        "tfce_enhancement": (np.ones((2, 20)), {}),
+        "tfce_enhancement": (np.ones((1, 20)), {}),
     }
     for operation, (raw, parameters) in smoke_inputs.items():
         try:

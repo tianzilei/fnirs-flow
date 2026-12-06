@@ -53,7 +53,7 @@ def test_packaged_spa_is_registered_and_served():
     response = TestClient(app).get("/")
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/html")
-    assert 'id="root"' in response.text
+    assert "id=\"root\"" in response.text
 
 
 def test_datasets_api_lists_builtin_registry():
@@ -233,6 +233,19 @@ def test_create_project():
     assert data["name"] == "Test"
     assert data["data_root"] == "E:/data/study"
     assert "id" in data
+    assert data["next_request"] == {
+        "action": "start_guided_task", "method": "POST", "path": f"/api/projects/{data['id']}/guided-task",
+        "body": {"revision": data["revision"]}, "required_fields": ["mode"],
+    }
+
+
+def test_create_project_receipt_omits_guided_action_when_disabled(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("FNIRS_GUIDED_TASK", "0")
+    response = TestClient(app).post("/api/projects", json={"name": "No guided action"})
+    assert response.status_code == 200
+    assert response.json()["next_request"] is None
 
 
 def test_list_projects():
@@ -394,23 +407,29 @@ def test_compile_flow():
     assert "node_type" not in data["dag_layers"][0][0]
 
 
-def test_get_compile_result_rehydrates_from_disk():
+def test_get_compile_result_rehydrates_from_disk(tmp_path):
     from fastapi.testclient import TestClient
+
+    import fnirs_flow.api.app as api_module
 
     client = TestClient(app)
     proj = client.post("/api/projects", json={"name": "Compile hydrate"}).json()
     pid = proj["id"]
     flow = json.loads((Path(__file__).parent.parent / "configs" / "demo_task_flow.json").read_text())
     _put_flow(client, f"/api/projects/{pid}/flow", json={"flow": flow})
+    observer = ProjectStore(tmp_path)
+    assert observer.get_flow(pid) is not None
     posted = client.post(f"/api/projects/{pid}/compile").json()
 
-    response = client.get(f"/api/projects/{pid}/compile")
+    with patch.object(api_module, "_store", observer):
+        response = client.get(f"/api/projects/{pid}/compile")
 
     assert response.status_code == 200
     hydrated = response.json()
     assert hydrated["revision"] == posted["revision"]
     assert hydrated["steps"] == posted["steps"]
     assert hydrated["dag_layers"] == posted["dag_layers"]
+    assert hydrated["output_files"] == posted["output_files"]
 
 
 def test_discover_data_accepts_explicit_local_bids_root(tmp_path):
@@ -696,6 +715,73 @@ def test_project_bundle_status_and_restore():
     assert client.get(f"/api/projects/{project_id}/flow").json()["flow_id"] == "v1"
 
 
+def test_project_creation_key_reuses_the_saved_project_after_restart(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    import fnirs_flow.api.app as api_module
+
+    client = TestClient(app)
+    endpoint = "/api/projects/creation/receipt"
+    headers = {"Idempotency-Key": "create-project-key-01"}
+    payload = {"name": "Public fixture", "data_root": str(tmp_path / "dataset")}
+    missing = client.get(endpoint, headers=headers)
+    assert missing.status_code == 404
+    assert missing.json()["detail"]["code"] == "PROJECT_CREATION_NOT_FOUND"
+    created = client.post("/api/projects", json=payload, headers=headers)
+    assert created.status_code == 200
+    project_id = created.json()["id"]
+
+    monkeypatch.setattr(api_module, "_store", ProjectStore(tmp_path))
+    recovered = client.get(endpoint, headers=headers)
+    assert recovered.status_code == 200
+    assert recovered.json()["id"] == project_id
+    assert recovered.json()["data_root"] == payload["data_root"]
+    assert recovered.json()["next_request"] == created.json()["next_request"]
+    replayed = client.post("/api/projects", json=payload, headers=headers)
+    assert replayed.status_code == 200 and replayed.json()["id"] == project_id
+    conflict = client.post("/api/projects", json={**payload, "data_root": str(tmp_path / "other")}, headers=headers)
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"]["code"] == "PROJECT_CREATION_CONFLICT"
+    assert [row["id"] for row in client.get("/api/projects").json()] == [project_id]
+
+    started = client.post(f"/api/projects/{project_id}/guided-task", json={"mode": "own", "revision": 1})
+    assert started.status_code == 200
+    current = client.get(endpoint, headers=headers).json()
+    assert current["id"] == project_id and current["next_request"]["action"] == "read_task_state"
+
+
+def test_project_creation_keys_are_consistent_across_two_stores(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    first, second = ProjectStore(tmp_path), ProjectStore(tmp_path)
+
+    def create(store, key):
+        return store.create(key, data_root=str(tmp_path / key), creation_key=key)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        one = pool.submit(create, first, "same-project-key-01")
+        two = pool.submit(create, second, "same-project-key-01")
+        three = pool.submit(create, second, "other-project-key-02")
+        assert one.result().id == two.result().id != three.result().id
+    assert first.get_created_project("other-project-key-02").data_root == str(tmp_path / "other-project-key-02")
+    assert len(first.list_all()) == 2
+
+    original_persist = first._persist
+
+    def fail_before_publish(*args, **kwargs):
+        raise OSError("interrupted before bundle publication")
+
+    monkeypatch.setattr(first, "_persist", fail_before_publish)
+    with pytest.raises(OSError, match="before bundle publication"):
+        create(first, "unfinished-key-03")
+    assert first.get_created_project("unfinished-key-03") is None
+    assert second.get_created_project("unfinished-key-03") is None
+    monkeypatch.setattr(first, "_persist", original_persist)
+    resumed = create(second, "unfinished-key-03")
+    assert first.get_created_project("unfinished-key-03").id == resumed.id
+    assert len(first.list_all()) == 3
+
+
 def test_create_project_validation():
     """Test project creation validation."""
     from fastapi.testclient import TestClient
@@ -709,6 +795,26 @@ def test_create_project_validation():
     # Missing name should fail
     resp = client.post("/api/projects", json={})
     assert resp.status_code == 422
+
+
+def test_create_project_with_local_path_in_description_returns_a_safe_request(tmp_path):
+    from fastapi.testclient import TestClient
+
+    client = TestClient(app)
+    fields = {"name": "Portable task", "data_root": str(tmp_path)}
+    response = client.post("/api/projects", json={**fields, "description": "Analyze /tmp/task-glm"})
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail["code"] == "PROJECT_DESCRIPTION_NOT_PORTABLE"
+    assert detail["field"] == "description"
+    assert detail["next_request"] == {
+        "action": "create_project", "method": "POST", "path": "/api/projects", "body": fields,
+    }
+    assert client.get("/api/projects").json() == []
+    assert not list((tmp_path / ".workspaces").glob("*"))
+    created = client.post(detail["next_request"]["path"], json=detail["next_request"]["body"])
+    assert created.status_code == 200, created.text
+    assert created.json()["data_root"] == str(tmp_path)
 
 
 def test_get_nonexistent_project():
@@ -794,6 +900,45 @@ def test_progress_events_have_attempt_scoped_monotonic_sequence():
 
     events = api_module._progress_events["p1"]
     assert [event["sequence"] for event in events] == [1, 2, 1]
+
+
+def test_connected_progress_stream_keeps_receiving_events_after_buffer_wrap(monkeypatch):
+    import asyncio
+    import json
+
+    from fastapi import FastAPI, Request
+
+    from fnirs_flow.api.routers.progress import ProgressBuffer, progress_stream
+
+    monkeypatch.setattr("fnirs_flow.api.routers.progress._MAX_PROJECTS", 2)
+
+    async def read_progress():
+        app = FastAPI()
+        buffer = ProgressBuffer(limit=2)
+        app.state.progress_buffer = buffer
+        request = Request({"type": "http", "app": app})
+        for event_type in ("started", "processing"):
+            buffer.push("p1", {"type": event_type, "attempt_id": "a1"})
+        response = await progress_stream("p1", request)
+        iterator = response.body_iterator
+
+        async def next_batch():
+            chunk = await asyncio.wait_for(anext(iterator), timeout=2)
+            return [json.loads(frame.removeprefix("data: ")) for frame in chunk.split("\n\n") if frame]
+
+        try:
+            assert [event["type"] for event in await next_batch()] == ["started", "processing"]
+            buffer.push("p2", {"type": "unrelated", "attempt_id": "a3"})
+            buffer.push("p1", {"type": "completed", "attempt_id": "a1"})
+            buffer.push("p1", {"type": "started", "attempt_id": "a2"})
+            assert [event["sequence"] for event in await next_batch()] == [3, 1]
+            buffer.push("p3", {"type": "unrelated", "attempt_id": "a4"})
+            buffer.push("p1", {"type": "resumed", "attempt_id": "a2"})
+            assert [event["type"] for event in await next_batch()] == ["resumed"]
+        finally:
+            await iterator.aclose()
+
+    asyncio.run(read_progress())
 
 
 def test_atom_templates():
@@ -1133,6 +1278,32 @@ class TestAIDraftWorkflow:
         assert resp.status_code == 422
         assert resp.json()["detail"]["code"] == "AI_CONFIRMATIONS_INCOMPLETE"
         assert client.get(f"/api/projects/{pid}/ai/draft").status_code == 200
+
+    def test_confirmation_reads_latest_draft_from_other_worker(self, tmp_path):
+        from fastapi.testclient import TestClient
+
+        import fnirs_flow.api.app as api_module
+
+        client = TestClient(app)
+        project_id = client.post("/api/projects", json={"name": "Review current draft"}).json()["id"]
+        api_module.get_store().save_draft(project_id, {"flow_id": "first", "name": "First draft"})
+        url = f"/api/projects/{project_id}/ai"
+        assert client.get(f"{url}/draft").json()["draft"]["flow_id"] == "first"
+        ProjectStore(tmp_path).save_draft(project_id, {
+            "flow_id": "latest",
+            "name": "Latest draft",
+            "metadata": {"ai_generation": {"requires_user_confirmation": ["dataset"]}},
+        })
+
+        rejected = client.post(f"{url}/confirm-draft", json={"confirmed_by": "reviewer@example.org"})
+        assert rejected.status_code == 422
+        assert rejected.json()["detail"]["code"] == "AI_CONFIRMATIONS_INCOMPLETE"
+        assert client.get(f"{url}/draft").json()["draft"]["flow_id"] == "latest"
+        confirmed = client.post(f"{url}/confirm-draft", json={
+            "confirmed_by": "reviewer@example.org", "confirmed_parameters": ["dataset"],
+        })
+        assert confirmed.json()["flow_id"] == "latest"
+        assert confirmed.json()["confirmed_count"] == 1
 
     def test_discard_draft_removes_draft(self):
         from fastapi.testclient import TestClient

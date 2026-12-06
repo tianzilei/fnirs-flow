@@ -2,22 +2,17 @@
 
 from __future__ import annotations
 
-import logging
 from copy import deepcopy
 from typing import Any
 
-logger = logging.getLogger(__name__)
-LEGACY_DAG_FIELD_REMOVAL_VERSION = "1.3.0"
+from fnirs_flow.flow.operation_parameters import LEGACY_MNE_OLS_SOURCE, is_legacy_mne_ar1_label
 
 
 def normalize_execution_dag_payload(payload: dict[str, Any]) -> dict[str, Any]:
     """Normalize legacy DAG JSON into the canonical atoms shape."""
     result = deepcopy(payload)
-    if "atoms" not in result and isinstance(result.get("nodes"), list):
-        logger.debug(
-            "Normalizing deprecated DAG field 'nodes'; support is scheduled for removal in %s",
-            LEGACY_DAG_FIELD_REMOVAL_VERSION,
-        )
+    used_legacy_nodes = result.get("atoms") is None and isinstance(result.get("nodes"), list)
+    if used_legacy_nodes:
         result["atoms"] = result["nodes"]
     result.pop("nodes", None)
     atoms = result.get("atoms")
@@ -28,17 +23,36 @@ def normalize_execution_dag_payload(payload: dict[str, Any]) -> dict[str, Any]:
                 normalized.append(atom)
                 continue
             item = dict(atom)
-            if "atom_id" not in item and item.get("step_id"):
-                item["atom_id"] = item.pop("step_id")
-            else:
-                item.pop("step_id", None)
-            if "atom_type" not in item and item.get("node_type"):
-                item["atom_type"] = item.pop("node_type")
-            else:
-                item.pop("node_type", None)
+            step_id = item.pop("step_id", None)
+            node_type = item.pop("node_type", None)
+            if item.get("atom_id") is None and step_id:
+                item["atom_id"] = step_id
+            if item.get("atom_type") is None and node_type:
+                item["atom_type"] = node_type
+            if (used_legacy_nodes or step_id and node_type) and result.get("schema_version", "0.1.0") == "0.1.0":
+                _normalize_legacy_mne_solver(item)
             normalized.append(item)
         result["atoms"] = normalized
     return result
+
+
+def _normalize_legacy_mne_solver(item: dict[str, Any]) -> None:
+    parameters = item.get("parameters")
+    sources = item.get("parameter_sources", {})
+    if not isinstance(parameters, dict) or not isinstance(sources, dict):
+        return
+    if item.get("execution_trust_level", "builtin_managed") != "builtin_managed":
+        return
+    if item.get("backend_operation") not in (None, "first_level_glm"):
+        return
+    if is_legacy_mne_ar1_label(
+        item.get("operation") or item.get("atom_type"),
+        parameters,
+        origin=item.get("origin", "builtin"),
+        backend_id=item.get("backend_id"),
+    ):
+        parameters["noise_model"] = "ols"
+        item["parameter_sources"] = {**sources, "noise_model": LEGACY_MNE_OLS_SOURCE}
 
 
 def execution_atoms(payload: dict[str, Any]) -> list[dict[str, Any]]:
@@ -56,5 +70,6 @@ def assert_atom_security(payload: dict[str, Any]) -> None:
     ]
     if blocked:
         raise ValueError(
-            "QUARANTINED_ATOMS: explicitly review and trust these atoms before execution: " + ", ".join(blocked)
+            "QUARANTINED_ATOMS: explicitly review and trust these atoms before execution: "
+            + ", ".join(blocked)
         )

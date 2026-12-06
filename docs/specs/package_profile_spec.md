@@ -1,82 +1,94 @@
 # Package Profile Business Specification
 
-Updated: 2026-12-06
+Generated: 2026-07-10
 
-This document specifies the three built-in package profiles, import/export
-behavior, and custom executable atom quarantine rules. The exporter constants
-are the source of truth; update this document when those profiles change.
+This document extracts a shorter package specification from sections 23-26 of
+the business logic notes. It focuses on the three default profiles,
+import/export behavior, and custom executable atom quarantine rules.
 
 ## 1. Default Package Profiles
 
-The exporter ships three built-in profiles. The authoritative include patterns
-live in `fnirs_flow.exporters.package_exporter.PACKAGE_PROFILES`; this section
-summarizes their intent and boundaries.
+### 1.1 design_review_package
 
-| Profile | Purpose | Default payload | Main exclusions |
-|---|---|---|---|
-| `reproducibility_package` | Reproduce a run after relinking data | Flow, compiled plan/DAG, manifests, dependency and backend provenance, run tables, analysis/validation/run reports | Raw data, history unless explicitly selected, unrelated derivatives |
-| `submission_package` | Provide lightweight manuscript or supplement material | `flow.json`, `plan.json`, `method_atom_manifest.json`, `analysis_plan.md`, `risk_register.json`, `validation_report.md` | Raw data, history, provenance and failure manifests, large intermediates, custom executable atom source |
-| `reviewer_package` | Support comprehensive peer review | Reproducibility core plus dependency/backend provenance and reports | Raw data, history unless explicitly selected, failure manifests |
+**Purpose**: Support collaborator or reviewer inspection of the analysis plan.
 
-### 1.1 reproducibility_package
+**Default contents**:
+
+- ProjectSnapshot
+- Flow (`flow_snapshot.json`, `node_manifest.json`, `adapter_manifest.json`)
+- Risk layer (`risk_register.json`, `risk_rules.json`)
+- Evidence layer (`evidence_manifest.json`)
+- Reports (`analysis_plan.md`, `methods_rationale.md`,
+  `validation_report.md`, `citation_report.md`)
+
+**Excluded**:
+
+- Run ActionAttempt
+- Raw data
+- Large intermediate artifacts
+- Deidentification layer
+
+**Reviewer Mode entry**: Open directly in read-only inspect mode.
+
+### 1.2 reproducibility_package
 
 **Purpose**: Reproduce a run after relinking data.
 
 **Default contents**:
 
-- Flow and compiled plan: `flow.json`, `plan.json`, `execution_dag.json`,
-  `method_atom_manifest.json`, `adapter_manifest.json`
-- Reproducibility metadata: `artifact_manifest.json`,
-  `reproducibility_manifest.json`, `data_manifest.json`, `risk_register.json`,
-  `reporting_checklist.json`
-- Dependency/environment provenance: `dependency_plan.json`,
-  `environment_manifest.json`, `backend_probe.json`, `execution_summary.json`,
-  `dependency_installation_record.json`, `parameter_confirmation_record.json`
-- Run tables: `analysis_manifest.json`, `processed_hb_preset.json`,
-  `fnirs_re_channel_layout_mapping.csv`, `run_manifest.csv`,
-  `event_ingestion_audit.csv`, `design_matrix_manifest.csv`,
-  `input_provenance.csv`, `channel_map.csv`
-- Reports: `analysis_plan.md`, `validation_report.md`, `run_report.md`
-- The package `manifest.json`, size policy, and failure manifest
+- ProjectSnapshot
+- Compiled manifests (`plan.json`, `execution_dag.json`,
+  `data_manifest.json`, `reproducibility_manifest.json`)
+- Data layer (`data_registry.json`, `relink_instructions.md`)
+- Selected ActionAttempt (`action_attempt.json`, `artifact_manifest.json`,
+  `failure_manifest.json`)
+- Reports (`run_report.md`)
 
-**Excluded**: raw data, historical attempts, and unrelated derivatives.
+A formal Task GLM package selected by batch run ID contains the original
+compiled inputs, execution summary, artifact and failure manifests, and
+the original channel and group tables. The archive must pass both package
+integrity and run-ownership checks. A snapshot-only export has its own
+package scope. Missing historical approval is recorded as unknown. Original
+data availability for rerunning is checked separately when relinking.
+The artifact manifest indexes both channel-level and group-level results.
+Older runs can lack a recorded group-table checksum.
+Formal exports read one committed revision and save the package outside the
+replaceable workspace, so a later project save preserves the returned path.
+The editable project may share byte-identical compiled inputs across runs.
+Formal export restores the original files and verifies their SHA-256 digests.
+Packages from inline and shared archives use the same exchange format.
+
+**Excluded**:
+
+- Raw data
+- Historical ActionAttempts
+- Deidentification layer unless explicitly selected by the user
 
 **Reviewer Mode entry**: inspect -> relink data -> fork -> readiness check ->
 rerun.
 
-### 1.2 submission_package
+### 1.3 submission_package
 
-**Purpose**: Provide manuscript submission or supplemental material.
-
-**Default contents**:
-
-- `flow.json`, `plan.json`, `method_atom_manifest.json`
-- `analysis_plan.md`, `risk_register.json`, `validation_report.md`
-- The package `manifest.json` and size policy
-
-**Excluded**: raw data, history, provenance/failure manifests, large
-intermediate artifacts, and custom executable atom source code.
-
-**Reviewer Mode entry**: read-only report inspection.
-
-### 1.3 reviewer_package
-
-**Purpose**: Give reviewers the plan, provenance, and reports needed for
-independent inspection without exposing raw data.
+**Purpose**: Provide manuscript submission or supplemental materials.
 
 **Default contents**:
 
-- The reproducibility core: Flow, compiled plan/DAG, manifests, data manifest,
-  artifact/reproducibility manifests, and run tables
-- Dependency and backend provenance: `dependency_plan.json`,
-  `environment_manifest.json`, `backend_probe.json`, `execution_summary.json`,
-  `parameter_confirmation_record.json`
-- Reports: `analysis_plan.md`, `validation_report.md`, `run_report.md`
+- Reports (`analysis_plan.md`, `methods_rationale.md`,
+  `validation_report.md`, `citation_report.md`, `run_report.md`)
+- Citation files (`CITATION.md`, `CITATION.bib`, `CITATION.html`,
+  `CITATION.tex`)
+- Methods rationale
+- Validation report
+- Package manifest
 
-**Excluded**: raw data, history unless explicitly selected, and failure
-manifests.
+**Excluded**:
 
-**Reviewer Mode entry**: open directly in read-only inspect mode.
+- Complete Flow definition
+- Raw data
+- Large intermediate artifacts
+- Custom executable atom source code
+
+**Reviewer Mode entry**: Read-only report and citation inspection.
 
 ## 2. Import and Export Behavior
 
@@ -146,7 +158,7 @@ Re-exported packages must preserve:
 
 | Profile | Risk Prompt Focus |
 |---|---|
-| reviewer_package | Methodological risk, parameter-selection risk, and evidence applicability |
+| design_review_package | Methodological risk, parameter-selection risk, and evidence applicability |
 | reproducibility_package | Data availability, environment differences, and dependency versions |
 | submission_package | Citation completeness, report traceability, and deidentification compliance |
 
@@ -154,6 +166,6 @@ Re-exported packages must preserve:
 
 | Profile | Export Wizard Steps |
 |---|---|
-| reviewer_package | Select snapshot -> confirm risk layer -> select evidence level -> export |
+| design_review_package | Select snapshot -> confirm risk layer -> select evidence level -> export |
 | reproducibility_package | Select snapshot -> select ActionAttempt -> confirm data manifest -> confirm relink instructions -> export |
 | submission_package | Select snapshot -> select reports -> confirm citations -> confirm deidentification -> export |

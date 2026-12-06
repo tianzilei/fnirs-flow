@@ -40,9 +40,9 @@ non-estimable contrasts fail closed.
 ## Channel identity and record-specific windows
 
 Annotation IDs and artifact-mask headers align by positive vendor channel
-number. Aliases such as `ch-1`, `ch_1`, `ch001`, and `channel 1` identify the
-same channel; the parser also accepts the localized channel prefix used by some
-vendor exports. Annotation output IDs retain the recording's names, and mask
+number. Aliases such as `ch-1`, `ch_1`, `ch001`, `channel 1` and localized
+channel labels with the same numeric suffix identify the same channel.
+Annotation output IDs retain the recording's names, and mask
 columns follow the recording's order. Duplicate, unknown, missing or conflicting
 identities fail closed rather than falling back to column position.
 
@@ -52,6 +52,13 @@ loads a frozen window-set JSON for that recording and overrides the preset's
 static `windows`. Empty values retain the static-window behavior. An unreadable
 or invalid window set emits `WINDOW_SET_INVALID` at stage `window_qc`, excludes
 that record, and permits the remaining batch to run.
+
+Discovery records the SHA-256 of a readable window set or retains the checksum
+declared by the selected source table. Portable archives embed the exact JSON
+for each included record under `frozen_inputs/windows/<sha256>.json` and store
+the relative path and checksum in `data_manifest.json`. The runner verifies that
+checksum before using the windows. Signal files and masks still use external
+data bindings.
 
 ## Generic design models
 
@@ -72,9 +79,9 @@ and regressor name, never by column position.
 A frozen preset may set `design_models.drift_order` (integer 0-10, default 0).
 The condition, FIR and event-order designs then append `drift_1..drift_k`
 polynomials of the centred, record-scaled time axis before the constant term.
-The order is part of the design parameters and therefore of the design hash;
-`0` reproduces the historical matrix byte-for-byte. Drift terms are auxiliary
-nuisance regressors and must not be used in contrasts.
+Nonzero orders are included in the design hash. Order `0` preserves the
+historical matrix and design hash. Drift terms are auxiliary nuisance
+regressors and must not be used in contrasts.
 
 ## Statistical and release constraints
 

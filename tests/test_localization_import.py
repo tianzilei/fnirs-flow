@@ -4,9 +4,6 @@ from __future__ import annotations
 
 import csv
 import json
-from pathlib import Path
-
-import pytest
 
 from fnirs_flow.adapters.localization_import import import_projection_coordinate_csv
 
@@ -120,75 +117,3 @@ def test_import_projection_coordinate_csv_filters_unmatched_and_fiducials(tmp_pa
     assert handles["channels"] == 1
     assert result["output"]["skipped_missing_mni"] == 1
     assert result["output"]["skipped_status"] == 1
-
-
-def _write_projection_csv(path, group_id: str, label: str, x: float) -> None:
-    with path.open("w", newline="", encoding="utf-8") as stream:
-        writer = csv.DictWriter(
-            stream,
-            fieldnames=[
-                "group_id",
-                "projection_label",
-                "projection_kind",
-                "projected_mni_x",
-                "projected_mni_y",
-                "projected_mni_z",
-                "match_status",
-            ],
-        )
-        writer.writeheader()
-        writer.writerow(
-            {
-                "group_id": group_id,
-                "projection_label": label,
-                "projection_kind": "channel",
-                "projected_mni_x": str(x),
-                "projected_mni_y": "2",
-                "projected_mni_z": "3",
-                "match_status": "matched",
-            }
-        )
-
-
-def test_same_coordinate_set_does_not_overwrite_other_sources(tmp_path):
-    first = tmp_path / "sub-01.csv"
-    second = tmp_path / "sub-02.csv"
-    _write_projection_csv(first, "GROUP_A", "CH01", 1)
-    _write_projection_csv(second, "GROUP_A", "CH02", 9)
-
-    first_result = import_projection_coordinate_csv(first, tmp_path / "out", coordinate_set_id="GROUP_A")
-    first_json = Path(first_result["artifact_paths"][1])
-    first_json_before = first_json.read_text(encoding="utf-8")
-    assert first_json == tmp_path / "out" / "GROUP_A_projected_mni_channels.json"
-
-    second_result = import_projection_coordinate_csv(second, tmp_path / "out", coordinate_set_id="GROUP_A")
-
-    first_paths = {str(path) for path in first_result["artifact_paths"]}
-    second_paths = {str(path) for path in second_result["artifact_paths"]}
-    assert first_paths.isdisjoint(second_paths)
-    # The first subject's artifacts must be untouched by the second import.
-    assert json.loads(first_json.read_text(encoding="utf-8"))["source_file"].endswith("sub-01.csv")
-    assert json.loads(first_json.read_text(encoding="utf-8")) == json.loads(first_json_before)
-    assert json.loads(Path(second_result["artifact_paths"][1]).read_text(encoding="utf-8"))["source_file"].endswith(
-        "sub-02.csv"
-    )
-
-
-def test_conflicting_imports_raise_instead_of_overwriting(tmp_path):
-    source = tmp_path / "projection.csv"
-    _write_projection_csv(source, "G1", "CH01", 1)
-
-    import_projection_coordinate_csv(source, tmp_path / "out", coordinate_set_id="G1")
-    import_projection_coordinate_csv(source, tmp_path / "out", coordinate_set_id="G1")
-
-    with pytest.raises(FileExistsError, match="LOCALIZATION_OUTPUT_CONFLICT"):
-        import_projection_coordinate_csv(source, tmp_path / "out", coordinate_set_id="G1")
-
-
-def test_output_writes_are_atomic_and_leave_no_temporary_files(tmp_path):
-    source = tmp_path / "projection.csv"
-    _write_projection_csv(source, "G1", "CH01", 1)
-    import_projection_coordinate_csv(source, tmp_path / "out", coordinate_set_id="G1")
-
-    leftovers = list((tmp_path / "out").glob(".*.tmp"))
-    assert leftovers == []

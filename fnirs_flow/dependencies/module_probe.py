@@ -13,7 +13,7 @@ def module_exists(module_name: str) -> bool:
             locations = getattr(spec, "submodule_search_locations", None)
             if not locations:
                 return False
-            spec = importlib.machinery.PathFinder.find_spec(".".join(parts[: index + 1]), locations)
+            spec = importlib.machinery.PathFinder.find_spec(".".join(parts[:index + 1]), locations)
         return spec is not None
     except (ImportError, AttributeError, ValueError):
         return False

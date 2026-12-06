@@ -286,7 +286,10 @@ def get_registry() -> BackendRegistry:
 # Lightweight detectors (no imports)
 def detect_mne() -> bool:
     """Detect if MNE-NIRS is available."""
-    return importlib.util.find_spec("mne") is not None and importlib.util.find_spec("mne_nirs") is not None
+    return (
+        importlib.util.find_spec("mne") is not None
+        and importlib.util.find_spec("mne_nirs") is not None
+    )
 
 
 def detect_cedalion() -> bool:

@@ -9,9 +9,9 @@ from fnirs_flow.analysis.first_level_solvers import (
     SolverConfig,
     _check_covariance,
     _huber_weights,
-    _prais_winsten,
     _weighted_fit,
     fit_first_level,
+    prais_winsten,
 )
 
 
@@ -73,7 +73,7 @@ def test_ar1_matches_explicit_final_prais_winsten_fit():
         noise[index] = 0.55 * noise[index - 1] + rng.normal(scale=0.15)
     y = x @ np.array([0.2, 1.1, -0.4]) + noise
     fit = fit_first_level(y, x, solver_requested="ar1")
-    whitened_x, whitened_y = _prais_winsten(x, y, float(fit["ar1_rho"]), True)
+    whitened_x, whitened_y = prais_winsten(x, y, float(fit["ar1_rho"]), True)
     reference_beta = np.linalg.lstsq(whitened_x, whitened_y, rcond=None)[0]
     reference = sm.OLS(whitened_y, whitened_x).fit()
     assert np.allclose(fit["beta"], reference_beta, rtol=1e-10, atol=1e-12)
@@ -87,7 +87,7 @@ def test_ar1_irls_matches_explicit_staged_reference():
     y[[20, 70, 120]] += [2.0, -2.5, 1.8]
     config = SolverConfig()
     fit = fit_first_level(y, x, solver_requested="ar1_irls", solver_config=config)
-    whitened_x, whitened_y = _prais_winsten(x, y, float(fit["ar1_rho"]), True)
+    whitened_x, whitened_y = prais_winsten(x, y, float(fit["ar1_rho"]), True)
     beta = np.linalg.lstsq(whitened_x, whitened_y, rcond=None)[0]
     weights = np.ones(len(whitened_y))
     for _ in range(config.irls_max_iterations):

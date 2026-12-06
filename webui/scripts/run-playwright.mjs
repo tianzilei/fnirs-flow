@@ -5,7 +5,10 @@ import { fileURLToPath } from 'node:url';
 
 const webuiRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repoRoot = path.resolve(webuiRoot, '..');
-const realE2E = process.env.FNIRS_REAL_E2E === '1';
+const guidedData = process.env.FNIRS_GUIDED_TEST_DATA;
+const backendPort = process.env.FNIRS_PLAYWRIGHT_BACKEND_PORT ?? '8000';
+const backendUrl = `http://127.0.0.1:${backendPort}`;
+const realE2E = process.env.FNIRS_REAL_E2E === '1' || Boolean(guidedData);
 const stateRoot = path.join(webuiRoot, '.e2e-state', `run-${process.pid}-${Date.now()}`);
 const children = [];
 
@@ -55,7 +58,7 @@ let exitCode = 1;
 try {
   const frontend = start(process.execPath, [
     './node_modules/vite/bin/vite.js', '--host', '127.0.0.1', '--port', '4173', '--strictPort',
-  ]);
+  ], { env: { FNIRS_WEBUI_API_TARGET: backendUrl } });
   await waitFor('http://127.0.0.1:4173', frontend, 30_000);
 
   if (realE2E) {
@@ -65,15 +68,15 @@ try {
       : path.join(repoRoot, '.venv', 'bin', 'python'));
     const python = existsSync(configuredPython) ? configuredPython : 'python';
     const backend = start(python, [
-      path.join(repoRoot, 'cli.py'), 'webui', '--host', '127.0.0.1', '--port', '8000',
+      path.join(repoRoot, 'cli.py'), 'webui', '--host', '127.0.0.1', '--port', backendPort,
     ], {
       cwd: repoRoot,
       env: {
-        FNIRS_ALLOWED_PATH_ROOTS: repoRoot,
+        FNIRS_ALLOWED_PATH_ROOTS: guidedData ? [repoRoot, guidedData].join(path.delimiter) : repoRoot,
         FNIRS_PROJECT_STORE_DIR: path.join(stateRoot, 'real-api-projects'),
       },
     });
-    await waitFor('http://127.0.0.1:8000/api/projects', backend, 120_000);
+    await waitFor(`${backendUrl}/api/projects`, backend, 120_000);
   }
 
   const playwrightBin = path.join(webuiRoot, 'node_modules', '@playwright', 'test', 'cli.js');

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from fnirs_flow.data.discovery import discover_dataset
@@ -73,15 +75,62 @@ class TestDiscovery:
         except ValueError as e:
             assert "nonexistent" in str(e)
 
-    def test_discover_creates_manifest(self, tmp_path, bids_sample_root):
-        manifest = discover_dataset("bids-nirs-tapping", tmp_path, local_root=bids_sample_root)
-        assert manifest.dataset_id == "bids-nirs-tapping"
+    def test_discover_creates_manifest(self, tmp_path, mne_motor_recording):
+        manifest = discover_dataset("mne-fnirs-motor", tmp_path)
+        assert manifest.dataset_id == "mne-fnirs-motor"
+        assert [file.path for file in manifest.files] == [mne_motor_recording.name]
         # data_manifest.json is now written to compiled/ subdirectory
         assert (tmp_path / "compiled" / "data_manifest.json").exists()
         assert (tmp_path / "compiled" / "run_table.csv").exists()
 
-    def test_discover_local_bids_nirs_tapping(self, tmp_path, bids_sample_root):
-        manifest = discover_dataset("bids-nirs-tapping", tmp_path, local_root=bids_sample_root)
+    def test_discover_binds_each_acquisition_to_its_events(self, tmp_path):
+        root = tmp_path / "dataset"
+        nirs = root / "sub-01" / "nirs"
+        nirs.mkdir(parents=True)
+        for acquisition in ("a", "b"):
+            stem = f"sub-01_task-tapping_acq-{acquisition}_run-01"
+            (nirs / f"{stem}_nirs.snirf").touch()
+            (nirs / f"{stem}_events.tsv").touch()
+
+        manifest = discover_dataset("fixture", tmp_path / "project", local_root=root)
+
+        assert len(manifest.subject_session_runs) == 2
+        for recording in manifest.subject_session_runs:
+            expected = recording.relative_path.removesuffix("_nirs.snirf") + "_events.tsv"
+            assert recording.events_path == expected
+            assert recording.events_uri == f"external-data://fixture/{expected}"
+
+    def test_discover_inherits_events_from_the_nearest_ancestor(self, tmp_path):
+        root = tmp_path / "dataset"
+        nirs = root / "sub-01" / "ses-01" / "nirs"
+        nirs.mkdir(parents=True)
+        (nirs / "sub-01_ses-01_task-tapping_nirs.snirf").touch()
+        (root / "task-tapping_events.tsv").touch()
+        (root / "sub-01" / "sub-01_task-tapping_events.tsv").touch()
+        func = nirs.with_name("func")
+        func.mkdir()
+        (func / "sub-01_ses-01_task-tapping_events.tsv").touch()
+
+        manifest = discover_dataset("fixture", tmp_path / "project", local_root=root)
+
+        assert manifest.subject_session_runs[0].events_path == "sub-01/sub-01_task-tapping_events.tsv"
+
+    def test_discover_rejects_multiple_applicable_events_at_one_level(self, tmp_path):
+        root = tmp_path / "dataset"
+        nirs = root / "sub-01" / "nirs"
+        nirs.mkdir(parents=True)
+        (nirs / "sub-01_task-tapping_acq-a_nirs.snirf").touch()
+        (nirs / "sub-01_task-tapping_acq-a_events.tsv").touch()
+        (nirs / "sub-01_task-tapping_events.tsv").touch()
+
+        with pytest.raises(ValueError, match="Ambiguous BIDS events for .*acq-a_nirs.snirf"):
+            discover_dataset("fixture", tmp_path / "project", local_root=root)
+
+    def test_discover_local_bids_nirs_tapping(self, tmp_path):
+        dataset_root = Path(__file__).resolve().parents[1] / BUILTIN_DATASETS["bids-nirs-tapping"].folder_name
+        if not dataset_root.is_dir():
+            pytest.skip("Private BIDS-NIRS-Tapping sample dataset is not included in the public release")
+        manifest = discover_dataset("bids-nirs-tapping", tmp_path)
         assert manifest.dataset_id == "bids-nirs-tapping"
         assert len([f for f in manifest.files if f.role == "raw_snirf"]) == 5
         assert len(manifest.subject_session_runs) == 5

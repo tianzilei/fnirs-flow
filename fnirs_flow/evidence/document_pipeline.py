@@ -67,14 +67,10 @@ class SourceVersion(BaseModel):
 
     @property
     def synthesis_eligible(self) -> bool:
-        return (
-            self.content_level
-            in {
-                ContentLevel.FULL_TEXT,
-                ContentLevel.SECTIONAL_FULL_TEXT,
-            }
-            and self.source_status == "active"
-        )
+        return self.content_level in {
+            ContentLevel.FULL_TEXT,
+            ContentLevel.SECTIONAL_FULL_TEXT,
+        } and self.source_status == "active"
 
 
 class StateTransition(BaseModel):
@@ -120,8 +116,7 @@ def validate_transition(old_state: PipelineState, new_state: PipelineState) -> N
     if old_state in {PipelineState.INVALIDATED, PipelineState.SNAPSHOT_PUBLISHED}:
         raise ValueError(f"invalid_evidence_state_transition:{old_state.value}:{new_state.value}")
     if new_state in {PipelineState.QUARANTINED, PipelineState.INVALIDATED} and old_state not in {
-        PipelineState.QUARANTINED,
-        PipelineState.INVALIDATED,
+        PipelineState.QUARANTINED, PipelineState.INVALIDATED,
     }:
         return
     if new_state not in _FORWARD.get(old_state, frozenset()):

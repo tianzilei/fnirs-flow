@@ -40,7 +40,6 @@ class TestActionAttempt:
 
     def test_invalid_status(self):
         import pytest
-
         with pytest.raises(Exception):
             ActionAttempt(attempt_id="a1", status="invalid")
 
@@ -100,7 +99,6 @@ class TestFailureStore:
         assert path.exists()
         assert path.name == "failure_manifest.json"
         import json
-
         data = json.loads(path.read_text(encoding="utf-8"))
         assert len(data) == 1
         assert data[0]["subject"] == "sub-01"
@@ -117,6 +115,5 @@ class TestFailureStore:
         path = store.write_json(tmp_path)
         assert path.exists()
         import json
-
         data = json.loads(path.read_text(encoding="utf-8"))
         assert data == []

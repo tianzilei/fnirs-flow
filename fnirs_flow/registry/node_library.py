@@ -233,7 +233,9 @@ class MethodAtomLibrary:
             else ExecutableTrustLevel.BUILTIN_MANAGED
         )
         security_status = (
-            SecurityStatus.QUARANTINED if template.origin == MethodAtomOrigin.IMPORTED else SecurityStatus.TRUSTED
+            SecurityStatus.QUARANTINED
+            if template.origin == MethodAtomOrigin.IMPORTED
+            else SecurityStatus.TRUSTED
         )
         template_snapshot, metadata = _portable_template_record(template)
         return FlowAtom(
@@ -259,7 +261,9 @@ class MethodAtomLibrary:
             execution_trust_level=execution_trust_level,
             security_status=security_status,
             capability_manifest=(
-                template.capability_manifest.model_copy(deep=True) if template.capability_manifest else None
+                template.capability_manifest.model_copy(deep=True)
+                if template.capability_manifest
+                else None
             ),
             readiness_status=readiness_status,
             metadata=metadata,
@@ -321,7 +325,8 @@ def discover_method_atom_templates(namespace: dict[str, Any]) -> list[MethodAtom
         previous_name = names_by_id.get(value.template_id)
         if previous_name is not None:
             raise ValueError(
-                f"Duplicate MethodAtom template id {value.template_id!r} declared as {previous_name} and {name}"
+                "Duplicate MethodAtom template id "
+                f"{value.template_id!r} declared as {previous_name} and {name}"
             )
         names_by_id[value.template_id] = name
         object_ids.add(id(value))

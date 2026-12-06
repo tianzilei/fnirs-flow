@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import csv
 import gzip
-import hashlib
 import json
 import platform
 import sys
@@ -14,9 +13,8 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any
 
-
-def _sha(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+from fnirs_flow.infrastructure.filesystem import sha256_file
+from fnirs_flow.infrastructure.portability import feature_freeze_identity_sha256
 
 
 def _write(path: Path, rows: Iterable[Mapping[str, Any]], fields: list[str] | None = None) -> Path:
@@ -142,10 +140,10 @@ def freeze_processed_hb_feature_artifacts(
         for p in root.rglob("*")
         if p.is_file() and not (p.name.startswith("feature_freeze_manifest") and p.suffix == ".json")
     )
-    hashes = {p.relative_to(root).as_posix(): _sha(p) for p in files}
+    hashes = {p.relative_to(root).as_posix(): sha256_file(p) for p in files}
 
     def digest(path):
-        return _sha(Path(path)) if path and Path(path).exists() else ""
+        return sha256_file(Path(path)) if path and Path(path).exists() else ""
 
     dependency_versions = {}
     for package in ("fnirs-flow", "numpy", "scipy", "scikit-learn", "pydantic"):
@@ -180,26 +178,14 @@ def freeze_processed_hb_feature_artifacts(
     }
     if not software_version or not git_commit:
         raise ValueError("software_version and git_commit are required for a freeze")
-    missing_hashes = [key for key in ("config_sha256", "input_manifest_sha256", "mapping_sha256") if not manifest[key]]
+    missing_hashes = [
+        key
+        for key in ("config_sha256", "input_manifest_sha256", "mapping_sha256")
+        if not manifest[key]
+    ]
     if missing_hashes:
         raise ValueError(f"freeze inputs are required and must exist: {', '.join(missing_hashes)}")
-    identity_fields = (
-        "software_version",
-        "git_commit",
-        "config_sha256",
-        "input_manifest_sha256",
-        "mapping_sha256",
-        "feature_table_sha256",
-        "qc_table_sha256",
-        "artifact_sha256",
-        "command",
-        "random_seed",
-        "approval_status",
-    )
-    identity_payload = {key: manifest[key] for key in identity_fields}
-    identity_sha256 = hashlib.sha256(
-        json.dumps(identity_payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-    ).hexdigest()
+    identity_sha256 = feature_freeze_identity_sha256(manifest)
     manifest["freeze_identity_sha256"] = identity_sha256
     target = root / (f"feature_freeze_manifest_{freeze_id}.json" if freeze_id else "feature_freeze_manifest.json")
     if target.exists() and not overwrite:

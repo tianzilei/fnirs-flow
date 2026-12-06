@@ -133,7 +133,7 @@ class TestQCMetrics:
         from fnirs_flow.adapters.mne_nirs_steps import detect_bad_channels
 
         data = np.random.randn(5, 100)
-        result = detect_bad_channels(data, fs=10.0)
+        result = detect_bad_channels(data)
         assert "bad_mask" in result
         assert "n_bad" in result
         assert result["n_bad"] >= 0
@@ -143,7 +143,7 @@ class TestQCMetrics:
 
         from fnirs_flow.adapters.mne_nirs_steps import detect_bad_channels
 
-        result = detect_bad_channels(np.array([[1.0, np.nan], [1.0, 1.0]]), fs=10.0)
+        result = detect_bad_channels(np.array([[1.0, np.nan], [1.0, 1.0]]))
         assert result["bad_mask"].tolist() == [True, True]
         assert result["n_bad"] == 2
 
@@ -154,7 +154,7 @@ class TestQCMetrics:
         from fnirs_flow.adapters.mne_nirs_steps import detect_bad_channels
 
         with pytest.raises(ValueError, match="one value per channel"):
-            detect_bad_channels(np.ones((2, 40)), sci_values=np.array([0.9]), fs=10.0)
+            detect_bad_channels(np.ones((2, 40)), sci_values=np.array([0.9]))
 
 
 # ============================================================================

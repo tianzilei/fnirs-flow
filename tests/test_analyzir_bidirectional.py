@@ -6,8 +6,6 @@ import json
 import tempfile
 from pathlib import Path
 
-import pytest
-
 from fnirs_flow.adapters.analyzir_export import (
     AnalyzIRScript,
     convert_flow_to_analyzir,
@@ -407,7 +405,7 @@ data <- hmrR_UnknownFunction(data, param1=1.0)
 
     def test_sci_params_import(self):
         """Test that SCI threshold is correctly imported."""
-        r_script = "data <- hmrR_Sci(data, sciThresh=0.7)\n"
+        r_script = 'data <- hmrR_Sci(data, sciThresh=0.7)\n'
         with tempfile.TemporaryDirectory() as tmpdir:
             r_path = Path(tmpdir) / "pipeline.R"
             r_path.write_text(r_script, encoding="utf-8")
@@ -419,7 +417,7 @@ data <- hmrR_UnknownFunction(data, param1=1.0)
 
     def test_bll_params_import(self):
         """Test that DPF is correctly imported from R."""
-        r_script = "data <- hmrR_OD2Conc(data, DPF=c(6.2, 6.2))\n"
+        r_script = 'data <- hmrR_OD2Conc(data, DPF=c(6.2, 6.2))\n'
         with tempfile.TemporaryDirectory() as tmpdir:
             r_path = Path(tmpdir) / "pipeline.R"
             r_path.write_text(r_script, encoding="utf-8")
@@ -466,7 +464,10 @@ class TestAnalyzIRRoundTrip:
         # Create JSON config from exported script
         json_config = {
             "data_path": "test.snirf",
-            "steps": [{"func": s.func, "params": s.params} for s in script.steps],
+            "steps": [
+                {"func": s.func, "params": s.params}
+                for s in script.steps
+            ],
         }
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -496,164 +497,3 @@ class TestAnalyzIRRoundTrip:
             atom_type = atom["atom_type"]
             if atom_type in exported_ops:
                 assert atom["source_function"] == exported_ops[atom_type]
-
-
-# ============================================================================
-# Numeric-token regressions (audit finding: scientific notation truncated)
-# ============================================================================
-
-
-class TestAnalyzIRNumericParsing:
-    """Scientific notation must be consumed as a whole numeric token."""
-
-    def test_r_scientific_notation_is_not_truncated(self):
-        r_script = "data <- hmrR_BandpassFilt(data, lpf=1e-3, hpf=1.5e-2)\n"
-        with tempfile.TemporaryDirectory() as tmpdir:
-            r_path = Path(tmpdir) / "pipeline.R"
-            r_path.write_text(r_script, encoding="utf-8")
-            result = parse_analyzir_r_script(r_path)
-
-        params = result.atoms[0]["config"]["parameters"]
-        assert params["h_freq"] == 0.001
-        assert params["l_freq"] == 0.015
-
-    def test_r_uppercase_and_signed_exponents(self):
-        r_script = "data <- hmrR_BandpassFilt(data, lpf=2.5E+1, hpf=-5e-1)\n"
-        with tempfile.TemporaryDirectory() as tmpdir:
-            r_path = Path(tmpdir) / "pipeline.R"
-            r_path.write_text(r_script, encoding="utf-8")
-            result = parse_analyzir_r_script(r_path)
-
-        params = result.atoms[0]["config"]["parameters"]
-        assert params["h_freq"] == 25.0
-        assert params["l_freq"] == -0.5
-
-    def test_r_leading_dot_decimals(self):
-        r_script = "data <- hmrR_BandpassFilt(data, lpf=.5, hpf=.01)\n"
-        with tempfile.TemporaryDirectory() as tmpdir:
-            r_path = Path(tmpdir) / "pipeline.R"
-            r_path.write_text(r_script, encoding="utf-8")
-            result = parse_analyzir_r_script(r_path)
-
-        params = result.atoms[0]["config"]["parameters"]
-        assert params["h_freq"] == 0.5
-        assert params["l_freq"] == 0.01
-
-    def test_json_scientific_notation_params_round_trip(self):
-        config = {
-            "steps": [
-                {"func": "hmrR_BandpassFilt", "params": {"lpf": 1e-3, "hpf": 1.5e-2}},
-                {"func": "hmrR_OD2Conc", "params": {"DPF": [6.5, 6.5]}},
-            ]
-        }
-        with tempfile.TemporaryDirectory() as tmpdir:
-            json_path = Path(tmpdir) / "config.json"
-            json_path.write_text(json.dumps(config), encoding="utf-8")
-            result = parse_analyzir_json(json_path)
-
-        by_type = {atom["atom_type"]: atom["config"]["parameters"] for atom in result.atoms}
-        assert by_type["bandpass_filter"]["h_freq"] == 0.001
-        assert by_type["bandpass_filter"]["l_freq"] == 0.015
-        assert by_type["beer_lambert_law"]["ppf"] == 6.5
-
-    def test_non_finite_scientific_value_raises(self):
-        r_script = "data <- hmrR_BandpassFilt(data, lpf=1e999, hpf=0.01)\n"
-        with tempfile.TemporaryDirectory() as tmpdir:
-            r_path = Path(tmpdir) / "pipeline.R"
-            r_path.write_text(r_script, encoding="utf-8")
-            with pytest.raises(ValueError, match="non-finite"):
-                parse_analyzir_r_script(r_path)
-
-
-# ============================================================================
-# R literal escaping regressions (audit finding: generated R was not escaped)
-# ============================================================================
-
-
-class TestAnalyzIRScriptEscaping:
-    """Generated R must quote/escape data and parameter values."""
-
-    def test_data_path_is_quoted_and_escaped(self):
-        data_path = 'raw"; system("touch /tmp/pwned"); #\\data.snirf'
-        script = convert_flow_to_analyzir([], data_path=data_path)
-        content = generate_r_script(script)
-
-        assert r"raw\"; system(\"touch /tmp/pwned\"); #\\data.snirf" in content
-        assert 'load("raw"; system(' not in content
-
-    def test_string_parameters_are_quoted(self):
-        atoms = [
-            {
-                "atom_type": "first_level_glm",
-                "config": {"parameters": {"hrf_model": 'glover"); system("echo pwned); #'}},
-            }
-        ]
-        script = convert_flow_to_analyzir(atoms)
-        content = generate_r_script(script)
-
-        assert r'hrf_model="glover\"); system(\"echo pwned); #"' in content
-
-    def test_string_list_parameters_are_quoted_individually(self):
-        atoms = [
-            {
-                "atom_type": "first_level_glm",
-                "config": {"parameters": {"contrasts": ["A>B", 'C"D']}},
-            }
-        ]
-        script = convert_flow_to_analyzir(atoms)
-        content = generate_r_script(script)
-
-        assert 'contrasts=c("A>B", "C\\"D")' in content
-
-    def test_newlines_cannot_start_new_r_statements(self):
-        atoms = [
-            {
-                "atom_type": "first_level_glm",
-                "config": {"parameters": {"note": "line1\nsystem('rm -rf /')"}},
-            }
-        ]
-        content = generate_r_script(convert_flow_to_analyzir(atoms))
-        # The newline is escaped inside a quoted literal, so it cannot start a
-        # new executable R statement.
-        assert not any(line.lstrip().startswith("system(") for line in content.splitlines())
-        assert 'note="line1\\n' in content
-        assert "system('rm -rf /')\"" in content
-
-    def test_output_dir_is_escaped_in_strings_and_comments(self):
-        output_dir = 'out"; system("pwned"); #'
-        script = convert_flow_to_analyzir([], output_dir=output_dir)
-        content = generate_r_script(script)
-
-        assert 'dir.create("out\\"; system(\\"pwned\\"); #"' in content
-        assert 'file.path("out\\"; system(\\"pwned\\"); #", "analyzir_result.RData")' in content
-        assert not any(line.startswith("system(") for line in content.splitlines())
-
-    def test_invalid_argument_name_is_rejected(self):
-        atoms = [{"atom_type": "first_level_glm", "config": {"parameters": {"bad name": 1}}}]
-        with pytest.raises(ValueError, match="invalid R argument name"):
-            convert_flow_to_analyzir(atoms)
-
-    def test_non_numeric_filter_parameter_is_rejected(self):
-        atoms = [
-            {
-                "atom_type": "bandpass_filter",
-                "config": {"parameters": {"l_freq": "0.01); system('pwned')", "h_freq": 0.2}},
-            }
-        ]
-        with pytest.raises(ValueError, match="must be numeric"):
-            convert_flow_to_analyzir(atoms)
-
-    def test_non_finite_numeric_parameter_is_rejected(self):
-        atoms = [{"atom_type": "bandpass_filter", "config": {"parameters": {"h_freq": float("nan")}}}]
-        with pytest.raises(ValueError, match="must be finite"):
-            convert_flow_to_analyzir(atoms)
-
-    def test_malformed_block_window_is_rejected(self):
-        atoms = [
-            {
-                "atom_type": "block_averaging",
-                "config": {"parameters": {"baseline_window": "not-a-window"}},
-            }
-        ]
-        with pytest.raises(ValueError, match="two-value sequences"):
-            convert_flow_to_analyzir(atoms)

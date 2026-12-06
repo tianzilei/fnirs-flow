@@ -122,7 +122,7 @@ def _provider_config(settings: dict[str, Any]) -> tuple[str, str, str, float, in
 
     temperature = _setting_number(settings, "temperature", 0.2)
     max_tokens = max(int(_setting_number(settings, "max_tokens", 4096)), 1024)
-    timeout = min(max(int(_setting_number(settings, "timeout_seconds", 60)), 1), 120)
+    timeout = max(int(_setting_number(settings, "timeout_seconds", 60)), 1)
     provider = str(settings.get("provider", "OpenAI compatible")).strip() or "OpenAI compatible"
     return api_key, base_url, model, temperature, max_tokens, timeout, provider
 
@@ -302,7 +302,9 @@ def generate_openai_compatible_flow(
             "messages": [
                 {
                     "role": "system",
-                    "content": ("You repair fnirs-flow FlowGraph JSON. Return only the corrected JSON object."),
+                    "content": (
+                        "You repair fnirs-flow FlowGraph JSON. Return only the corrected JSON object."
+                    ),
                 },
                 {
                     "role": "user",

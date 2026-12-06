@@ -6,6 +6,13 @@ from fnirs_flow.flow.models import FlowGraph
 from fnirs_flow.validation.models import RiskItem
 
 
+def schema_accepts(source: str, target: str) -> bool:
+    """A typed input must handle every alternative offered by its source."""
+    source_types = {member.strip() for member in source.split("|")}
+    target_types = {member.strip() for member in target.split("|")}
+    return source_types <= target_types
+
+
 def validate_adapters(flow: FlowGraph) -> list[RiskItem]:
     """Check adapter compatibility across edges. Returns list of RiskItems."""
     risks: list[RiskItem] = []
@@ -29,7 +36,7 @@ def validate_adapters(flow: FlowGraph) -> list[RiskItem]:
             has_bridge = False
             if edge.adapter_id:
                 adapter = adapter_map.get(edge.adapter_id)
-                if adapter and hasattr(adapter, "bridge_backends"):
+                if adapter and hasattr(adapter, 'bridge_backends'):
                     has_bridge = True
 
             if not has_bridge:
@@ -40,7 +47,10 @@ def validate_adapters(flow: FlowGraph) -> list[RiskItem]:
                         severity="fatal",
                         domain="adapter",
                         affected_object=f"edge:{edge.id}",
-                        message=(f"Mixed backend connection without bridge: {source_backend} -> {target_backend}"),
+                        message=(
+                            f"Mixed backend connection without bridge: "
+                            f"{source_backend} -> {target_backend}"
+                        ),
                         suggested_action="Add an adapter that bridges these backends or use the same backend",
                     )
                 )
@@ -80,7 +90,7 @@ def validate_adapters(flow: FlowGraph) -> list[RiskItem]:
             continue
 
         # Check if schemas match directly
-        if source_port.port_schema == target_port.port_schema:
+        if schema_accepts(source_port.port_schema, target_port.port_schema):
             continue
 
         # Check if an adapter is specified or can resolve

@@ -82,13 +82,8 @@ class DocumentSegment(BaseModel):
 
 
 def make_segment(
-    *,
-    source_version_id: str,
-    kind: SegmentKind,
-    raw_text: str,
-    locator: SegmentLocator,
-    parser_version: str,
-    parent_segment_id: str | None = None,
+    *, source_version_id: str, kind: SegmentKind, raw_text: str, locator: SegmentLocator,
+    parser_version: str, parent_segment_id: str | None = None,
 ) -> DocumentSegment:
     normalized = normalize_source_text(raw_text)
     raw_hash = hashlib.sha256(raw_text.encode()).hexdigest()
@@ -97,23 +92,17 @@ def make_segment(
         f"{source_version_id}\0{kind.value}\0{locator.model_dump_json()}\0{text_hash}".encode()
     ).hexdigest()
     return DocumentSegment(
-        segment_id=f"seg-{identity[:24]}",
-        source_version_id=source_version_id,
-        parent_segment_id=parent_segment_id,
-        kind=kind,
-        normalized_text=normalized,
-        raw_text_sha256=raw_hash,
-        normalized_text_sha256=text_hash,
-        locator=locator,
-        parser_version=parser_version,
-        status=SegmentStatus.EMPTY if not normalized else SegmentStatus.PENDING,
+        segment_id=f"seg-{identity[:24]}", source_version_id=source_version_id,
+        parent_segment_id=parent_segment_id, kind=kind, normalized_text=normalized,
+        raw_text_sha256=raw_hash, normalized_text_sha256=text_hash, locator=locator,
+        parser_version=parser_version, status=SegmentStatus.EMPTY if not normalized else SegmentStatus.PENDING,
     )
 
 
 def replay_locator(source_text: str, segment: DocumentSegment) -> str:
     """Recompute a locator and require both exact text and checksum equality."""
     normalized = normalize_source_text(source_text)
-    observed = normalized[segment.locator.char_start : segment.locator.char_end]
+    observed = normalized[segment.locator.char_start:segment.locator.char_end]
     if hashlib.sha256(observed.encode()).hexdigest() != segment.normalized_text_sha256:
         raise ValueError("locator_text_hash_mismatch")
     if observed != segment.normalized_text:

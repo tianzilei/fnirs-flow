@@ -23,6 +23,10 @@ def main() -> None:
     match = re.search(r'(?:src|href)="(/assets/[^"]+)', root.text)
     assert match and client.get(match.group(1)).status_code == 200
     assert load_literature_method_atom_templates()
+    for example in client.get("/api/example-flows").json():
+        response = client.get(f"/api/example-flows/{example['id']}")
+        assert response.status_code == 200, (example["id"], response.text)
+        assert response.json()["flow_id"]
 
 
 if __name__ == "__main__":

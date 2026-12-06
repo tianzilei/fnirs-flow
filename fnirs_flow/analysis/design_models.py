@@ -8,6 +8,9 @@ from typing import Any, Protocol
 
 import numpy as np
 
+from fnirs_flow.analysis.hrf import canonical_hrf
+from fnirs_flow.analysis.numerics import design_rank_and_condition
+
 
 @dataclass(frozen=True)
 class DesignBundle:
@@ -83,7 +86,7 @@ def drift_columns(timestamps_s: np.ndarray, order: int) -> tuple[list[np.ndarray
     if not np.isfinite(span) or span <= 0:
         raise ValueError("drift regressors require a strictly increasing time axis")
     u = (t - (t[0] + t[-1]) / 2.0) / span
-    return [u**power for power in range(1, order + 1)], [f"drift_{power}" for power in range(1, order + 1)]
+    return [u ** power for power in range(1, order + 1)], [f"drift_{power}" for power in range(1, order + 1)]
 
 
 def _bundle(
@@ -98,11 +101,15 @@ def _bundle(
 ) -> DesignBundle:
     matrix = np.asarray(matrix, dtype=float)
     canonical_matrix = np.ascontiguousarray(matrix, dtype="<f8")
+    hash_parameters = dict(design_parameters)
+    # Legacy hashes omitted the default of no polynomial drift.
+    if hash_parameters.get("drift_order") == 0:
+        hash_parameters.pop("drift_order")
     payload: dict[str, object] = {
         "basis_implementation_version": DESIGN_IMPLEMENTATION_VERSION,
         "contrast_definitions": [],
         "contrast_input_sha256": "",
-        "design_parameters": design_parameters,
+        "design_parameters": hash_parameters,
         "effective_events": _canonical_events(events),
         "matrix": {
             "dtype": "float64-le",
@@ -115,7 +122,7 @@ def _bundle(
         "regularized_time_axis": _time_axis_summary(timestamps_s),
     }
     digest = _design_digest(payload)
-    rank = int(np.linalg.matrix_rank(matrix))
+    rank, condition_number = design_rank_and_condition(matrix)
     nonestimable = tuple(names) if rank < matrix.shape[1] else ()
     return DesignBundle(
         model_id,
@@ -123,7 +130,7 @@ def _bundle(
         tuple(names),
         digest,
         rank,
-        float(np.linalg.cond(matrix)) if matrix.size else float("inf"),
+        condition_number,
         matrix.shape[0] - rank,
         dict(diagnostics or {}),
         "confirmatory",
@@ -171,12 +178,10 @@ def compile_condition_glm(
     hrf_model: str = "glover",
     drift_order: int = 0,
 ) -> DesignBundle:
-    from fnirs_flow.adapters.mne_nirs_analysis import _canonical_hrf
-
     t = np.asarray(timestamps_s, dtype=float)
     dt = float(np.median(np.diff(t)))
     sfreq = 1 / dt
-    hrf = _canonical_hrf(sfreq, hrf_model)
+    hrf = canonical_hrf(sfreq, hrf_model)
     cols: list[np.ndarray] = []
     names: list[str] = []
     selected = [e for e in events if getattr(e, "event_eligible", True) and not getattr(e, "duplicate_of_window", "")]
@@ -269,9 +274,7 @@ def compile_event_order_glm(
     for e in selected:
         stim += ((t >= e.onset) & (t < e.onset + e.duration)).astype(float)
     dt = float(np.median(np.diff(t)))
-    from fnirs_flow.adapters.mne_nirs_analysis import _canonical_hrf
-
-    hrf = _canonical_hrf(1 / dt, "glover")
+    hrf = canonical_hrf(1 / dt, "glover")
     main = np.convolve(stim, hrf, mode="full")[: len(t)]
     cols.extend([main, np.gradient(main)])
     names.extend(["events__canonical", "events__temporal_derivative"])

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -161,6 +164,46 @@ class TestCrossProcessLock:
         assert holder.operation == "new"
         lock.release()
 
+    def test_fresh_legacy_lock_is_preserved(self, tmp_path: Path) -> None:
+        lock_path = tmp_path / "shared.lock"
+        legacy_holder = '{"operation": "old"}'
+        lock_path.write_text(legacy_holder, encoding="utf-8")
+        contender = CrossProcessLock(lock_path)
+        with pytest.raises(ProjectLockTimeoutError):
+            contender.acquire("new", timeout=0.1)
+        contender.release()
+        assert lock_path.read_text(encoding="utf-8") == legacy_holder
+
+    def test_process_exit_releases_project_ownership_immediately(self, tmp_path: Path) -> None:
+        lock_path = tmp_path / "shared.lock"
+        child_code = """
+import sys
+import time
+from pathlib import Path
+from fnirs_flow.infrastructure.concurrency import CrossProcessLock
+
+lock = CrossProcessLock(Path(sys.argv[1]))
+lock.acquire('child')
+time.sleep(60)
+"""
+        child = subprocess.Popen([sys.executable, "-B", "-c", child_code, str(lock_path)])
+        contender = CrossProcessLock(lock_path)
+        try:
+            deadline = time.monotonic() + 10
+            while contender.read_holder() is None and child.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.02)
+            assert (contender.read_holder() or {}).get("pid") == child.pid
+            with pytest.raises(ProjectLockTimeoutError):
+                contender.acquire("overlap", timeout=0.1)
+            child.kill()
+            child.wait(timeout=5)
+            assert contender.acquire("recovery", timeout=0.5).operation == "recovery"
+        finally:
+            contender.release()
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=5)
+
     def test_context_manager(self, tmp_path: Path) -> None:
         lock_path = tmp_path / "test.lock"
         lock = CrossProcessLock(lock_path)
@@ -231,6 +274,48 @@ class TestProjectLockRegistry:
 
 
 class TestStagingRecovery:
+    def test_store_start_does_not_remove_a_live_transaction(self, tmp_path: Path) -> None:
+        store = ProjectStore(tmp_path)
+        project = store.create("Concurrent startup")
+        with ProjectTransaction(store, project.id, reason="archive_run") as tx:
+            pending = tx.output_dir / "receipt.json"
+            pending.write_text('{"verified":true}', encoding="utf-8")
+            ProjectStore(tmp_path)
+            assert pending.is_file()
+            tx.commit()
+        assert (store.get_committed_output_dir(project.id) / "receipt.json").is_file()
+
+    def test_stale_store_writer_preserves_another_instances_committed_metadata(self, tmp_path: Path) -> None:
+        first = ProjectStore(tmp_path)
+        project = first.create("Shared metadata")
+        second = ProjectStore(tmp_path)
+        assert second.ensure_project_loaded(project.id)
+        with ProjectTransaction(first, project.id, reason="first_instance") as tx:
+            first.update_state(project.id, from_first="preserved")
+            tx.commit()
+        second.get(project.id)
+        with ProjectTransaction(second, project.id, reason="second_instance") as tx:
+            second.update_state(project.id, from_second="preserved")
+            tx.commit()
+        saved = ProjectStore(tmp_path)
+        assert saved.ensure_project_loaded(project.id)
+        assert saved._projects[project.id]["state"] == {"from_first": "preserved", "from_second": "preserved"}
+
+    def test_staging_recovery_respects_a_cross_process_lock(self, tmp_path: Path) -> None:
+        staging = tmp_path / ".staging"
+        live = staging / "project-with-hyphens-active"
+        gone = staging / "other-project-stale"
+        live.mkdir(parents=True)
+        gone.mkdir()
+        lock = CrossProcessLock(tmp_path / ".locks" / "project-with-hyphens.lock")
+        lock.acquire("archive_run")
+        try:
+            assert recover_staging_directories(staging) == 1
+            assert live.is_dir()
+            assert not gone.exists()
+        finally:
+            lock.release()
+
     def test_recover_removes_staging_dirs(self, tmp_path: Path) -> None:
         staging_root = tmp_path / ".staging"
         (staging_root / "proj1-abc").mkdir(parents=True)
@@ -260,7 +345,35 @@ class TestStagingRecovery:
 
 
 class TestProjectTransaction:
-    def test_commit_increments_revision(self, store: ProjectStore, project) -> None:
+    @pytest.mark.parametrize("operation", ["validate", "snapshot", "save_draft"])
+    def test_project_mutations_use_the_latest_committed_flow(self, store, project, operation):
+        from fnirs_flow.application.project_use_cases import validate_project_flow
+
+        project_id = project.id
+        store.update_flow(project_id, {"flow_id": "old", "nodes": [], "edges": []})
+        observer = ProjectStore(store._base_dir)
+        assert observer.get_flow(project_id)["flow_id"] == "old"
+        store.update_flow(project_id, {"flow_id": "new", "nodes": [], "edges": []})
+
+        if operation == "validate":
+            assert validate_project_flow(observer, project_id).is_valid
+        elif operation == "snapshot":
+            assert observer.create_snapshot(project_id) is not None
+        else:
+            assert observer.save_draft(project_id, {"flow_id": "draft"})
+
+        saved = ProjectStore(store._base_dir)
+        assert saved.get_flow(project_id)["flow_id"] == "new"
+        if operation == "validate":
+            assert saved._projects[project_id]["state"]["validated_flow"]["flow_id"] == "new"
+        elif operation == "snapshot":
+            assert [snapshot["flow"]["flow_id"] for snapshot in saved.get_project_snapshots(project_id)] == ["new"]
+        else:
+            assert saved.get_draft(project_id) == {"flow_id": "draft"}
+
+    def test_commit_increments_revision(
+        self, store: ProjectStore, project
+    ) -> None:
         pid = project.id
         initial_rev = project.revision
 
@@ -274,7 +387,9 @@ class TestProjectTransaction:
         assert updated is not None
         assert updated.revision == initial_rev + 1
 
-    def test_abort_preserves_original(self, store: ProjectStore, project) -> None:
+    def test_abort_preserves_original(
+        self, store: ProjectStore, project
+    ) -> None:
         pid = project.id
         initial_rev = project.revision
         original_dir = store.get_output_dir(pid)
@@ -299,14 +414,19 @@ class TestProjectTransaction:
         with ProjectTransaction(store, pid, reason="test_isolation") as tx:
             staging_file = tx.output_dir / "staging_only.txt"
             staging_file.write_text("in staging")
-            # Should not be visible in original workspace
-            assert not (original_dir / "staging_only.txt").exists()
+            assert store.get_output_dir(pid) == tx.output_dir
+            with ThreadPoolExecutor(max_workers=1) as readers:
+                assert readers.submit(store.get_output_dir, pid).result(timeout=3) == original_dir
+                assert not (original_dir / "staging_only.txt").exists()
             tx.commit()
+            assert store.get_output_dir(pid) == original_dir
 
         # After commit, the file should be in the workspace
         assert (original_dir / "staging_only.txt").exists()
 
-    def test_revision_conflict_on_stale_write(self, store: ProjectStore, project) -> None:
+    def test_revision_conflict_on_stale_write(
+        self, store: ProjectStore, project
+    ) -> None:
         pid = project.id
 
         # First transaction increments revision
@@ -315,13 +435,17 @@ class TestProjectTransaction:
 
         # Second transaction with stale revision should fail
         with pytest.raises(ProjectRevisionConflictError) as exc_info:
-            with ProjectTransaction(store, pid, reason="stale", base_revision=0) as tx:
+            with ProjectTransaction(
+                store, pid, reason="stale", base_revision=0
+            ) as tx:
                 tx.commit()
 
         assert exc_info.value.current_revision > 0
         assert exc_info.value.requested_revision == 0
 
-    def test_no_revision_check_when_none(self, store: ProjectStore, project) -> None:
+    def test_no_revision_check_when_none(
+        self, store: ProjectStore, project
+    ) -> None:
         pid = project.id
 
         # Should not raise when base_revision is None
@@ -332,7 +456,9 @@ class TestProjectTransaction:
         assert updated is not None
         assert updated.revision > 0
 
-    def test_lock_released_after_exception(self, store: ProjectStore, project) -> None:
+    def test_lock_released_after_exception(
+        self, store: ProjectStore, project
+    ) -> None:
         pid = project.id
 
         try:
@@ -345,7 +471,9 @@ class TestProjectTransaction:
         with ProjectTransaction(store, pid, reason="after_fail") as tx:
             tx.commit()
 
-    def test_output_dir_proxies_to_staging(self, store: ProjectStore, project) -> None:
+    def test_output_dir_proxies_to_staging(
+        self, store: ProjectStore, project
+    ) -> None:
         pid = project.id
 
         with ProjectTransaction(store, pid, reason="proxy_test") as tx:
@@ -354,7 +482,9 @@ class TestProjectTransaction:
             assert str(tx.output_dir) == str(outdir)
             tx.commit()
 
-    def test_persist_skipped_during_transaction(self, store: ProjectStore, project) -> None:
+    def test_persist_skipped_during_transaction(
+        self, store: ProjectStore, project
+    ) -> None:
         pid = project.id
 
         with ProjectTransaction(store, pid, reason="persist_skip") as tx:
@@ -364,7 +494,9 @@ class TestProjectTransaction:
             assert store._projects[pid]["state"]["test_key"] == "test_value"
             tx.commit()
 
-    def test_concurrent_compile_and_execute_blocked(self, store: ProjectStore, project) -> None:
+    def test_concurrent_compile_and_execute_blocked(
+        self, store: ProjectStore, project
+    ) -> None:
         pid = project.id
         error_event = threading.Event()
         entered = threading.Event()
@@ -372,7 +504,9 @@ class TestProjectTransaction:
         def try_compile() -> None:
             entered.wait(timeout=2.0)
             try:
-                with ProjectTransaction(store, pid, reason="compile", lock_timeout=0.5) as tx:
+                with ProjectTransaction(
+                    store, pid, reason="compile", lock_timeout=0.5
+                ) as tx:
                     tx.commit()
             except ProjectLockTimeoutError:
                 error_event.set()
@@ -392,21 +526,20 @@ class TestProjectTransaction:
 
 
 class TestCompileInTransaction:
-    def test_compile_creates_compiled_dir(self, store: ProjectStore, project) -> None:
+    def test_compile_creates_compiled_dir(
+        self, store: ProjectStore, project
+    ) -> None:
         from fnirs_flow.api.projects import compile_project_flow
 
         pid = project.id
         # Save a minimal flow
-        store.update_flow(
-            pid,
-            {
-                "schema_version": "0.3.0",
-                "flow_id": "test-flow",
-                "name": "Test Flow",
-                "nodes": [],
-                "edges": [],
-            },
-        )
+        store.update_flow(pid, {
+            "schema_version": "0.3.0",
+            "flow_id": "test-flow",
+            "name": "Test Flow",
+            "nodes": [],
+            "edges": [],
+        })
 
         result = compile_project_flow(store, pid)
         assert result is not None
@@ -416,6 +549,29 @@ class TestCompileInTransaction:
         compiled_dir = store.get_output_dir(pid) / "compiled"
         assert compiled_dir.exists()
         assert (compiled_dir / "plan.json").exists()
+
+    def test_compile_result_reads_one_committed_revision(self, store: ProjectStore, project) -> None:
+        from fnirs_flow.application.flow_use_cases import (
+            compile_project_flow,
+            compile_project_flow_to_staging,
+            load_project_compile_result,
+        )
+
+        project_id = project.id
+        store.update_flow(project_id, {"flow_id": "committed", "flow_atoms": [], "edges": []})
+        committed = compile_project_flow(store, project_id)
+        assert committed is not None
+
+        with store.write_transaction(project_id, "edit_and_compile", base_revision=committed.revision) as tx:
+            store.update_flow(project_id, {"flow_id": "staged", "flow_atoms": [], "edges": []})
+            assert compile_project_flow_to_staging(store, project_id, tx.output_dir) is not None
+            assert load_project_compile_result(store, project_id) == committed
+            published_revision = int(tx.commit()["revision"])
+
+        published = load_project_compile_result(store, project_id)
+        assert published is not None
+        assert published.flow_id == "staged"
+        assert published.revision == published_revision == committed.revision + 1
 
 
 # ---------------------------------------------------------------------------
@@ -430,7 +586,9 @@ class TestBackwardCompatibility:
         assert proj.name == "new-project"
         assert proj.revision == 1
 
-    def test_update_flow_non_transactional(self, store: ProjectStore, project) -> None:
+    def test_update_flow_non_transactional(
+        self, store: ProjectStore, project
+    ) -> None:
         """update_flow() should work without transactions."""
         pid = project.id
         result = store.update_flow(pid, {"flow_id": "test"})
@@ -440,7 +598,9 @@ class TestBackwardCompatibility:
         assert proj is not None
         assert proj.flow_id == "test"
 
-    def test_commit_project_skips_during_transaction(self, store: ProjectStore, project) -> None:
+    def test_commit_project_skips_during_transaction(
+        self, store: ProjectStore, project
+    ) -> None:
         """commit_project() should be a no-op during active transaction."""
         pid = project.id
 

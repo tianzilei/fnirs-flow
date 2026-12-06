@@ -16,7 +16,7 @@ from typing import Any, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from fnirs_flow.history.canonical import canonical_json_bytes
+from fnirs_flow.infrastructure.canonical_json import canonical_json_bytes
 
 from .contracts import (
     EVIDENCE_ADMISSION_RULES_VERSION,
@@ -103,26 +103,22 @@ def _process_lock(path: Path):
     try:
         if os.name == "nt":
             import msvcrt
-
             handle.seek(0)
             windows_locking = cast(Any, msvcrt)
             windows_locking.locking(handle.fileno(), windows_locking.LK_LOCK, 1)
         else:
             import fcntl  # type: ignore[import-not-found]
-
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX)  # type: ignore[attr-defined]
         yield
     finally:
         try:
             if os.name == "nt":
                 import msvcrt
-
                 handle.seek(0)
                 windows_locking = cast(Any, msvcrt)
                 windows_locking.locking(handle.fileno(), windows_locking.LK_UNLCK, 1)
             else:
                 import fcntl  # type: ignore[import-not-found]
-
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)  # type: ignore[attr-defined]
         finally:
             handle.close()
@@ -213,16 +209,10 @@ class VersionedEvidenceStore:
         self.current_path = self.root / "current_snapshot.json"
         self.lock_path = self.root / ".store.lock"
         self._lock = RLock()
-        self._events_cache: tuple[tuple[int, int], tuple[EvidenceEvent, ...]] | None = None
 
     def events(self) -> list[EvidenceEvent]:
-        try:
-            stat = self.events_path.stat()
-        except FileNotFoundError:
+        if not self.events_path.exists():
             return []
-        cache_key = (stat.st_mtime_ns, stat.st_size)
-        if self._events_cache is not None and self._events_cache[0] == cache_key:
-            return list(self._events_cache[1])
         events: list[EvidenceEvent] = []
         previous: str | None = None
         with self.events_path.open(encoding="utf-8") as handle:
@@ -236,7 +226,6 @@ class VersionedEvidenceStore:
                     raise ValueError(f"Evidence event hash chain invalid at line {line_number}")
                 previous = event.event_sha256
                 events.append(event)
-        self._events_cache = (cache_key, tuple(events))
         return events
 
     def latest_versions(self) -> dict[tuple[EvidenceObjectType, str], int]:
@@ -304,7 +293,6 @@ class VersionedEvidenceStore:
                 handle.flush()
                 os.fsync(handle.fileno())
             os.replace(temporary, self.events_path)
-            self._events_cache = None
             return tuple(additions)
 
     def tombstone(
@@ -380,10 +368,8 @@ class VersionedEvidenceStore:
                 payload = item["payload"]
                 if payload.get("automated", False):
                     required = (
-                        "proposal_ids",
-                        "deterministic_verification_id",
-                        "semantic_verification_id",
-                        "admission_run_id",
+                        "proposal_ids", "deterministic_verification_id",
+                        "semantic_verification_id", "admission_run_id",
                     )
                     for field in required:
                         if not payload.get(field):
@@ -543,8 +529,7 @@ class VersionedEvidenceStore:
             self._atomic_json(self.current_path, manifest.model_dump(mode="json"))
             audit_path = self.root / "snapshot_pointer_events.jsonl"
             audit = {
-                "reason": reason,
-                "snapshot_id": snapshot_id,
+                "reason": reason, "snapshot_id": snapshot_id,
                 "manifest_sha256": manifest.manifest_sha256,
                 "occurred_at": datetime.now(timezone.utc).isoformat(),
             }

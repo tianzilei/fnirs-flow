@@ -12,6 +12,21 @@ from fnirs_flow.api.projects import ProjectStore
 
 
 class TestHistoryIntegration:
+    def test_unchecked_out_branch_survives_workspace_loss(self, tmp_path):
+        store = ProjectStore(tmp_path)
+        project_id = store.create("Branch durability").id
+        store.update_flow(project_id, {"flow_id": "shared", "nodes": [], "edges": []})
+        root = store.initialize_design_history(project_id)
+        store.create_design_branch(project_id, "experiment")
+        shutil.rmtree(store._bundles.workspace_path(project_id))
+
+        reopened = ProjectStore(tmp_path)
+        assert {branch["name"] for branch in reopened.list_design_branches(project_id)} == {"main", "experiment"}
+        assert reopened.get_design_head(project_id)["commit_id"] == root
+        reopened.delete_design_branch(project_id, "experiment")
+        shutil.rmtree(reopened._bundles.workspace_path(project_id))
+        assert [branch["name"] for branch in ProjectStore(tmp_path).list_design_branches(project_id)] == ["main"]
+
     def test_initialize_and_commit(self, tmp_path):
         store = ProjectStore(tmp_path)
         project = store.create("History Test")
@@ -194,7 +209,6 @@ class TestHistoryIntegration:
 
         # The bundle should verify without errors
         from fnirs_flow.api.project_bundle import ProjectBundleManager
-
         manager = ProjectBundleManager(tmp_path)
         manifest = manager.verify(manager.bundle_path(pid), expected_project_id=pid)
         assert manifest is not None
@@ -298,7 +312,6 @@ class TestHistoryIntegration:
 
         # Verify the bundle is valid before corruption
         from fnirs_flow.api.project_bundle import ProjectBundleManager
-
         manager = ProjectBundleManager(tmp_path)
         bundle = tmp_path / f"{pid}.fnirsflow"
         manifest = manager.verify(bundle, expected_project_id=pid)
@@ -306,7 +319,6 @@ class TestHistoryIntegration:
 
         # Verify history files are in the bundle
         import zipfile
-
         with zipfile.ZipFile(bundle) as archive:
             names = set(archive.namelist())
             assert "history/state.json" in names
@@ -327,7 +339,9 @@ class TestHistoryIntegration:
         root_id = store.initialize_design_history(pid)
 
         # Start a transaction with expected HEAD
-        with ProjectTransaction(store, pid, reason="test", expected_head_commit_id=root_id):
+        shutil.rmtree(store._bundles.workspace_path(pid))
+        reopened = ProjectStore(tmp_path)
+        with ProjectTransaction(reopened, pid, reason="test", expected_head_commit_id=root_id):
             # HEAD hasn't changed, so this should work
             pass
 
@@ -370,7 +384,6 @@ class TestHistoryPhase4Acceptance:
 
         # Verify the bundle
         from fnirs_flow.api.project_bundle import ProjectBundleManager
-
         manager = ProjectBundleManager(tmp_path)
         manifest = manager.verify(bundle_path, expected_project_id=pid)
         assert manifest is not None

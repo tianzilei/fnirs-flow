@@ -19,12 +19,13 @@ from fnirs_flow.api.models import (
     ProjectDataFolderList,
 )
 from fnirs_flow.api.router_dependencies import bind_router_context, current_service, current_store
-from fnirs_flow.application.project_use_cases import (
+from fnirs_flow.application.data_use_cases import (
     import_project_participant_table,
     list_project_data_folders,
     load_project_discover_result,
     resolve_project_data_path,
 )
+from fnirs_flow.application.flow_use_cases import load_example_flow
 from fnirs_flow.data.registry import DatasetRegistry
 
 router = APIRouter(dependencies=[Depends(bind_router_context)])
@@ -107,10 +108,7 @@ async def get_example_flow_endpoint(example_id: str) -> dict[str, Any]:
     if "flow" in spec:
         return cast(dict[str, Any], spec["flow"])
     try:
-        return cast(
-            dict[str, Any],
-            json.loads((Path(__file__).resolve().parents[3] / spec["path"]).read_text(encoding="utf-8")),
-        )
+        return load_example_flow(spec["path"].name)
     except (OSError, json.JSONDecodeError) as exc:
         raise HTTPException(status_code=500, detail="Example flow could not be loaded") from exc
 
@@ -141,16 +139,7 @@ async def discover_data_endpoint(
             data_path=data_path,
             base_revision=base_revision,
         )
-    except FileNotFoundError as exc:
-        raise api_error(
-            404,
-            "DATA_FOLDER_NOT_FOUND",
-            str(exc),
-            "discovery",
-            recoverable=True,
-            suggested_action="Select an existing data folder or register the dataset again",
-        ) from exc
-    except KeyError as exc:
+    except ValueError as exc:
         raise api_error(
             404,
             "DATASET_NOT_FOUND",
@@ -159,26 +148,7 @@ async def discover_data_endpoint(
             recoverable=True,
             suggested_action="Choose a registered dataset ID",
         ) from exc
-    except ValueError as exc:
-        message = str(exc)
-        if "Missing frozen processed-Hb inputs" in message:
-            raise api_error(
-                404,
-                "DATA_FILES_MISSING",
-                message,
-                "discovery",
-                recoverable=True,
-                suggested_action="Restore the required frozen input files",
-            ) from exc
-        raise api_error(
-            422,
-            "INVALID_DATA_PATH",
-            message,
-            "discovery",
-            recoverable=True,
-            suggested_action="Use a project-relative path without '..' or absolute prefixes",
-        ) from exc
-    except (OSError, RuntimeError) as exc:
+    except (OSError, KeyError, RuntimeError) as exc:
         raise api_error(
             500,
             "DATA_DISCOVERY_FAILED",

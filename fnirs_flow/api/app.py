@@ -13,13 +13,13 @@ from fastapi import FastAPI, HTTPException
 import fnirs_flow
 from fnirs_flow.api.error_responses import register_exception_handlers
 from fnirs_flow.api.middleware import configure_http_middleware
-from fnirs_flow.api.project_use_cases import APIProjectUseCases
 from fnirs_flow.api.routers.ai import router as ai_router
 from fnirs_flow.api.routers.dependencies import router as dependencies_router
 from fnirs_flow.api.routers.diagnostics import router as diagnostics_router
 from fnirs_flow.api.routers.discovery import router as discovery_router
 from fnirs_flow.api.routers.evidence_automation import router as evidence_automation_router
 from fnirs_flow.api.routers.execution import router as execution_router
+from fnirs_flow.api.routers.guided_task import router as guided_task_router
 from fnirs_flow.api.routers.history import router as history_router
 from fnirs_flow.api.routers.packages import router as packages_router
 from fnirs_flow.api.routers.progress import (
@@ -36,8 +36,9 @@ from fnirs_flow.api.routers.recommendations import router as recommendations_rou
 from fnirs_flow.api.routers.registry import router as registry_router
 from fnirs_flow.api.routers.results import router as results_router
 from fnirs_flow.api.static import router as static_router
-from fnirs_flow.application import ProjectApplicationService
-from fnirs_flow.application.project_use_cases import ProjectStore, validate_project_execution
+from fnirs_flow.application.execution_use_cases import validate_project_execution
+from fnirs_flow.application.project_service import ProjectApplicationService
+from fnirs_flow.infrastructure.project_store import ProjectStore
 from fnirs_flow.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -66,11 +67,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logging.getLogger(__name__).debug("Lock registry already initialized with different lock_dir")
 
     yield
-    # Stop background execution jobs; queued work is cancelled and running
-    # workers observe their cancel events before committing.
-    job_manager = globals().get("_job_manager")
-    if job_manager is not None:
-        job_manager.shutdown(wait=False)
+    # Shutdown (nothing to do)
 
 
 app = FastAPI(
@@ -87,12 +84,15 @@ app.state.store_provider = lambda: get_store()
 app.state.service_provider = lambda: get_project_service()
 app.state.job_manager_provider = lambda: get_job_manager()
 app.state.validation_provider = lambda store, project_id: validate_project_execution(store, project_id)
-app.state.path_resolver = lambda value, project_id, label: _resolve_allowed_local_file(value, project_id, label=label)
+app.state.path_resolver = lambda value, project_id, label: _resolve_allowed_local_file(
+    value, project_id, label=label
+)
 app.include_router(registry_router)
 app.include_router(progress_router)
 app.include_router(diagnostics_router)
 app.include_router(dependencies_router)
 app.include_router(history_router)
+app.include_router(guided_task_router)
 app.include_router(packages_router)
 app.include_router(discovery_router)
 app.include_router(projects_router)
@@ -123,7 +123,7 @@ def get_store() -> ProjectStore:
 
 def get_project_service() -> ProjectApplicationService:
     """Return the application facade for project-level use cases."""
-    return ProjectApplicationService(get_store(), APIProjectUseCases())
+    return ProjectApplicationService.for_repository(get_store())
 
 
 def get_job_manager():
@@ -160,7 +160,7 @@ def _local_path_roots(project_id: str) -> list[Path]:
     project_data_root = store.get_project_data_root(project_id)
     if project_data_root:
         roots.append(Path(project_data_root).expanduser().resolve())
-    roots.extend(path.resolve() for path in store.list_dataset_bindings().values())
+    roots.extend(path.resolve() for path in store.list_dataset_bindings(project_id=project_id).values())
     roots.extend(_configured_allowed_roots())
     return roots
 

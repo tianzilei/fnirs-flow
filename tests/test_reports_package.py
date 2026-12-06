@@ -156,7 +156,9 @@ class TestPackageExportImport:
         result = import_package(package, imported)
         imported_plan = json.loads((imported / "plan.json").read_text(encoding="utf-8"))
         imported_flow = json.loads((imported / "flow.json").read_text(encoding="utf-8"))
-        imported_manifest = json.loads((imported / "method_atom_manifest.json").read_text(encoding="utf-8"))
+        imported_manifest = json.loads(
+            (imported / "method_atom_manifest.json").read_text(encoding="utf-8")
+        )
         assert result["quarantined_atoms"] == ["local-1"]
         assert imported_plan["preprocessing_atoms"][0]["security_status"] == "quarantined"
         assert imported_flow["flow_atoms"][0]["security_status"] == "quarantined"
@@ -191,7 +193,7 @@ class TestPackageExportImport:
             archive.writestr("plan.json", "{}")
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", UserWarning)
-                archive.writestr("plan.json", '{"duplicate": true}')
+                archive.writestr("plan.json", "{\"duplicate\": true}")
             archive.writestr("execution_dag.json", "{}")
 
         with pytest.raises(ValueError, match="duplicate paths"):
@@ -265,7 +267,9 @@ class TestPackageExportImport:
         assert manifest["access_instructions"] == (
             "Bind external-data://portable-dataset/ to a local dataset directory before rerunning."
         )
-        assert manifest["subject_session_runs"][0]["path"] == ("external-data://portable-dataset/sub-01/nirs/run.snirf")
+        assert manifest["subject_session_runs"][0]["path"] == (
+            "external-data://portable-dataset/sub-01/nirs/run.snirf"
+        )
         assert str(old_root) not in serialized
 
     def test_export_sanitizes_legacy_artifact_and_provenance_paths(self, tmp_path):

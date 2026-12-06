@@ -63,18 +63,12 @@ class TestChannelQCReport:
         report = ChannelQCReport(channel="S1_D1")
         report.metrics = [
             QCMetricResult(
-                metric_name="sci",
-                channel="S1_D1",
-                value=0.5,
-                threshold=0.8,
-                status="fail",
+                metric_name="sci", channel="S1_D1",
+                value=0.5, threshold=0.8, status="fail",
             ),
             QCMetricResult(
-                metric_name="cv",
-                channel="S1_D1",
-                value=0.1,
-                threshold=0.15,
-                status="pass",
+                metric_name="cv", channel="S1_D1",
+                value=0.1, threshold=0.15, status="pass",
             ),
         ]
         report.update_overall()
@@ -84,18 +78,12 @@ class TestChannelQCReport:
         report = ChannelQCReport(channel="S1_D1")
         report.metrics = [
             QCMetricResult(
-                metric_name="sci",
-                channel="S1_D1",
-                value=0.7,
-                threshold=0.8,
-                status="warn",
+                metric_name="sci", channel="S1_D1",
+                value=0.7, threshold=0.8, status="warn",
             ),
             QCMetricResult(
-                metric_name="cv",
-                channel="S1_D1",
-                value=0.1,
-                threshold=0.15,
-                status="pass",
+                metric_name="cv", channel="S1_D1",
+                value=0.1, threshold=0.15, status="pass",
             ),
         ]
         report.update_overall()
@@ -105,11 +93,8 @@ class TestChannelQCReport:
         report = ChannelQCReport(channel="S1_D1")
         report.metrics = [
             QCMetricResult(
-                metric_name="sci",
-                channel="S1_D1",
-                value=0.9,
-                threshold=0.8,
-                status="pass",
+                metric_name="sci", channel="S1_D1",
+                value=0.9, threshold=0.8, status="pass",
             ),
         ]
         report.update_overall()

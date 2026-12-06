@@ -4,15 +4,10 @@ from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field
 
-PRIORITY_SLOTS = frozenset(
-    {
-        "motion_correction_slot",
-        "filtering_slot",
-        "short_channel_regression_slot",
-        "task_glm_slot",
-        "resting_connectivity_slot",
-    }
-)
+PRIORITY_SLOTS = frozenset({
+    "motion_correction_slot", "filtering_slot", "short_channel_regression_slot",
+    "task_glm_slot", "resting_connectivity_slot",
+})
 
 
 class ReleaseMetrics(BaseModel):
@@ -41,10 +36,7 @@ class AutomatedGateResult(BaseModel):
 
 
 def evaluate_automated_gates(
-    metrics: ReleaseMetrics,
-    *,
-    slot_id: str,
-    independent_fnirs_benchmark: bool,
+    metrics: ReleaseMetrics, *, slot_id: str, independent_fnirs_benchmark: bool,
     distribution_drift: bool = False,
 ) -> AutomatedGateResult:
     thresholds = {
@@ -69,8 +61,6 @@ def evaluate_automated_gates(
         reasons.append("distribution_drift_detected")
     passed = not reasons
     return AutomatedGateResult(
-        passed=passed,
-        source_mode="automated_evidence" if passed else "shadow",
-        reason_codes=tuple(sorted(reasons)) or ("all_release_gates_passed",),
-        failed_metrics=failed,
+        passed=passed, source_mode="automated_evidence" if passed else "shadow",
+        reason_codes=tuple(sorted(reasons)) or ("all_release_gates_passed",), failed_metrics=failed,
     )

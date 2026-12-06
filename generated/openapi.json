@@ -1063,6 +1063,1137 @@
         }
       }
     },
+    "/api/guided-task": {
+      "get": {
+        "summary": "Guided Task Capability",
+        "operationId": "guided_task_capability_api_guided_task_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "type": "object",
+                  "title": "Response Guided Task Capability Api Guided Task Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/guided-task/actions": {
+      "get": {
+        "summary": "Guided Task Actions",
+        "operationId": "guided_task_actions_api_guided_task_actions_get",
+        "parameters": [
+          {
+            "name": "only",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Only"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Guided Task Actions Api Guided Task Actions Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/guided-task": {
+      "get": {
+        "summary": "Guided Task Status",
+        "operationId": "guided_task_status_api_projects__project_id__guided_task_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "record_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "Record Id"
+            }
+          },
+          {
+            "name": "record_ids",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "title": "Record Ids"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/GuidedTaskStatus"
+                    },
+                    {
+                      "$ref": "#/components/schemas/GuidedBatchPreflight"
+                    }
+                  ],
+                  "title": "Response Guided Task Status Api Projects  Project Id  Guided Task Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Guided Task Start",
+        "operationId": "guided_task_start_api_projects__project_id__guided_task_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GuidedTaskStart"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuidedTaskStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Guided Task Save",
+        "operationId": "guided_task_save_api_projects__project_id__guided_task_put",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GuidedTaskChoice"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuidedTaskStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/guided-task/bind": {
+      "post": {
+        "summary": "Guided Bind",
+        "operationId": "guided_bind_api_projects__project_id__guided_task_bind_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GuidedBindRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuidedTaskStatus"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/guided-task/prepare": {
+      "post": {
+        "summary": "Guided Prepare",
+        "operationId": "guided_prepare_api_projects__project_id__guided_task_prepare_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "full",
+                "receipt"
+              ],
+              "type": "string",
+              "default": "full",
+              "title": "View"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GuidedPrepareRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/GuidedPlanReceipt"
+                    },
+                    {
+                      "$ref": "#/components/schemas/GuidedPlanReviewReceipt"
+                    }
+                  ],
+                  "title": "Response Guided Prepare Api Projects  Project Id  Guided Task Prepare Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/guided-task/plan": {
+      "get": {
+        "summary": "Guided Plan",
+        "operationId": "guided_plan_api_projects__project_id__guided_task_plan_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "full",
+                "receipt"
+              ],
+              "type": "string",
+              "default": "full",
+              "title": "View"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/GuidedPlanReceipt"
+                    },
+                    {
+                      "$ref": "#/components/schemas/GuidedPlanReviewReceipt"
+                    }
+                  ],
+                  "title": "Response Guided Plan Api Projects  Project Id  Guided Task Plan Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/guided-task/confirmation": {
+      "get": {
+        "summary": "Guided Confirmation",
+        "operationId": "guided_confirmation_api_projects__project_id__guided_task_confirmation_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "full",
+                "receipt"
+              ],
+              "type": "string",
+              "default": "full",
+              "title": "View"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/GuidedConfirmationRead"
+                    },
+                    {
+                      "$ref": "#/components/schemas/GuidedConfirmationStatusReceipt"
+                    }
+                  ],
+                  "title": "Response Guided Confirmation Api Projects  Project Id  Guided Task Confirmation Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Guided Confirm",
+        "operationId": "guided_confirm_api_projects__project_id__guided_task_confirmation_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "full",
+                "receipt"
+              ],
+              "type": "string",
+              "default": "full",
+              "title": "View"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskApprovalRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/GuidedConfirmationReceipt"
+                    },
+                    {
+                      "$ref": "#/components/schemas/GuidedConfirmationSummaryReceipt"
+                    }
+                  ],
+                  "title": "Response Guided Confirm Api Projects  Project Id  Guided Task Confirmation Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/guided-task/previews": {
+      "post": {
+        "summary": "Guided Preview Start",
+        "operationId": "guided_preview_start_api_projects__project_id__guided_task_previews_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "full",
+                "receipt"
+              ],
+              "type": "string",
+              "default": "full",
+              "title": "View"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskPreviewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/TaskPreviewRead"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExecutionJobReceipt"
+                    }
+                  ],
+                  "title": "Response Guided Preview Start Api Projects  Project Id  Guided Task Previews Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "summary": "Guided Preview List",
+        "operationId": "guided_preview_list_api_projects__project_id__guided_task_previews_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TaskPreviewRead"
+                  },
+                  "title": "Response Guided Preview List Api Projects  Project Id  Guided Task Previews Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/guided-task/runs": {
+      "post": {
+        "summary": "Guided Run",
+        "operationId": "guided_run_api_projects__project_id__guided_task_runs_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "full",
+                "receipt"
+              ],
+              "type": "string",
+              "default": "full",
+              "title": "View"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GuidedRunRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ExecutionJobDetail"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExecutionJobReceipt"
+                    }
+                  ],
+                  "title": "Response Guided Run Api Projects  Project Id  Guided Task Runs Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/guided-task/submission": {
+      "get": {
+        "summary": "Guided Submission",
+        "operationId": "guided_submission_api_projects__project_id__guided_task_submission_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "idempotency_key",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "title": "Idempotency Key"
+            }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "full",
+                "receipt"
+              ],
+              "type": "string",
+              "default": "full",
+              "title": "View"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ExecutionJobDetail"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExecutionJobReceipt"
+                    }
+                  ],
+                  "title": "Response Guided Submission Api Projects  Project Id  Guided Task Submission Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/guided-task/history": {
+      "get": {
+        "summary": "Guided History",
+        "operationId": "guided_history_api_projects__project_id__guided_task_history_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GuidedHistoryPage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/guided-task/previews/{attempt_id}": {
+      "get": {
+        "summary": "Guided Preview Status",
+        "operationId": "guided_preview_status_api_projects__project_id__guided_task_previews__attempt_id__get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "attempt_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Attempt Id"
+            }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "full",
+                "receipt"
+              ],
+              "type": "string",
+              "default": "full",
+              "title": "View"
+            }
+          },
+          {
+            "name": "wait_seconds",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "maximum": 5,
+              "minimum": 0,
+              "description": "Wait for a locally executing preview.",
+              "default": 0.0,
+              "title": "Wait Seconds"
+            },
+            "description": "Wait for a locally executing preview."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/TaskPreviewRead"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExecutionJobReceipt"
+                    }
+                  ],
+                  "title": "Response Guided Preview Status Api Projects  Project Id  Guided Task Previews  Attempt Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/guided-task/previews/{attempt_id}/cancel": {
+      "post": {
+        "summary": "Guided Preview Cancel",
+        "operationId": "guided_preview_cancel_api_projects__project_id__guided_task_previews__attempt_id__cancel_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "attempt_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Attempt Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskPreviewRead"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/guided-task/previews/{attempt_id}/artifact": {
+      "get": {
+        "summary": "Guided Preview Artifact",
+        "operationId": "guided_preview_artifact_api_projects__project_id__guided_task_previews__attempt_id__artifact_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "attempt_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Attempt Id"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Path"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/guided-task/previews/{attempt_id}/timeline": {
+      "get": {
+        "summary": "Guided Preview Timeline",
+        "operationId": "guided_preview_timeline_api_projects__project_id__guided_task_previews__attempt_id__timeline_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "attempt_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Attempt Id"
+            }
+          },
+          {
+            "name": "start_s",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "minimum": 0,
+              "default": 0,
+              "title": "Start S"
+            }
+          },
+          {
+            "name": "end_s",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "End S"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 2147483647,
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewTimelinePage"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/projects/{project_id}/bundle": {
       "get": {
         "summary": "Project Bundle Status Endpoint",
@@ -1232,6 +2363,112 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ExportResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "summary": "Read Export Package Endpoint",
+        "operationId": "read_export_package_endpoint_api_projects__project_id__export_package_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "run_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "include_history",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Include History"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunExportLookup"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/attempts/{attempt_id}/archive": {
+      "post": {
+        "summary": "Archive Run Endpoint",
+        "operationId": "archive_run_endpoint_api_projects__project_id__attempts__attempt_id__archive_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "attempt_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Attempt Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunArchiveResult"
                 }
               }
             }
@@ -1954,10 +3191,10 @@
             "content": {
               "application/json": {
                 "schema": {
+                  "type": "array",
                   "items": {
                     "$ref": "#/components/schemas/ProjectRead"
                   },
-                  "type": "array",
                   "title": "Response List Projects Api Projects Get"
                 }
               }
@@ -1968,15 +3205,34 @@
       "post": {
         "summary": "Create Project",
         "operationId": "create_project_api_projects_post",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{16,128}$"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ProjectCreate"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -1984,7 +3240,47 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProjectRead"
+                  "$ref": "#/components/schemas/ProjectCreateReceipt"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/creation/receipt": {
+      "get": {
+        "summary": "Read Project Creation Receipt",
+        "operationId": "read_project_creation_receipt_api_projects_creation_receipt_get",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{16,128}$",
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectCreateReceipt"
                 }
               }
             }
@@ -4460,6 +5756,34 @@
               "type": "string",
               "title": "Attempt Id"
             }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "full",
+                "receipt"
+              ],
+              "type": "string",
+              "default": "full",
+              "title": "View"
+            }
+          },
+          {
+            "name": "wait_seconds",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "maximum": 5,
+              "minimum": 0,
+              "description": "Wait for a locally executing attempt.",
+              "default": 0.0,
+              "title": "Wait Seconds"
+            },
+            "description": "Wait for a locally executing attempt."
           }
         ],
         "responses": {
@@ -4468,7 +5792,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ExecutionJobRead"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ExecutionJobDetail"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExecutionJobReceipt"
+                    }
+                  ],
+                  "title": "Response Get Execution Attempt Api Projects  Project Id  Attempts  Attempt Id  Get"
                 }
               }
             }
@@ -5336,6 +6668,11 @@
                 "type": "null"
               }
             ]
+          },
+          "evidence_conditions": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Evidence Conditions"
           }
         },
         "type": "object",
@@ -6113,6 +7450,27 @@
             "title": "Attempt Id",
             "default": ""
           },
+          "snapshot_id": {
+            "type": "string",
+            "title": "Snapshot Id",
+            "default": ""
+          },
+          "commit_id": {
+            "type": "string",
+            "title": "Commit Id",
+            "default": ""
+          },
+          "run_archive_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Archive Sha256"
+          },
           "total_runs": {
             "type": "integer",
             "title": "Total Runs"
@@ -6148,7 +7506,7 @@
         ],
         "title": "ExecuteResult"
       },
-      "ExecutionJobRead": {
+      "ExecutionJobDetail": {
         "properties": {
           "attempt_id": {
             "type": "string",
@@ -6168,9 +7526,29 @@
             "title": "Snapshot Id",
             "default": ""
           },
+          "confirmation_id": {
+            "type": "string",
+            "title": "Confirmation Id",
+            "default": ""
+          },
+          "submission_digest": {
+            "type": "string",
+            "title": "Submission Digest",
+            "default": ""
+          },
+          "submission_scope": {
+            "type": "string",
+            "title": "Submission Scope",
+            "default": ""
+          },
           "status": {
             "type": "string",
             "title": "Status"
+          },
+          "status_url": {
+            "type": "string",
+            "title": "Status Url",
+            "default": ""
           },
           "created_at": {
             "type": "string",
@@ -6196,6 +7574,52 @@
             "title": "Cancel Requested",
             "default": false
           },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "next_request": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Request"
+          },
+          "details_request": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Details Request"
+          },
           "result": {
             "anyOf": [
               {
@@ -6205,6 +7629,85 @@
                 "type": "null"
               }
             ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "attempt_id",
+          "project_id",
+          "status",
+          "created_at"
+        ],
+        "title": "ExecutionJobDetail",
+        "description": "Full job response with the next request before the recording details."
+      },
+      "ExecutionJobRead": {
+        "properties": {
+          "attempt_id": {
+            "type": "string",
+            "title": "Attempt Id"
+          },
+          "project_id": {
+            "type": "string",
+            "title": "Project Id"
+          },
+          "commit_id": {
+            "type": "string",
+            "title": "Commit Id",
+            "default": ""
+          },
+          "snapshot_id": {
+            "type": "string",
+            "title": "Snapshot Id",
+            "default": ""
+          },
+          "confirmation_id": {
+            "type": "string",
+            "title": "Confirmation Id",
+            "default": ""
+          },
+          "submission_digest": {
+            "type": "string",
+            "title": "Submission Digest",
+            "default": ""
+          },
+          "submission_scope": {
+            "type": "string",
+            "title": "Submission Scope",
+            "default": ""
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "status_url": {
+            "type": "string",
+            "title": "Status Url",
+            "default": ""
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "started_at": {
+            "type": "string",
+            "title": "Started At",
+            "default": ""
+          },
+          "completed_at": {
+            "type": "string",
+            "title": "Completed At",
+            "default": ""
+          },
+          "recovery_count": {
+            "type": "integer",
+            "title": "Recovery Count",
+            "default": 0
+          },
+          "cancel_requested": {
+            "type": "boolean",
+            "title": "Cancel Requested",
+            "default": false
           },
           "error": {
             "anyOf": [
@@ -6216,6 +7719,27 @@
               }
             ],
             "title": "Error"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExecuteResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -6227,6 +7751,307 @@
         ],
         "title": "ExecutionJobRead",
         "description": "Persistent state for one execution attempt."
+      },
+      "ExecutionJobReceipt": {
+        "properties": {
+          "attempt_id": {
+            "type": "string",
+            "title": "Attempt Id"
+          },
+          "project_id": {
+            "type": "string",
+            "title": "Project Id"
+          },
+          "commit_id": {
+            "type": "string",
+            "title": "Commit Id",
+            "default": ""
+          },
+          "snapshot_id": {
+            "type": "string",
+            "title": "Snapshot Id",
+            "default": ""
+          },
+          "confirmation_id": {
+            "type": "string",
+            "title": "Confirmation Id",
+            "default": ""
+          },
+          "submission_digest": {
+            "type": "string",
+            "title": "Submission Digest",
+            "default": ""
+          },
+          "submission_scope": {
+            "type": "string",
+            "title": "Submission Scope",
+            "default": ""
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "status_url": {
+            "type": "string",
+            "title": "Status Url",
+            "default": ""
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "started_at": {
+            "type": "string",
+            "title": "Started At",
+            "default": ""
+          },
+          "completed_at": {
+            "type": "string",
+            "title": "Completed At",
+            "default": ""
+          },
+          "recovery_count": {
+            "type": "integer",
+            "title": "Recovery Count",
+            "default": 0
+          },
+          "cancel_requested": {
+            "type": "boolean",
+            "title": "Cancel Requested",
+            "default": false
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "view": {
+            "type": "string",
+            "const": "receipt",
+            "title": "View"
+          },
+          "next_request": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Request"
+          },
+          "details_request": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Details Request"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionResultReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "preview": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionPreviewReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "attempt_id",
+          "project_id",
+          "status",
+          "created_at",
+          "view",
+          "next_request",
+          "result",
+          "preview"
+        ],
+        "title": "ExecutionJobReceipt",
+        "description": "Status and next operation, with detail available at status_url."
+      },
+      "ExecutionPreviewReceipt": {
+        "properties": {
+          "record_id": {
+            "type": "string",
+            "title": "Record Id"
+          },
+          "positive": {
+            "type": "string",
+            "title": "Positive"
+          },
+          "negative": {
+            "type": "string",
+            "title": "Negative"
+          },
+          "short_channel": {
+            "type": "string",
+            "enum": [
+              "apply",
+              "omit"
+            ],
+            "title": "Short Channel"
+          }
+        },
+        "type": "object",
+        "required": [
+          "record_id",
+          "positive",
+          "negative",
+          "short_channel"
+        ],
+        "title": "ExecutionPreviewReceipt"
+      },
+      "ExecutionRecordingReceipt": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "short_channel_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Short Channel Status"
+          },
+          "failures": {
+            "items": {
+              "$ref": "#/components/schemas/ExecutionStepFailureReceipt"
+            },
+            "type": "array",
+            "title": "Failures"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_id",
+          "status",
+          "short_channel_status",
+          "failures"
+        ],
+        "title": "ExecutionRecordingReceipt"
+      },
+      "ExecutionResultReceipt": {
+        "properties": {
+          "total_runs": {
+            "type": "integer",
+            "title": "Total Runs"
+          },
+          "successful": {
+            "type": "integer",
+            "title": "Successful"
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed"
+          },
+          "failure_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Failure Ids"
+          },
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/ExecutionRecordingReceipt"
+            },
+            "type": "array",
+            "title": "Runs"
+          }
+        },
+        "type": "object",
+        "required": [
+          "total_runs",
+          "successful",
+          "failed",
+          "failure_ids",
+          "runs"
+        ],
+        "title": "ExecutionResultReceipt"
+      },
+      "ExecutionStepFailureReceipt": {
+        "properties": {
+          "atom_id": {
+            "type": "string",
+            "title": "Atom Id"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Warnings"
+          }
+        },
+        "type": "object",
+        "required": [
+          "atom_id",
+          "status",
+          "error",
+          "warnings"
+        ],
+        "title": "ExecutionStepFailureReceipt"
       },
       "ExportRequest": {
         "properties": {
@@ -6257,6 +8082,17 @@
             ],
             "title": "Attempt Id"
           },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
           "include_history": {
             "type": "boolean",
             "title": "Include History",
@@ -6281,12 +8117,77 @@
             "title": "Profile",
             "default": "reproducibility_package"
           },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "snapshot_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshot Id"
+          },
+          "verified": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verified"
+          },
+          "run_evidence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunExportEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "contents": {
             "items": {
               "type": "string"
             },
             "type": "array",
             "title": "Contents"
+          },
+          "submission_lookup": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Submission Lookup"
           }
         },
         "type": "object",
@@ -6548,6 +8449,1122 @@
         ],
         "title": "GenerateAIDraftRequest"
       },
+      "GuidedBatchPreflight": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "title": "Project Id"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "inspections": {
+            "items": {
+              "$ref": "#/components/schemas/GuidedRecordPreflight"
+            },
+            "type": "array",
+            "title": "Inspections"
+          }
+        },
+        "type": "object",
+        "required": [
+          "project_id",
+          "revision",
+          "inspections"
+        ],
+        "title": "GuidedBatchPreflight"
+      },
+      "GuidedBindRequest": {
+        "properties": {
+          "data_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data Path"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "revision"
+        ],
+        "title": "GuidedBindRequest"
+      },
+      "GuidedConfirmationRead": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "missing",
+              "stale",
+              "current"
+            ],
+            "title": "Status"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "next_action": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "preview"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Action"
+          },
+          "next_request": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Request"
+          },
+          "confirmation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskConfirmation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "revision",
+          "confirmation"
+        ],
+        "title": "GuidedConfirmationRead"
+      },
+      "GuidedConfirmationReceipt": {
+        "properties": {
+          "confirmation": {
+            "$ref": "#/components/schemas/TaskConfirmation"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "next_action": {
+            "type": "string",
+            "enum": [
+              "preview",
+              "read_confirmation"
+            ],
+            "title": "Next Action"
+          },
+          "next_request": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Next Request"
+          }
+        },
+        "type": "object",
+        "required": [
+          "confirmation",
+          "revision",
+          "next_action",
+          "next_request"
+        ],
+        "title": "GuidedConfirmationReceipt"
+      },
+      "GuidedConfirmationStatusReceipt": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "missing",
+              "stale",
+              "current"
+            ],
+            "title": "Status"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "next_action": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "preview"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Action"
+          },
+          "next_request": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Request"
+          },
+          "confirmation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskConfirmationSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "view": {
+            "type": "string",
+            "const": "receipt",
+            "title": "View",
+            "default": "receipt"
+          },
+          "details_url": {
+            "type": "string",
+            "title": "Details Url"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "revision",
+          "confirmation",
+          "details_url"
+        ],
+        "title": "GuidedConfirmationStatusReceipt"
+      },
+      "GuidedConfirmationSummaryReceipt": {
+        "properties": {
+          "view": {
+            "type": "string",
+            "const": "receipt",
+            "title": "View"
+          },
+          "details_url": {
+            "type": "string",
+            "title": "Details Url"
+          },
+          "confirmation": {
+            "$ref": "#/components/schemas/TaskConfirmationSummary"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "next_action": {
+            "type": "string",
+            "enum": [
+              "preview",
+              "read_confirmation"
+            ],
+            "title": "Next Action"
+          },
+          "next_request": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Next Request"
+          }
+        },
+        "type": "object",
+        "required": [
+          "view",
+          "details_url",
+          "confirmation",
+          "revision",
+          "next_action",
+          "next_request"
+        ],
+        "title": "GuidedConfirmationSummaryReceipt"
+      },
+      "GuidedHistoryAttempt": {
+        "properties": {
+          "attempt_id": {
+            "type": "string",
+            "title": "Attempt Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "preview",
+              "formal"
+            ],
+            "title": "Kind"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "status_url": {
+            "type": "string",
+            "title": "Status Url"
+          },
+          "confirmation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirmation Id"
+          },
+          "snapshot_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshot Id"
+          },
+          "preview_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preview Id"
+          },
+          "total_runs": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Runs"
+          },
+          "successful": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Successful"
+          },
+          "failed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failed"
+          },
+          "completed_record_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed Record Ids"
+          },
+          "short_channel_completed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Short Channel Completed"
+          },
+          "snapshot_design": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GuidedSnapshotDesign"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "preview": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionPreviewReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "next_request": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Next Request"
+          }
+        },
+        "type": "object",
+        "required": [
+          "attempt_id",
+          "kind",
+          "status",
+          "created_at",
+          "completed_at",
+          "status_url",
+          "confirmation_id",
+          "snapshot_id",
+          "total_runs",
+          "successful",
+          "failed",
+          "completed_record_ids",
+          "short_channel_completed",
+          "next_request"
+        ],
+        "title": "GuidedHistoryAttempt"
+      },
+      "GuidedHistoryPage": {
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "title": "Project Id"
+          },
+          "attempts": {
+            "items": {
+              "$ref": "#/components/schemas/GuidedHistoryAttempt"
+            },
+            "type": "array",
+            "title": "Attempts"
+          },
+          "next_before": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Before"
+          }
+        },
+        "type": "object",
+        "required": [
+          "project_id",
+          "attempts",
+          "next_before"
+        ],
+        "title": "GuidedHistoryPage"
+      },
+      "GuidedPlanReceipt": {
+        "properties": {
+          "plan_id": {
+            "type": "string",
+            "title": "Plan Id"
+          },
+          "preview_record_id": {
+            "type": "string",
+            "title": "Preview Record Id"
+          },
+          "formal_record_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Formal Record Ids"
+          },
+          "mode": {
+            "type": "string",
+            "title": "Mode"
+          },
+          "dataset_id": {
+            "type": "string",
+            "title": "Dataset Id"
+          },
+          "data_sha256": {
+            "type": "string",
+            "title": "Data Sha256"
+          },
+          "bindings_sha256": {
+            "type": "string",
+            "title": "Bindings Sha256"
+          },
+          "execution_plan_sha256": {
+            "type": "string",
+            "title": "Execution Plan Sha256"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "conditions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Conditions"
+          },
+          "contrasts": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Contrasts"
+          },
+          "records": {
+            "additionalProperties": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "object",
+            "title": "Records"
+          },
+          "short_channel": {
+            "type": "string",
+            "title": "Short Channel"
+          },
+          "short_distance_mm": {
+            "type": "number",
+            "title": "Short Distance Mm"
+          },
+          "omission_reason": {
+            "type": "string",
+            "title": "Omission Reason"
+          },
+          "effective_parameters": {
+            "additionalProperties": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "object",
+            "title": "Effective Parameters"
+          },
+          "environment": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Environment"
+          },
+          "input_files": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Input Files"
+          },
+          "next_action": {
+            "type": "string",
+            "const": "confirm",
+            "title": "Next Action",
+            "default": "confirm"
+          },
+          "next_request": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Next Request"
+          }
+        },
+        "type": "object",
+        "required": [
+          "plan_id",
+          "preview_record_id",
+          "formal_record_ids",
+          "mode",
+          "dataset_id",
+          "data_sha256",
+          "bindings_sha256",
+          "execution_plan_sha256",
+          "revision",
+          "conditions",
+          "contrasts",
+          "records",
+          "short_channel",
+          "short_distance_mm",
+          "omission_reason",
+          "effective_parameters",
+          "environment",
+          "input_files",
+          "next_request"
+        ],
+        "title": "GuidedPlanReceipt"
+      },
+      "GuidedPlanReviewReceipt": {
+        "properties": {
+          "plan_id": {
+            "type": "string",
+            "title": "Plan Id"
+          },
+          "preview_record_id": {
+            "type": "string",
+            "title": "Preview Record Id"
+          },
+          "formal_record_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Formal Record Ids"
+          },
+          "mode": {
+            "type": "string",
+            "title": "Mode"
+          },
+          "dataset_id": {
+            "type": "string",
+            "title": "Dataset Id"
+          },
+          "data_sha256": {
+            "type": "string",
+            "title": "Data Sha256"
+          },
+          "bindings_sha256": {
+            "type": "string",
+            "title": "Bindings Sha256"
+          },
+          "execution_plan_sha256": {
+            "type": "string",
+            "title": "Execution Plan Sha256"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "conditions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Conditions"
+          },
+          "contrasts": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Contrasts"
+          },
+          "records": {
+            "additionalProperties": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "object",
+            "title": "Records"
+          },
+          "short_channel": {
+            "type": "string",
+            "title": "Short Channel"
+          },
+          "short_distance_mm": {
+            "type": "number",
+            "title": "Short Distance Mm"
+          },
+          "omission_reason": {
+            "type": "string",
+            "title": "Omission Reason"
+          },
+          "effective_parameters": {
+            "additionalProperties": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "object",
+            "title": "Effective Parameters"
+          },
+          "environment": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Environment"
+          },
+          "view": {
+            "type": "string",
+            "const": "receipt",
+            "title": "View"
+          },
+          "details_url": {
+            "type": "string",
+            "title": "Details Url"
+          },
+          "next_action": {
+            "type": "string",
+            "const": "confirm",
+            "title": "Next Action",
+            "default": "confirm"
+          },
+          "next_request": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Next Request"
+          }
+        },
+        "type": "object",
+        "required": [
+          "plan_id",
+          "preview_record_id",
+          "formal_record_ids",
+          "mode",
+          "dataset_id",
+          "data_sha256",
+          "bindings_sha256",
+          "execution_plan_sha256",
+          "revision",
+          "conditions",
+          "contrasts",
+          "records",
+          "short_channel",
+          "short_distance_mm",
+          "omission_reason",
+          "effective_parameters",
+          "environment",
+          "view",
+          "details_url",
+          "next_request"
+        ],
+        "title": "GuidedPlanReviewReceipt"
+      },
+      "GuidedPrepareRequest": {
+        "properties": {
+          "record_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Record Id"
+          },
+          "positive": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Positive"
+          },
+          "negative": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Negative"
+          },
+          "short_channel": {
+            "type": "string",
+            "enum": [
+              "apply",
+              "omit"
+            ],
+            "title": "Short Channel"
+          },
+          "omission_reason": {
+            "type": "string",
+            "title": "Omission Reason",
+            "default": ""
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "record_id",
+          "positive",
+          "negative",
+          "short_channel",
+          "revision"
+        ],
+        "title": "GuidedPrepareRequest"
+      },
+      "GuidedRecordPreflight": {
+        "properties": {
+          "record_id": {
+            "type": "string",
+            "title": "Record Id"
+          },
+          "event_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Event Counts"
+          },
+          "raw_event_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Raw Event Counts"
+          },
+          "excluded_conditions": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Excluded Conditions"
+          },
+          "short_channels": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Short Channels"
+          },
+          "short_distance_mm": {
+            "type": "number",
+            "title": "Short Distance Mm",
+            "default": 10.0
+          },
+          "diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/TaskDiagnostic"
+            },
+            "type": "array",
+            "title": "Diagnostics"
+          }
+        },
+        "type": "object",
+        "required": [
+          "record_id"
+        ],
+        "title": "GuidedRecordPreflight"
+      },
+      "GuidedRunRequest": {
+        "properties": {
+          "preview_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Preview Id"
+          },
+          "confirmation_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Confirmation Id"
+          },
+          "idempotency_key": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Idempotency Key"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "preview_id",
+          "confirmation_id",
+          "idempotency_key"
+        ],
+        "title": "GuidedRunRequest"
+      },
+      "GuidedSnapshotDesign": {
+        "properties": {
+          "record_id": {
+            "type": "string",
+            "title": "Record Id"
+          },
+          "positive": {
+            "type": "string",
+            "title": "Positive"
+          },
+          "negative": {
+            "type": "string",
+            "title": "Negative"
+          },
+          "short_channel": {
+            "type": "string",
+            "enum": [
+              "apply",
+              "omit"
+            ],
+            "title": "Short Channel"
+          },
+          "conditions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Conditions"
+          },
+          "short_distance_mm": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Short Distance Mm"
+          }
+        },
+        "type": "object",
+        "required": [
+          "record_id",
+          "positive",
+          "negative",
+          "short_channel",
+          "conditions",
+          "short_distance_mm"
+        ],
+        "title": "GuidedSnapshotDesign"
+      },
+      "GuidedTaskChoice": {
+        "properties": {
+          "record_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Record Id"
+          },
+          "positive": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Positive"
+          },
+          "negative": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Negative"
+          },
+          "short_channel": {
+            "type": "string",
+            "enum": [
+              "apply",
+              "omit"
+            ],
+            "title": "Short Channel"
+          },
+          "omission_reason": {
+            "type": "string",
+            "title": "Omission Reason",
+            "default": ""
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision"
+          }
+        },
+        "type": "object",
+        "required": [
+          "record_id",
+          "positive",
+          "negative",
+          "short_channel",
+          "revision"
+        ],
+        "title": "GuidedTaskChoice"
+      },
+      "GuidedTaskStart": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "example",
+              "own"
+            ],
+            "title": "Mode"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Revision"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mode",
+          "revision"
+        ],
+        "title": "GuidedTaskStart"
+      },
+      "GuidedTaskStatus": {
+        "properties": {
+          "active": {
+            "type": "boolean",
+            "title": "Active"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "guided_write_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Guided Write Sha256"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "example",
+                  "own"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mode"
+          },
+          "dataset_id": {
+            "type": "string",
+            "title": "Dataset Id",
+            "default": ""
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/TaskRecord"
+            },
+            "type": "array",
+            "title": "Records"
+          },
+          "record_id": {
+            "type": "string",
+            "title": "Record Id",
+            "default": ""
+          },
+          "event_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Event Counts"
+          },
+          "raw_event_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Raw Event Counts"
+          },
+          "excluded_conditions": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Excluded Conditions"
+          },
+          "short_channels": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Short Channels"
+          },
+          "short_distance_mm": {
+            "type": "number",
+            "title": "Short Distance Mm",
+            "default": 10.0
+          },
+          "diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/TaskDiagnostic"
+            },
+            "type": "array",
+            "title": "Diagnostics"
+          },
+          "selection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GuidedTaskChoice"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "next_action": {
+            "type": "string",
+            "title": "Next Action",
+            "default": "start"
+          },
+          "next_request": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Request"
+          }
+        },
+        "type": "object",
+        "required": [
+          "active",
+          "revision"
+        ],
+        "title": "GuidedTaskStatus"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -6704,6 +9721,21 @@
             "type": "string",
             "title": "Execution Scope"
           },
+          "execution_route": {
+            "type": "string",
+            "title": "Execution Route",
+            "default": "literature_candidate"
+          },
+          "environment_status": {
+            "type": "string",
+            "title": "Environment Status",
+            "default": "not_applicable"
+          },
+          "numerical_equivalence": {
+            "type": "string",
+            "title": "Numerical Equivalence",
+            "default": "not_applicable"
+          },
           "capabilities": {
             "items": {
               "type": "string"
@@ -6734,6 +9766,17 @@
             "type": "boolean",
             "title": "Allow Reviewed Noop",
             "default": false
+          },
+          "blocked_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocked Reason"
           }
         },
         "type": "object",
@@ -6936,6 +9979,343 @@
         ],
         "title": "PortDescription"
       },
+      "PreviewPoint": {
+        "properties": {
+          "sample": {
+            "type": "integer",
+            "title": "Sample"
+          },
+          "value": {
+            "type": "number",
+            "title": "Value"
+          },
+          "connected": {
+            "type": "boolean",
+            "title": "Connected"
+          }
+        },
+        "type": "object",
+        "required": [
+          "sample",
+          "value",
+          "connected"
+        ],
+        "title": "PreviewPoint"
+      },
+      "PreviewQC": {
+        "properties": {
+          "channels": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Channels"
+          },
+          "flagged_channels": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Flagged Channels"
+          },
+          "representative_status": {
+            "type": "string",
+            "enum": [
+              "pass",
+              "flagged",
+              "unavailable"
+            ],
+            "title": "Representative Status"
+          },
+          "glm_excluded_channels": {
+            "type": "integer",
+            "title": "Glm Excluded Channels"
+          }
+        },
+        "type": "object",
+        "required": [
+          "channels",
+          "flagged_channels",
+          "representative_status",
+          "glm_excluded_channels"
+        ],
+        "title": "PreviewQC"
+      },
+      "PreviewTimelineItem": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "modeled_event",
+              "excluded_event",
+              "missing",
+              "bad"
+            ],
+            "title": "Kind"
+          },
+          "start_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start S"
+          },
+          "end_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End S"
+          },
+          "source_row": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Row"
+          },
+          "condition": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Condition"
+          },
+          "onset_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Onset S"
+          },
+          "duration_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration S"
+          },
+          "start_sample": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start Sample"
+          },
+          "end_sample": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End Sample"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "start_s",
+          "end_s"
+        ],
+        "title": "PreviewTimelineItem"
+      },
+      "PreviewTimelineMetadata": {
+        "properties": {
+          "schema_version": {
+            "type": "integer",
+            "const": 1,
+            "title": "Schema Version"
+          },
+          "record_id": {
+            "type": "string",
+            "title": "Record Id"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "input_seal": {
+            "type": "string",
+            "title": "Input Seal"
+          },
+          "compiled_seal": {
+            "type": "string",
+            "title": "Compiled Seal"
+          },
+          "sfreq": {
+            "type": "number",
+            "title": "Sfreq"
+          },
+          "n_samples": {
+            "type": "integer",
+            "title": "N Samples"
+          },
+          "time_origin": {
+            "type": "string",
+            "const": "first_stored_sample",
+            "title": "Time Origin"
+          },
+          "duration_s": {
+            "type": "number",
+            "title": "Duration S"
+          },
+          "channel": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Channel"
+          },
+          "signal_stage": {
+            "type": "string",
+            "const": "glm_input",
+            "title": "Signal Stage"
+          },
+          "signal_unit": {
+            "type": "string",
+            "const": "\u00b5M",
+            "title": "Signal Unit"
+          },
+          "qc": {
+            "$ref": "#/components/schemas/PreviewQC"
+          }
+        },
+        "type": "object",
+        "required": [
+          "schema_version",
+          "record_id",
+          "revision",
+          "input_seal",
+          "compiled_seal",
+          "sfreq",
+          "n_samples",
+          "time_origin",
+          "duration_s",
+          "channel",
+          "signal_stage",
+          "signal_unit",
+          "qc"
+        ],
+        "title": "PreviewTimelineMetadata"
+      },
+      "PreviewTimelinePage": {
+        "properties": {
+          "metadata": {
+            "$ref": "#/components/schemas/PreviewTimelineMetadata"
+          },
+          "start_s": {
+            "type": "number",
+            "title": "Start S"
+          },
+          "end_s": {
+            "type": "number",
+            "title": "End S"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewTimelineItem"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "previous_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Offset"
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          },
+          "hbo": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewPoint"
+            },
+            "type": "array",
+            "title": "Hbo"
+          },
+          "hbr": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewPoint"
+            },
+            "type": "array",
+            "title": "Hbr"
+          }
+        },
+        "type": "object",
+        "required": [
+          "metadata",
+          "start_s",
+          "end_s",
+          "items",
+          "previous_offset",
+          "next_offset",
+          "hbo",
+          "hbr"
+        ],
+        "title": "PreviewTimelinePage"
+      },
       "ProjectCreate": {
         "properties": {
           "name": {
@@ -6963,6 +10343,115 @@
           "name"
         ],
         "title": "ProjectCreate"
+      },
+      "ProjectCreateReceipt": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "data_root": {
+            "type": "string",
+            "title": "Data Root",
+            "default": ""
+          },
+          "flow_id": {
+            "type": "string",
+            "title": "Flow Id",
+            "default": ""
+          },
+          "package_path": {
+            "type": "string",
+            "title": "Package Path",
+            "default": ""
+          },
+          "storage_format": {
+            "type": "string",
+            "title": "Storage Format",
+            "default": "fnirsflow_bundle"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision",
+            "default": 0
+          },
+          "integrity_status": {
+            "type": "string",
+            "title": "Integrity Status",
+            "default": "unknown"
+          },
+          "last_verified_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Verified At"
+          },
+          "verification_scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verification Scope"
+          },
+          "integrity_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Integrity Error"
+          },
+          "busy_operation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Busy Operation"
+          },
+          "next_request": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Request"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "description"
+        ],
+        "title": "ProjectCreateReceipt"
       },
       "ProjectDataFolderList": {
         "properties": {
@@ -7493,6 +10982,215 @@
         ],
         "title": "ResultFile"
       },
+      "RunArchiveResult": {
+        "properties": {
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "snapshot_id": {
+            "type": "string",
+            "title": "Snapshot Id"
+          },
+          "archive_sha256": {
+            "type": "string",
+            "title": "Archive Sha256"
+          },
+          "archive_path": {
+            "type": "string",
+            "title": "Archive Path"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_id",
+          "snapshot_id",
+          "archive_sha256",
+          "archive_path"
+        ],
+        "title": "RunArchiveResult"
+      },
+      "RunExportEvidence": {
+        "properties": {
+          "include_history": {
+            "type": "boolean",
+            "title": "Include History"
+          },
+          "result_table_count": {
+            "type": "integer",
+            "title": "Result Table Count"
+          },
+          "result_tables_sha256": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result Tables Sha256"
+          },
+          "method_evidence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunExportMethodEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "include_history",
+          "result_table_count"
+        ],
+        "title": "RunExportEvidence"
+      },
+      "RunExportLookup": {
+        "properties": {
+          "package_path": {
+            "type": "string",
+            "title": "Package Path"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "title": "Size Bytes"
+          },
+          "profile": {
+            "type": "string",
+            "title": "Profile",
+            "default": "reproducibility_package"
+          },
+          "project_id": {
+            "type": "string",
+            "title": "Project Id"
+          },
+          "run_id": {
+            "type": "string",
+            "title": "Run Id"
+          },
+          "snapshot_id": {
+            "type": "string",
+            "title": "Snapshot Id"
+          },
+          "verified": {
+            "type": "boolean",
+            "const": true,
+            "title": "Verified"
+          },
+          "run_evidence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunExportEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "contents": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Contents"
+          },
+          "submission_lookup": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Submission Lookup"
+          }
+        },
+        "type": "object",
+        "required": [
+          "package_path",
+          "size_bytes",
+          "project_id",
+          "run_id",
+          "snapshot_id",
+          "verified"
+        ],
+        "title": "RunExportLookup"
+      },
+      "RunExportMethodEvidence": {
+        "properties": {
+          "confirmation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirmation Id"
+          },
+          "execution_plan_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Execution Plan Sha256"
+          },
+          "recordings": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/RunExportRecordingEvidence"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recordings"
+          }
+        },
+        "type": "object",
+        "title": "RunExportMethodEvidence"
+      },
+      "RunExportRecordingEvidence": {
+        "properties": {
+          "record_id": {
+            "type": "string",
+            "title": "Record Id"
+          },
+          "short_channel_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Short Channel Status"
+          }
+        },
+        "type": "object",
+        "required": [
+          "record_id",
+          "short_channel_status"
+        ],
+        "title": "RunExportRecordingEvidence"
+      },
       "RunRequest": {
         "properties": {
           "source_ids": {
@@ -7730,6 +11428,522 @@
           "candidate_id"
         ],
         "title": "StaticRecommendationRequest"
+      },
+      "TaskApprovalRequest": {
+        "properties": {
+          "plan_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Plan Id"
+          },
+          "approved_by": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Approved By"
+          },
+          "preview_record_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Preview Record Id"
+          },
+          "formal_record_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Formal Record Ids"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "plan_id",
+          "approved_by",
+          "preview_record_id",
+          "formal_record_ids"
+        ],
+        "title": "TaskApprovalRequest"
+      },
+      "TaskConfirmation": {
+        "properties": {
+          "confirmation_id": {
+            "type": "string",
+            "title": "Confirmation Id"
+          },
+          "project_id": {
+            "type": "string",
+            "title": "Project Id"
+          },
+          "approved_by": {
+            "type": "string",
+            "title": "Approved By"
+          },
+          "approved_at": {
+            "type": "string",
+            "title": "Approved At"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/TaskPlan"
+          }
+        },
+        "type": "object",
+        "required": [
+          "confirmation_id",
+          "project_id",
+          "approved_by",
+          "approved_at",
+          "plan"
+        ],
+        "title": "TaskConfirmation"
+      },
+      "TaskConfirmationSummary": {
+        "properties": {
+          "confirmation_id": {
+            "type": "string",
+            "title": "Confirmation Id"
+          },
+          "project_id": {
+            "type": "string",
+            "title": "Project Id"
+          },
+          "approved_by": {
+            "type": "string",
+            "title": "Approved By"
+          },
+          "approved_at": {
+            "type": "string",
+            "title": "Approved At"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/TaskPlanScope"
+          }
+        },
+        "type": "object",
+        "required": [
+          "confirmation_id",
+          "project_id",
+          "approved_by",
+          "approved_at",
+          "plan"
+        ],
+        "title": "TaskConfirmationSummary"
+      },
+      "TaskDiagnostic": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "TaskDiagnostic"
+      },
+      "TaskPlan": {
+        "properties": {
+          "plan_id": {
+            "type": "string",
+            "title": "Plan Id"
+          },
+          "preview_record_id": {
+            "type": "string",
+            "title": "Preview Record Id"
+          },
+          "formal_record_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Formal Record Ids"
+          },
+          "mode": {
+            "type": "string",
+            "title": "Mode"
+          },
+          "dataset_id": {
+            "type": "string",
+            "title": "Dataset Id"
+          },
+          "data_sha256": {
+            "type": "string",
+            "title": "Data Sha256"
+          },
+          "bindings_sha256": {
+            "type": "string",
+            "title": "Bindings Sha256"
+          },
+          "execution_plan_sha256": {
+            "type": "string",
+            "title": "Execution Plan Sha256"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "conditions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Conditions"
+          },
+          "contrasts": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Contrasts"
+          },
+          "records": {
+            "additionalProperties": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "object",
+            "title": "Records"
+          },
+          "short_channel": {
+            "type": "string",
+            "title": "Short Channel"
+          },
+          "short_distance_mm": {
+            "type": "number",
+            "title": "Short Distance Mm"
+          },
+          "omission_reason": {
+            "type": "string",
+            "title": "Omission Reason"
+          },
+          "effective_parameters": {
+            "additionalProperties": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "object",
+            "title": "Effective Parameters"
+          },
+          "environment": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Environment"
+          },
+          "input_files": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Input Files"
+          }
+        },
+        "type": "object",
+        "required": [
+          "plan_id",
+          "preview_record_id",
+          "formal_record_ids",
+          "mode",
+          "dataset_id",
+          "data_sha256",
+          "bindings_sha256",
+          "execution_plan_sha256",
+          "revision",
+          "conditions",
+          "contrasts",
+          "records",
+          "short_channel",
+          "short_distance_mm",
+          "omission_reason",
+          "effective_parameters",
+          "environment",
+          "input_files"
+        ],
+        "title": "TaskPlan"
+      },
+      "TaskPlanScope": {
+        "properties": {
+          "plan_id": {
+            "type": "string",
+            "title": "Plan Id"
+          },
+          "preview_record_id": {
+            "type": "string",
+            "title": "Preview Record Id"
+          },
+          "formal_record_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Formal Record Ids"
+          },
+          "mode": {
+            "type": "string",
+            "title": "Mode"
+          },
+          "dataset_id": {
+            "type": "string",
+            "title": "Dataset Id"
+          },
+          "data_sha256": {
+            "type": "string",
+            "title": "Data Sha256"
+          },
+          "bindings_sha256": {
+            "type": "string",
+            "title": "Bindings Sha256"
+          },
+          "execution_plan_sha256": {
+            "type": "string",
+            "title": "Execution Plan Sha256"
+          }
+        },
+        "type": "object",
+        "required": [
+          "plan_id",
+          "preview_record_id",
+          "formal_record_ids",
+          "mode",
+          "dataset_id",
+          "data_sha256",
+          "bindings_sha256",
+          "execution_plan_sha256"
+        ],
+        "title": "TaskPlanScope"
+      },
+      "TaskPreviewRead": {
+        "properties": {
+          "attempt_id": {
+            "type": "string",
+            "title": "Attempt Id"
+          },
+          "project_id": {
+            "type": "string",
+            "title": "Project Id"
+          },
+          "commit_id": {
+            "type": "string",
+            "title": "Commit Id",
+            "default": ""
+          },
+          "snapshot_id": {
+            "type": "string",
+            "title": "Snapshot Id",
+            "default": ""
+          },
+          "confirmation_id": {
+            "type": "string",
+            "title": "Confirmation Id",
+            "default": ""
+          },
+          "submission_digest": {
+            "type": "string",
+            "title": "Submission Digest",
+            "default": ""
+          },
+          "submission_scope": {
+            "type": "string",
+            "title": "Submission Scope",
+            "default": ""
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "status_url": {
+            "type": "string",
+            "title": "Status Url",
+            "default": ""
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "started_at": {
+            "type": "string",
+            "title": "Started At",
+            "default": ""
+          },
+          "completed_at": {
+            "type": "string",
+            "title": "Completed At",
+            "default": ""
+          },
+          "recovery_count": {
+            "type": "integer",
+            "title": "Recovery Count",
+            "default": 0
+          },
+          "cancel_requested": {
+            "type": "boolean",
+            "title": "Cancel Requested",
+            "default": false
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "next_request": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Request"
+          },
+          "details_request": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Details Request"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExecuteResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "record_id": {
+            "type": "string",
+            "title": "Record Id"
+          },
+          "positive": {
+            "type": "string",
+            "title": "Positive"
+          },
+          "negative": {
+            "type": "string",
+            "title": "Negative"
+          },
+          "short_channel": {
+            "type": "string",
+            "enum": [
+              "apply",
+              "omit"
+            ],
+            "title": "Short Channel"
+          },
+          "artifact_urls": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Artifact Urls"
+          }
+        },
+        "type": "object",
+        "required": [
+          "attempt_id",
+          "project_id",
+          "status",
+          "created_at",
+          "record_id",
+          "positive",
+          "negative",
+          "short_channel"
+        ],
+        "title": "TaskPreviewRead"
+      },
+      "TaskPreviewRequest": {
+        "properties": {
+          "record_id": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Record Id"
+          },
+          "confirmation_id": {
+            "type": "string",
+            "title": "Confirmation Id",
+            "default": ""
+          },
+          "idempotency_key": {
+            "type": "string",
+            "maxLength": 200,
+            "title": "Idempotency Key",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "record_id"
+        ],
+        "title": "TaskPreviewRequest"
+      },
+      "TaskRecord": {
+        "properties": {
+          "record_id": {
+            "type": "string",
+            "title": "Record Id"
+          },
+          "subject": {
+            "type": "string",
+            "title": "Subject"
+          },
+          "session": {
+            "type": "string",
+            "title": "Session"
+          },
+          "task": {
+            "type": "string",
+            "title": "Task"
+          },
+          "run": {
+            "type": "string",
+            "title": "Run"
+          }
+        },
+        "type": "object",
+        "required": [
+          "record_id",
+          "subject",
+          "session",
+          "task",
+          "run"
+        ],
+        "title": "TaskRecord"
       },
       "ValidationError": {
         "properties": {

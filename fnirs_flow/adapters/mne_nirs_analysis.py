@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Any, cast
+from typing import Any
 
 import numpy as np
+
+from fnirs_flow.analysis.hrf import canonical_hrf as _canonical_hrf
 
 
 class GLMInputDataError(ValueError):
@@ -48,72 +50,55 @@ def block_averaging(
     Returns:
         Dictionary with average response and metadata
     """
-    n_channels = data.shape[0]
-    n_events = events.shape[0]
+    if data.ndim != 2 or not data.size or not np.isfinite(data).all():
+        raise ValueError("Block averaging requires a finite channels-by-time matrix.")
+    if events.ndim != 2 or events.shape[1] != 3:
+        raise ValueError("Block averaging events require sample, duration and event ID columns.")
+    samples = events[:, 0]
+    if not np.isfinite(samples).all() or np.any(samples != np.floor(samples)):
+        raise ValueError("Block averaging requires finite integer event samples.")
+    if (
+        not np.isfinite([sfreq, *baseline_window, *response_window]).all()
+        or sfreq <= 0 or baseline_window[1] > 0 or response_window[0] < 0
+    ):
+        raise ValueError("Use finite windows with a pre-event baseline and a post-event response.")
+    if baseline_correction not in {"mean", "zscore"}:
+        raise ValueError("baseline_correction must be 'mean' or 'zscore'.")
+    baseline_start, baseline_end = (round(bound * sfreq) for bound in baseline_window)
+    response_start, response_end = (round(bound * sfreq) for bound in response_window)
+    if baseline_start >= baseline_end or response_start >= response_end:
+        raise ValueError("Baseline and response windows must each contain at least one sample.")
 
-    # Convert windows to samples
-    baseline_start = int(baseline_window[0] * sfreq)
-    baseline_end = int(baseline_window[1] * sfreq)
-    response_start = int(response_window[0] * sfreq)
-    response_end = int(response_window[1] * sfreq)
-
-    # Extract epochs
-    epoch_length = response_end - response_start
     epochs = []
-    n_valid_trials = 0
+    for sample in samples.astype(int):
+        bl_start, bl_end = sample + baseline_start, sample + baseline_end
+        start, end = sample + response_start, sample + response_end
+        if bl_start < 0 or end > data.shape[1]:
+            continue
+        baseline = data[:, bl_start:bl_end]
+        epoch = data[:, start:end] - baseline.mean(axis=1, keepdims=True)
+        if baseline_correction == "zscore":
+            baseline_std = baseline.std(axis=1, keepdims=True)
+            if np.any(baseline_std == 0):
+                raise ValueError("Z-scored block averaging requires nonconstant trial baselines.")
+            epoch = epoch / baseline_std
+        epochs.append(epoch)
+    if not epochs:
+        raise ValueError("No events have both a complete baseline and response window.")
 
-    for ev_idx in range(n_events):
-        event_sample = int(events[ev_idx, 0])
-
-        # Extract response window
-        start = event_sample + response_start
-        end = start + epoch_length
-
-        if start >= 0 and end <= data.shape[1]:
-            epoch = data[:, start:end]
-
-            # Baseline correction
-            bl_start = event_sample + baseline_start
-            bl_end = event_sample + baseline_end
-            if bl_start >= 0 and bl_end <= data.shape[1]:
-                baseline = data[:, bl_start:bl_end]
-
-                if baseline_correction == "mean":
-                    epoch = epoch - np.mean(baseline, axis=1, keepdims=True)
-                elif baseline_correction == "zscore":
-                    baseline_mean = np.mean(baseline, axis=1, keepdims=True)
-                    baseline_std = np.std(baseline, axis=1, keepdims=True)
-                    epoch = (epoch - baseline_mean) / baseline_std
-
-            epochs.append(epoch)
-            n_valid_trials += 1
-
-    if n_valid_trials == 0:
-        return {
-            "average": np.zeros((n_channels, epoch_length)),
-            "std": np.zeros((n_channels, epoch_length)),
-            "sem": np.zeros((n_channels, epoch_length)),
-            "n_trials": 0,
-            "epoch_length": epoch_length,
-            "sfreq": sfreq,
-            "time_axis": np.arange(epoch_length) / sfreq + response_window[0],
-        }
-
-    epochs_array = np.array(epochs)
-
-    # Average across trials
-    average_response = np.mean(epochs_array, axis=0)
-    std_response = np.std(epochs_array, axis=0)
-    sem_response = std_response / np.sqrt(n_valid_trials)
-
+    epoch_array = np.stack(epochs)
+    n_trials = len(epochs)
+    std = epoch_array.std(axis=0, ddof=1) if n_trials > 1 else None
     return {
-        "average": average_response,
-        "std": std_response,
-        "sem": sem_response,
-        "n_trials": n_valid_trials,
-        "epoch_length": epoch_length,
+        "average": epoch_array.mean(axis=0),
+        "std": std,
+        "sem": std / np.sqrt(n_trials) if std is not None else None,
+        "n_trials": n_trials,
+        "n_channels": data.shape[0],
+        "n_excluded_trials": len(samples) - n_trials,
+        "epoch_length": response_end - response_start,
         "sfreq": sfreq,
-        "time_axis": np.arange(epoch_length) / sfreq + response_window[0],
+        "time_axis": np.arange(response_start, response_end) / sfreq,
     }
 
 
@@ -122,20 +107,10 @@ def block_averaging(
 # ============================================================================
 
 
-def _canonical_hrf(sfreq: float, model: str, duration: float = 32.0) -> np.ndarray:
-    """Return a normalized canonical double-gamma HRF sampled at ``sfreq``."""
-    from scipy.stats import gamma
-
-    times = np.arange(0.0, duration, 1.0 / sfreq)
-    if model == "spm":
-        hrf: np.ndarray = gamma.pdf(times, 6) - gamma.pdf(times, 16) / 6.0
-    elif model == "glover":
-        hrf = gamma.pdf(times, 6) - 0.35 * gamma.pdf(times, 12)
-    else:
-        raise ValueError(f"Unsupported HRF model: {model}")
-    scale = np.max(hrf)
-    result: np.ndarray = hrf / scale if scale else hrf
-    return result
+def stimulus_sample_bounds(onset: int, duration: int, n_samples: int) -> tuple[int, int] | None:
+    """Return the half-open interval assigned to the GLM stimulus regressor."""
+    start = max(0, int(onset))
+    return (start, min(start + max(1, int(duration)), n_samples)) if start < n_samples else None
 
 
 def build_design_matrix(
@@ -178,10 +153,9 @@ def build_design_matrix(
         stimulus = np.zeros(n_samples, dtype=float)
         mask = events[:, 2] == cond_id
         for onset_sample, duration_samples in events[mask, :2]:
-            start = max(0, int(onset_sample))
-            duration_n = max(1, int(duration_samples))
-            end = min(start + duration_n, n_samples)
-            if start < n_samples:
+            bounds = stimulus_sample_bounds(onset_sample, duration_samples, n_samples)
+            if bounds is not None:
+                start, end = bounds
                 stimulus[start:end] = 1.0
         condition_columns.append(np.convolve(stimulus, hrf, mode="full")[:n_samples])
 
@@ -221,7 +195,7 @@ def first_level_glm(
     raw: Any,
     design_matrix: dict[str, Any],
     hrf_model: str = "glover",
-    noise_model: str = "ar1",
+    noise_model: str = "ols",
     nonfinite_policy: str = "error",
 ) -> dict[str, Any]:
     """Fit a first-level GLM.
@@ -230,7 +204,7 @@ def first_level_glm(
         raw: MNE Raw object with haemoglobin channels
         design_matrix: Output from build_design_matrix
         hrf_model: HRF model type
-        noise_model: Noise model ('ols' or 'ar1')
+        noise_model: Ordinary least-squares fit ('ols')
         nonfinite_policy: ``error`` fails closed and records input quality;
             ``drop_channels`` explicitly excludes affected channels while
             retaining their original channel indices in downstream outputs.
@@ -238,9 +212,22 @@ def first_level_glm(
     Returns:
         Dictionary with GLM results (beta maps, statistics)
     """
+    if noise_model != "ols":
+        raise ValueError("The MNE Task GLM implements noise_model='ols'.")
     data = raw.get_data()
-    channel_indices = list(range(data.shape[0]))
-    X = design_matrix["design_matrix"]
+    short_channels = set(design_matrix.get("short_channel_indices", ()))
+    channel_indices = [index for index in range(data.shape[0]) if index not in short_channels]
+    if not channel_indices:
+        raise ValueError("The Task GLM requires at least one non-short channel.")
+    if short_channels:
+        from fnirs_flow.adapters.mne_nirs_nuisance import nuisance_signal_identity
+
+        if design_matrix.get("short_channel_input_identity") != nuisance_signal_identity(raw, data):
+            raise ValueError("The nuisance design and GLM must consume the same haemoglobin recording and channels.")
+        data = data[channel_indices]
+    X = np.asarray(design_matrix["design_matrix"], dtype=float)
+    if X.ndim != 2 or X.shape[0] != data.shape[1] or X.shape[1] == 0:
+        raise ValueError("GLM design matrix requires one row per sample and at least one regressor")
 
     finite_mask = np.isfinite(data)
     data_quality: dict[str, Any] = {
@@ -249,10 +236,10 @@ def first_level_glm(
         "nonfinite_value_count": 0,
         "affected_channel_count": 0,
         "affected_channel_indices": [],
-        "excluded_channel_indices": [],
+        "excluded_channel_indices": sorted(short_channels),
     }
     if not finite_mask.all():
-        affected_channels = np.flatnonzero(~finite_mask.all(axis=1)).astype(int).tolist()
+        affected_channels = [channel_indices[index] for index in np.flatnonzero(~finite_mask.all(axis=1))]
         details = {
             "status": "failed",
             "reason": "non_finite_haemoglobin_data",
@@ -268,13 +255,13 @@ def first_level_glm(
             if not keep.any():
                 details["reason"] = "no_finite_haemoglobin_channels"
                 raise GLMInputDataError("GLM input has no fully finite channels", details)
-            channel_indices = np.flatnonzero(keep).astype(int).tolist()
+            channel_indices = [index for index, usable in zip(channel_indices, keep, strict=True) if usable]
             data = data[keep]
             data_quality = {
                 **details,
                 "status": "adjusted",
                 "reason": "non_finite_channels_dropped",
-                "excluded_channel_indices": affected_channels,
+                "excluded_channel_indices": sorted([*short_channels, *affected_channels]),
                 "included_channel_count": len(channel_indices),
             }
         elif nonfinite_policy == "error":
@@ -293,42 +280,6 @@ def first_level_glm(
         raise ValueError("GLM design matrix contains non-finite values")
     if X.shape[0] <= X.shape[1]:
         raise ValueError("GLM requires more samples than regressors")
-    requested_noise_model = str(noise_model).casefold()
-    if requested_noise_model not in {"ols", "ar1"}:
-        raise ValueError(f"noise_model must be 'ols' or 'ar1', got {noise_model!r}")
-
-    if requested_noise_model == "ar1":
-        from fnirs_flow.analysis.first_level_solvers import SolverConfig, fit_first_level
-
-        solver_config = SolverConfig()
-        ar_betas: list[np.ndarray] = []
-        ar_stats: list[np.ndarray] = []
-        ar_residuals: list[np.ndarray] = []
-        ar_rhos: list[float] = []
-        ar_df = 0
-        for row in data:
-            fit = fit_first_level(row, X, solver_requested="ar1", solver_config=solver_config)
-            ar_betas.append(np.asarray(fit["beta"], dtype=float))
-            ar_stats.append(np.asarray(fit["statistic"], dtype=float))
-            ar_residuals.append(np.asarray(fit["residuals"], dtype=float))
-            ar_rhos.append(float(cast(Any, fit["ar1_rho"])))
-            ar_df = int(cast(Any, fit["df"]))
-        return {
-            "betas": np.asarray(ar_betas),
-            "t_stats": np.asarray(ar_stats),
-            "residuals": np.asarray(ar_residuals),
-            "n_channels": n_channels,
-            "channel_indices": channel_indices,
-            "n_conditions": len(design_matrix.get("conditions", [])),
-            "n_regressors": X.shape[1],
-            "conditions": design_matrix["conditions"],
-            "regressor_names": design_matrix.get("regressor_names", []),
-            "df": ar_df,
-            "hrf_model": hrf_model,
-            "noise_model": "ar1",
-            "ar1_rho": ar_rhos,
-            "data_quality": data_quality,
-        }
 
     # Solve OLS directly instead of forming the normal equations for the beta
     # estimate. Scaling prevents Accelerate/BLAS from emitting spurious
@@ -382,7 +333,9 @@ def estimate_contrast(
     Returns:
         Dictionary with contrast results
     """
-    betas = glm_result["betas"]
+    betas = np.asarray(glm_result["betas"], dtype=float)
+    if betas.ndim != 2 or not betas.size or not np.isfinite(betas).all():
+        raise ValueError("Contrast estimation requires a finite channels-by-regressors beta matrix.")
     n_channels = glm_result["n_channels"]
     channel_indices = list(glm_result.get("channel_indices", range(n_channels)))
     n_conditions = int(glm_result.get("n_conditions", len(glm_result.get("conditions", []))))
@@ -397,9 +350,12 @@ def estimate_contrast(
         source_weights = list(contrast.get("weights", []))
         source_conditions = [str(value) for value in contrast.get("conditions", [])]
         if source_conditions:
+            if len(set(source_conditions)) != len(source_conditions):
+                raise ValueError(f"Contrast '{name}' contains duplicate conditions.")
             if len(source_weights) != len(source_conditions):
                 raise ValueError(
-                    f"Contrast '{name}' has {len(source_weights)} weights for {len(source_conditions)} named conditions"
+                    f"Contrast '{name}' has {len(source_weights)} weights for "
+                    f"{len(source_conditions)} named conditions"
                 )
             missing = [condition for condition in source_conditions if condition not in regressor_names]
             if missing:
@@ -421,6 +377,8 @@ def estimate_contrast(
                 f"{n_conditions} condition weights or {n_regressors} regressor weights"
             )
 
+        if not np.isfinite(weights).all():
+            raise ValueError(f"Contrast '{name}' must use finite weights.")
         c_betas = betas @ weights
 
         contrast_results.append(
@@ -493,17 +451,28 @@ def roi_output(
             "warning": "No ROI mapping provided. Only channel-level results available.",
         }
 
+    channels = channel_results["channels"]
     rois = []
     for roi_name, channel_indices in roi_mapping.items():
+        if (
+            not isinstance(channel_indices, (tuple, list)) or not channel_indices
+            or any(type(index) is not int or index < 0 for index in channel_indices)
+            or len(set(channel_indices)) != len(channel_indices)
+        ):
+            raise ValueError(f"ROI {roi_name!r} must contain unique nonnegative channel indices.")
         selected_channels = [
-            channel for channel in channel_results["channels"] if int(channel.get("channel_idx", -1)) in channel_indices
+            channel
+            for channel in channels
+            if int(channel.get("channel_idx", -1)) in channel_indices
         ]
         roi_data = {"roi_name": roi_name, "n_channels": len(selected_channels)}
-        for key in channel_results["channels"][0]:
-            if key == "channel_idx":
-                continue
-            values = [channel[key] for channel in selected_channels if key in channel]
-            roi_data[f"{key}_mean"] = float(np.mean(values)) if values else 0.0
+        if not selected_channels:
+            roi_data["status"] = "no_retained_channels"
+        else:
+            for key in sorted(set().union(*(channel.keys() for channel in selected_channels)) - {"channel_idx"}):
+                values = [channel[key] for channel in selected_channels if key in channel]
+                if values and np.isfinite(values).all():
+                    roi_data[f"{key}_mean"] = float(np.mean(values))
         rois.append(roi_data)
 
     return {

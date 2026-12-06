@@ -22,13 +22,12 @@ from fnirs_flow.adapters.mne_nirs_analysis import (
     first_level_glm,
     roi_output,
 )
-from fnirs_flow.adapters.mne_nirs_io import capture_versions, read_raw_snirf
+from fnirs_flow.adapters.mne_nirs_io import capture_versions, read_raw_snirf, signal_artifact_type
 from fnirs_flow.adapters.mne_nirs_preprocessing import (
     beer_lambert_law,
     cbsi_motion_correction,
     compute_coefficient_of_variation,
     compute_snr,
-    detect_bad_channels,
     filter_raw,
     ica_motion_correction,
     notch_filter,
@@ -43,27 +42,18 @@ from fnirs_flow.adapters.mne_nirs_preprocessing import (
     wavelet_motion_correction,
 )
 from fnirs_flow.execution.artifacts import ArtifactRecord, ArtifactStore
+from fnirs_flow.execution.preprocessing_cache import cached_signal
 from fnirs_flow.execution.provenance import ProvenanceRecord
+from fnirs_flow.flow.operation_parameters import SHORT_CHANNEL_METHODS
 
 
 def _copy_raw_with_data(raw: Any, new_data: np.ndarray) -> Any:
-    """Create a new MNE Raw object with replaced data, avoiding private attribute mutation."""
-    try:
-        import mne
-
-        info = raw.info.copy()
-        new_raw = mne.io.RawArray(new_data, info, first_samp=raw.first_samp, verbose=False)
-        annotations = getattr(raw, "annotations", None)
-        if annotations is not None:
-            new_raw.set_annotations(annotations)
-        acquisition = getattr(raw, "_fnirs_flow_acquisition", None)
-        if acquisition is not None:
-            # Without the acquisition geometry, a later MBLL falls back to the
-            # default DPF instead of the flow's explicit ppf/wavelengths.
-            setattr(new_raw, "_fnirs_flow_acquisition", acquisition)
-        return new_raw
-    except ImportError:
-        raise ImportError("MNE-Python is required. Install with: pip install fnirs-flow[mne]") from None
+    """Replace samples on a copy and preserve timing, bads and annotations."""
+    result = raw.copy().load_data()
+    if new_data.shape != result.get_data().shape:
+        raise ValueError("A signal transformation must preserve channel and sample identity.")
+    result._data[...] = new_data
+    return result
 
 
 def _compute_raw_hash(raw: Any) -> str:
@@ -73,28 +63,14 @@ def _compute_raw_hash(raw: Any) -> str:
         n_channels = str(len(raw.ch_names)).encode()
         n_times = str(len(raw.times)).encode()
 
-        data = np.ascontiguousarray(raw.get_data())
-        data_bytes = data.tobytes()
+        data = raw.get_data()
+        sample = np.concatenate([data[:, :100], data[:, -100:]]) if data.shape[1] > 200 else data
+        data_bytes = sample.tobytes()
 
         combined = ch_names + n_channels + n_times + data_bytes
-        return hashlib.sha256(combined).hexdigest()
+        return hashlib.sha256(combined).hexdigest()[:16]
     except (AttributeError, ValueError, TypeError):
-        return hashlib.sha256(str(raw.ch_names).encode()).hexdigest()
-
-
-def _artifact_type_for_raw(raw: Any) -> str:
-    """Describe the actual signal domain instead of inferring it from the method."""
-    try:
-        channel_types = set(raw.get_channel_types())
-    except (AttributeError, TypeError, ValueError):
-        return "SignalData"
-    if channel_types & {"hbo", "hbr"}:
-        return "HaemoglobinData"
-    if "fnirs_od" in channel_types:
-        return "OpticalDensity"
-    if channel_types & {"fnirs_cw_amplitude", "fnirs_fd_ac_amplitude", "fnirs_fd_phase"}:
-        return "RawIntensity"
-    return "SignalData"
+        return hashlib.sha256(str(raw.ch_names).encode()).hexdigest()[:16]
 
 
 class MneNirsAdapter:
@@ -106,6 +82,8 @@ class MneNirsAdapter:
       3. Emits a structured ArtifactRecord
       4. Writes real artifact files (JSON/TSV) to outdir
     """
+
+    backend_id = "mne_nirs"
 
     def __init__(
         self,
@@ -211,50 +189,54 @@ class MneNirsAdapter:
         )
         return path
 
-    def _write_qc_tsv(self, qc: dict[str, Any]) -> Path | None:
-        """Write QC channel-level results as TSV."""
+    def _write_qc_report(self, step_id: str, qc: dict[str, Any]) -> None:
+        """Store an immutable JSON report and its channel-level TSV for this step."""
         if not self._outdir:
-            return None
+            self._emit_artifact("QCReport", None, step_id, {})
+            return
         import csv
+        import json
 
-        prefix = self._entity_prefix()
-        filename = f"{prefix}_desc-qc_channels.tsv"
-        path = self._outdir / filename
+        self._artifact_sequence += 1
+        identity = f"{step_id}-{self._artifact_sequence}"
+        prefix = f"{self._entity_prefix()}_desc-{identity}"
+        report_path = self._outdir / f"{prefix}_qc_summary.json"
+        channels_path = self._outdir / f"{prefix}_qc_channels.tsv"
+        report_path.write_text(json.dumps(qc, indent=2, allow_nan=False), encoding="utf-8")
         bad_mask = qc.get("bad_channel_mask", [])
         sci_vals = qc.get("sci_values", [])
-        with open(path, "w", newline="", encoding="utf-8") as f:
+        with channels_path.open("w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f, delimiter="\t")
             writer.writerow(["channel_idx", "sci", "is_bad"])
             for i in range(qc.get("n_channels", 0)):
                 sci = sci_vals[i] if i < len(sci_vals) else ""
                 is_bad = bad_mask[i] if i < len(bad_mask) else ""
                 writer.writerow([i, sci, is_bad])
-        resolved_path = path.resolve()
-        self._artifacts.register(
-            ArtifactRecord(
-                artifact_id=f"compute_qc-qc_channels-{self._entity_id()}",
-                subject=self._subject,
-                session=self._session,
-                task=self._task,
-                run=self._run,
-                step_id="compute_qc",
-                artifact_type="QCChannels",
-                path=str(resolved_path),
-                sha256=hashlib.sha256(resolved_path.read_bytes()).hexdigest(),
-                created_at=datetime.now(timezone.utc).isoformat(),
+        for path, artifact_type in ((report_path, "QCReport"), (channels_path, "QCChannels")):
+            self._artifacts.register(
+                ArtifactRecord(
+                    artifact_id=f"{identity}-{artifact_type}-{self._entity_id()}",
+                    subject=self._subject,
+                    session=self._session,
+                    task=self._task,
+                    run=self._run,
+                    step_id=step_id,
+                    artifact_type=artifact_type,
+                    path=str(path.resolve()),
+                    sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                    created_at=datetime.now(timezone.utc).isoformat(),
+                )
             )
-        )
-        return path
 
     def read_run(self, filepath: str | Path) -> Any:
         """Read a SNIRF run file."""
-        raw = read_raw_snirf(filepath)
+        raw = cached_signal(self._versions, lambda: read_raw_snirf(filepath))
         source_name = Path(filepath).name
         self._provenance.log(
             step_id="read_run",
             parameters={"source_file": source_name},
         )
-        self._emit_artifact("RawIntensity", raw, "read_run", {"source_file": source_name})
+        self._emit_artifact(signal_artifact_type(raw), raw, "read_run", {"source_file": source_name})
         # Write import summary
         summary = {
             "step": "read_run",
@@ -270,7 +252,7 @@ class MneNirsAdapter:
 
     def to_optical_density(self, raw: Any) -> Any:
         """Convert intensity to optical density."""
-        result = optical_density(raw)
+        result = cached_signal(self._versions, lambda: optical_density(raw))
         self._provenance.log(
             step_id="optical_density",
             parameters={},
@@ -348,25 +330,7 @@ class MneNirsAdapter:
                 "preset": preset,
             },
         )
-        # Emit QC report artifact (no raw object, use None)
-        artifact_id = f"qc-{self._entity_id()}"
-        self._artifacts.register(
-            ArtifactRecord(
-                artifact_id=artifact_id,
-                subject=self._subject,
-                session=self._session,
-                task=self._task,
-                run=self._run,
-                step_id="compute_qc",
-                artifact_type="QCReport",
-                created_at=datetime.now(timezone.utc).isoformat(),
-            )
-        )
-        # Write QC summary JSON
-        summary = {k: v for k, v in qc.items() if k != "sci_values"}
-        self._write_artifact_file("compute_qc", "qc_summary", summary)
-        # Write QC channels TSV
-        self._write_qc_tsv(qc)
+        self._write_qc_report("compute_qc", qc)
         return qc
 
     def apply_motion_correction(
@@ -377,19 +341,28 @@ class MneNirsAdapter:
     ) -> Any:
         """Apply motion correction."""
         data = raw.get_data()
+        if not np.isfinite(data).all():
+            raise ValueError("Motion correction requires finite signal data.")
 
         resolved: dict[str, Any] = {"method": method}
         if method == "tddr":
-            result = temporal_derivative_distribution_repair(raw)
+            if hasattr(raw, "annotations") and any(
+                str(label).lower().startswith(("bad boundary", "edge boundary"))
+                for label in raw.annotations.description
+            ):
+                raise ValueError("Run TDDR on each continuous segment before concatenation.")
+            result = cached_signal(self._versions, lambda: temporal_derivative_distribution_repair(raw))
         elif method == "wavelet":
             resolved.update(
                 wavelet_level=kwargs.get("wavelet_level", 5),
                 threshold_type=kwargs.get("threshold_type", "soft"),
             )
-            corrected = wavelet_motion_correction(
-                data,
-                wavelet_level=resolved["wavelet_level"],
-                threshold_type=resolved["threshold_type"],
+            corrected = cached_signal(
+                self._versions, lambda: wavelet_motion_correction(
+                    data,
+                    wavelet_level=resolved["wavelet_level"],
+                    threshold_type=resolved["threshold_type"],
+                ),
             )
             result = _copy_raw_with_data(raw, corrected)
         elif method == "spline":
@@ -397,10 +370,13 @@ class MneNirsAdapter:
                 spline_segments=kwargs.get("spline_segments", 3),
                 threshold=kwargs.get("threshold", 1.0),
             )
-            corrected = spline_motion_correction(
-                data,
-                spline_segments=resolved["spline_segments"],
-                threshold=resolved["threshold"],
+            corrected = cached_signal(
+                self._versions, lambda: spline_motion_correction(
+                    data,
+                    spline_segments=resolved["spline_segments"],
+                    threshold=resolved["threshold"],
+                    artifact_mask=kwargs.get("artifact_mask"),
+                ),
             )
             result = _copy_raw_with_data(raw, corrected)
         elif method == "ica":
@@ -408,10 +384,12 @@ class MneNirsAdapter:
                 n_components=kwargs.get("n_components"),
                 threshold=kwargs.get("threshold", 3.0),
             )
-            corrected, components = ica_motion_correction(
-                data,
-                n_components=resolved["n_components"],
-                threshold=resolved["threshold"],
+            corrected, components = cached_signal(
+                self._versions, lambda: ica_motion_correction(
+                    data,
+                    n_components=resolved["n_components"],
+                    threshold=resolved["threshold"],
+                ),
             )
             result = _copy_raw_with_data(raw, corrected)
         elif method == "pca":
@@ -419,10 +397,12 @@ class MneNirsAdapter:
                 n_components=kwargs.get("n_components", 0.95),
                 threshold=kwargs.get("threshold", 3.0),
             )
-            corrected = pca_motion_correction(
-                data,
-                n_components=resolved["n_components"],
-                threshold=resolved["threshold"],
+            corrected = cached_signal(
+                self._versions, lambda: pca_motion_correction(
+                    data,
+                    n_components=resolved["n_components"],
+                    threshold=resolved["threshold"],
+                ),
             )
             result = _copy_raw_with_data(raw, corrected)
         elif method == "cbsi":
@@ -437,7 +417,7 @@ class MneNirsAdapter:
             parameters=resolved,
         )
         self._emit_artifact(
-            _artifact_type_for_raw(raw),
+            signal_artifact_type(raw),
             result,
             "motion_correction",
             resolved,
@@ -449,6 +429,8 @@ class MneNirsAdapter:
             "parameters": resolved,
         }
         self._write_artifact_file("motion_correction", "motion_report", report)
+        if method == "ica" and kwargs.get("return_components"):
+            return {"od_corrected": result, "ica_components": components}
         return result
 
     def apply_cbsi_correction(self, hbo: Any, hbr: Any) -> tuple[Any, Any]:
@@ -496,13 +478,19 @@ class MneNirsAdapter:
             resolved.setdefault("phase", "zero_sosfiltfilt")
 
         if filter_type == "bandpass":
-            result = filter_raw(raw, l_freq=l_freq, h_freq=h_freq, method=implementation, **kwargs)
+            result = cached_signal(
+                self._versions, lambda: filter_raw(raw, l_freq=l_freq, h_freq=h_freq, method=implementation, **kwargs)
+            )
         elif filter_type == "notch":
             freqs = kwargs.get("freqs", [50.0, 100.0])
             notch_kwargs = {key: value for key, value in kwargs.items() if key != "freqs"}
-            result = notch_filter(raw, freqs=freqs, method=implementation, **notch_kwargs)
+            result = cached_signal(
+                self._versions, lambda: notch_filter(raw, freqs=freqs, method=implementation, **notch_kwargs)
+            )
         elif filter_type == "lowpass":
-            result = filter_raw(raw, l_freq=None, h_freq=h_freq, method=implementation, **kwargs)
+            result = cached_signal(
+                self._versions, lambda: filter_raw(raw, l_freq=None, h_freq=h_freq, method=implementation, **kwargs)
+            )
         else:
             raise ValueError(f"Unknown filter type: {filter_type}. Supported: bandpass, notch, lowpass")
 
@@ -547,8 +535,12 @@ class MneNirsAdapter:
         sci_threshold: float = 0.8,
         cv_threshold: float = 0.15,
         snr_threshold: float = 2.0,
+        *,
+        od: Any | None = None,
     ) -> dict[str, Any]:
-        """Compute comprehensive QC metrics."""
+        """Assess intensity CV, with SCI and spectral SNR evaluated after OD conversion."""
+        if set(raw.get_channel_types()) != {"fnirs_cw_amplitude"}:
+            raise ValueError("Combined QC requires raw continuous-wave intensity for the CV calculation.")
         data = raw.get_data()
 
         for name, value, lower, upper in (
@@ -560,20 +552,24 @@ class MneNirsAdapter:
                 range_text = f"{lower} and {upper}" if upper is not None else f"at least {lower}"
                 raise ValueError(f"{name} must be between {range_text}")
 
-        sci_values = np.asarray(scalp_coupling_index(raw), dtype=float)
+        od = optical_density(raw) if od is None else od
+        od_data = od.get_data()
+        sci_values = np.asarray(scalp_coupling_index(od), dtype=float)
         cv_values = compute_coefficient_of_variation(data)
-        snr_values = compute_snr(data, fs=raw.info["sfreq"])
+        invalid_intensity = ~np.isfinite(data).all(axis=1) | np.any(data <= 0, axis=1)
+        cv_values[invalid_intensity] = np.inf
+        snr_values = compute_snr(od_data, fs=raw.info["sfreq"])
         sd_dists = np.asarray(source_detector_distances(raw.info), dtype=float)
         short_chs = short_channels(raw.info)
 
-        bad_channels = detect_bad_channels(
-            data,
-            sci_values=sci_values,
-            cv_threshold=cv_threshold,
-            snr_threshold=snr_threshold,
-            sci_threshold=sci_threshold,
-            fs=float(raw.info["sfreq"]),
+        bad_mask = (
+            ~np.isfinite(cv_values) | (cv_values > cv_threshold)
+            | ~np.isfinite(snr_values) | (snr_values < snr_threshold)
+            | ~np.isfinite(sci_values) | (sci_values < sci_threshold)
+            | np.isin(raw.ch_names, raw.info.get("bads", []))
         )
+        optode_pairs = np.asarray([name.rsplit(" ", 1)[0] for name in raw.ch_names])
+        bad_mask = np.isin(optode_pairs, optode_pairs[bad_mask])
 
         finite_sci = sci_values[np.isfinite(sci_values)]
         finite_cv = cv_values[np.isfinite(cv_values)]
@@ -592,11 +588,18 @@ class MneNirsAdapter:
             "n_channels": len(sci_values),
             "n_short_channels": int(short_chs.sum()) if hasattr(short_chs, "sum") else 0,
             "sd_distance_mean": float(np.mean(finite_distances)) if finite_distances.size else 0.0,
-            "n_bad_channels": bad_channels["n_bad"],
-            "bad_channel_percentage": bad_channels["bad_percentage"],
-            "bad_channel_mask": bad_channels["bad_mask"].tolist(),
+            "n_bad_channels": int(bad_mask.sum()),
+            "bad_channel_percentage": float(100 * bad_mask.mean()),
+            "bad_channel_mask": bad_mask.tolist(),
             "sci_values": [float(value) if np.isfinite(value) else None for value in sci_values],
             "n_invalid_sci": int((~np.isfinite(sci_values)).sum()),
+            "signal_receipts": {
+                "intensity_float64_le_sha256": hashlib.sha256(np.ascontiguousarray(data, dtype="<f8").data).hexdigest(),
+                "od_float64_le_sha256": hashlib.sha256(np.ascontiguousarray(od_data, dtype="<f8").data).hexdigest(),
+                "sfreq_hz": float(raw.info["sfreq"]),
+                "channel_names": list(raw.ch_names),
+                "sci_band_hz": [0.7, 1.5],
+            },
             "thresholds": {
                 "sci": sci_threshold,
                 "cv": cv_threshold,
@@ -612,19 +615,7 @@ class MneNirsAdapter:
                 "snr_threshold": snr_threshold,
             },
         )
-        self._emit_artifact(
-            "QCReport",
-            raw,
-            "compute_advanced_qc",
-            {
-                "sci_threshold": sci_threshold,
-                "cv_threshold": cv_threshold,
-                "snr_threshold": snr_threshold,
-            },
-        )
-        summary = {key: value for key, value in qc.items() if key not in {"sci_values", "bad_channel_mask"}}
-        self._write_artifact_file("compute_advanced_qc", "qc_summary", summary)
-        self._write_qc_tsv(qc)
+        self._write_qc_report("compute_advanced_qc", qc)
         return qc
 
     def compute_sci_qc(
@@ -635,6 +626,11 @@ class MneNirsAdapter:
         threshold: float = 0.8,
     ) -> dict[str, Any]:
         """Compute only the declared scalp-coupling-index assessment."""
+        sfreq = float(raw.info["sfreq"])
+        if not 0 < l_freq < h_freq < sfreq / 2 or not 0 <= threshold <= 1:
+            raise ValueError("SCI requires an ordered cardiac band below Nyquist and a threshold in [0, 1].")
+        if raw.info.get("lowpass", sfreq / 2) < h_freq or raw.info.get("highpass", 0) > l_freq:
+            raise ValueError("The recording's prior filter cuts into the SCI cardiac band.")
         values = np.asarray(scalp_coupling_index(raw, l_freq=l_freq, h_freq=h_freq), dtype=float)
         passed = np.isfinite(values) & (values >= threshold)
         parameters = {"l_freq": l_freq, "h_freq": h_freq, "threshold": threshold}
@@ -653,8 +649,14 @@ class MneNirsAdapter:
         raw: Any,
         cv_threshold: float = 0.15,
     ) -> dict[str, Any]:
-        """Compute only the declared coefficient-of-variation assessment."""
-        values = np.asarray(compute_coefficient_of_variation(raw.get_data()), dtype=float)
+        """Compute CV on untransformed linear fNIRS intensities."""
+        if set(raw.get_channel_types()) != {"fnirs_cw_amplitude"}:
+            raise ValueError("CV requires raw continuous-wave intensity, before optical-density conversion.")
+        if not np.isfinite(cv_threshold) or cv_threshold < 0:
+            raise ValueError("CV threshold must be finite and nonnegative.")
+        data = raw.get_data()
+        values = np.asarray(compute_coefficient_of_variation(data), dtype=float)
+        values[np.any(data <= 0, axis=1)] = np.inf
         passed = np.isfinite(values) & (values <= cv_threshold)
         parameters = {"cv_threshold": cv_threshold}
         result = {
@@ -728,26 +730,41 @@ class MneNirsAdapter:
         raw: Any,
         short_channel_threshold: float = 0.01,
         method: str = "linear",
+        require_short_channels: bool = False,
     ) -> Any:
         """Apply short-channel regression to remove systemic physiological noise."""
+        if method not in SHORT_CHANNEL_METHODS:
+            raise ValueError(f"Unsupported short-channel regression method {method!r}.")
         data = raw.get_data()
         short_ch_mask = short_channels(raw.info, threshold=short_channel_threshold)
 
         if not short_ch_mask.any():
             self._provenance.log(
                 step_id="short_channel_regression",
-                parameters={"method": method, "n_short_channels": 0},
+                parameters={
+                    "method": method, "short_channel_threshold": short_channel_threshold,
+                    "n_short_channels": 0, "applied": False,
+                },
             )
+            if require_short_channels:
+                raise ValueError("Short-channel regression was not applied. No short channels remain.")
             return raw
 
+        if require_short_channels and not np.any(
+            np.isfinite(data[short_ch_mask]).all(axis=1) & (np.std(data[short_ch_mask], axis=1) > 0)
+        ):
+            raise ValueError("Short-channel regression was not applied. No usable short-channel signal remains.")
         cleaned_data = short_channel_regression(data, short_ch_mask, method=method)
         raw = _copy_raw_with_data(raw, cleaned_data)
+        raw._fnirs_flow_short_channel_regression = True
 
         self._provenance.log(
             step_id="short_channel_regression",
             parameters={
                 "method": method,
+                "short_channel_threshold": short_channel_threshold,
                 "n_short_channels": int(short_ch_mask.sum()),
+                "applied": True,
             },
         )
         self._emit_artifact("HaemoglobinData", raw, "short_channel_regression", {"method": method})
@@ -800,7 +817,7 @@ class MneNirsAdapter:
 
     def to_haemoglobin(self, raw: Any, ppf: Any = 6.0, sd_distances: Any = None) -> Any:
         """Convert OD to haemoglobin concentration."""
-        result = beer_lambert_law(raw, ppf=ppf, sd_distances=sd_distances)
+        result = cached_signal(self._versions, lambda: beer_lambert_law(raw, ppf=ppf, sd_distances=sd_distances))
         self._provenance.log(
             step_id="beer_lambert_law",
             parameters={"ppf": ppf},
@@ -868,6 +885,23 @@ class MneNirsAdapter:
         )
         return path
 
+    def cardiac_coupling_report(self, raw: Any, **parameters: Any) -> dict[str, Any]:
+        from fnirs_flow.adapters.mne_nirs_quality import cardiac_coupling_report
+
+        report = cardiac_coupling_report(raw, **parameters)
+        self._provenance.log(step_id="cardiac_coupling_report", parameters=parameters)
+        self._write_artifact_file("cardiac_coupling_report", "cardiac_coupling_report", report)
+        return report
+
+    def short_channel_pca_design(self, raw: Any, design: dict[str, Any], **parameters: Any) -> dict[str, Any]:
+        from fnirs_flow.adapters.mne_nirs_nuisance import short_channel_pca_design
+
+        result = short_channel_pca_design(raw, design, **parameters)
+        summary = result["short_channel_pca"]
+        self._provenance.log(step_id="short_channel_pca_design", parameters=summary)
+        self._write_artifact_file("short_channel_pca_design", "short_channel_pca_design", summary)
+        return result
+
     def build_design_matrix(
         self,
         raw: Any,
@@ -881,7 +915,7 @@ class MneNirsAdapter:
         sfreq = raw.info.get("sfreq", 10.0)
         result = build_design_matrix(
             raw,
-            events,
+            np.asarray(events),
             event_id,
             sfreq,
             hrf_model=hrf_model,
@@ -921,7 +955,7 @@ class MneNirsAdapter:
         raw: Any,
         design_matrix: dict[str, Any],
         hrf_model: str = "glover",
-        noise_model: str = "ar1",
+        noise_model: str = "ols",
         nonfinite_policy: str = "error",
     ) -> dict[str, Any]:
         """Fit first-level GLM."""

@@ -57,9 +57,14 @@ def detect_processed_hb_artifacts(
     finite = np.isfinite(hbo) & np.isfinite(hbr)
     safe_hbo = np.where(np.isfinite(hbo), hbo, np.nan)
     safe_hbr = np.where(np.isfinite(hbr), hbr, np.nan)
-    mask = (~finite) | (robust_z(safe_hbo) >= level_z_threshold) | (robust_z(safe_hbr) >= level_z_threshold)
-    mask[1:] |= (robust_z(np.diff(safe_hbo, axis=0)) >= derivative_z_threshold) | (
-        robust_z(np.diff(safe_hbr, axis=0)) >= derivative_z_threshold
+    mask = (
+        (~finite)
+        | (robust_z(safe_hbo) >= level_z_threshold)
+        | (robust_z(safe_hbr) >= level_z_threshold)
+    )
+    mask[1:] |= (
+        (robust_z(np.diff(safe_hbo, axis=0)) >= derivative_z_threshold)
+        | (robust_z(np.diff(safe_hbr, axis=0)) >= derivative_z_threshold)
     )
     dt = float(np.median(np.diff(times)))
     pad = int(np.ceil(padding_seconds_each_side / dt))
@@ -120,8 +125,7 @@ def read_processed_hb_artifact_mask(
     expected_numbers = [parse_channel_number(name) for name in expected]
     observed_numbers = [parse_channel_number(name) for name in observed]
     if (
-        None in expected_numbers
-        or None in observed_numbers
+        None in expected_numbers or None in observed_numbers
         or len(set(expected_numbers)) != len(expected_numbers)
         or len(set(observed_numbers)) != len(observed_numbers)
         or set(observed_numbers) != set(expected_numbers)

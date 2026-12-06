@@ -197,6 +197,7 @@ def validity(signal: OpticalSignal) -> dict:
         raise ValueError("INTENSITY_REQUIRED: validity checks require intensity")
     finite = np.isfinite(signal.data)
     good = finite & (signal.data > 0)
+    minima = np.where(finite, signal.data, np.inf).min(axis=0)
     return {
         "source_sha256": signal.metadata.get("source_sha256"),
         "data_sha256": hashlib.sha256(signal.data.tobytes()).hexdigest(),
@@ -205,7 +206,7 @@ def validity(signal: OpticalSignal) -> dict:
         "keep_pairs": good.all(axis=(0, 2)).tolist(),
         "nonpositive_counts": ((signal.data <= 0) & finite).sum(axis=0).tolist(),
         "nonfinite_counts": (~finite).sum(axis=0).tolist(),
-        "minimum": np.where(finite, signal.data, np.inf).min(axis=0).tolist(),
+        "minimum": [[float(value) if np.isfinite(value) else None for value in row] for row in minima],
     }
 
 
@@ -240,8 +241,7 @@ def select(signal: OpticalSignal, *, report=None, include_channels=None, exclude
 
 
 def native_hb(signal: OpticalSignal) -> OpticalSignal:
-    from ._omm.omm_to_nirs_spm import _header_profile, hb_coefficients, vendor_round
-    from ._omm.omm_to_nirs_spm import supported_record_flag as supported_flag
+    from ._omm.omm_to_nirs_spm import _header_profile, hb_coefficients, supported_record_flag, vendor_round
 
     if signal.stage != "dark_corrected" or signal.metadata.get("history") != ["omm_reader", "dark_current_correction"]:
         raise ValueError("NATIVE_PROFILE_INPUT: requires the full, unprocessed dark-corrected acquisition")
@@ -252,7 +252,7 @@ def native_hb(signal: OpticalSignal) -> OpticalSignal:
         signal.flags is None
         or signal.flags[0] != 0xA
         or np.count_nonzero(signal.flags == 0xA) != 1
-        or not np.all([supported_flag(int(v)) for v in signal.flags])
+        or not np.all([supported_record_flag(int(v)) for v in signal.flags])
         or signal.marks is None
         or np.any(signal.marks)
         or signal.errors is None
@@ -342,10 +342,8 @@ def to_mne(signal: OpticalSignal, geometry=None):
         "time": signal.time.copy(),
         "sample_first_samp": raw.first_samp,
         "sample_sfreq": raw.info["sfreq"],
-        **{
-            name: None if getattr(signal, name) is None else getattr(signal, name).copy()
-            for name in ("flags", "marks", "errors")
-        },
+        **{name: None if getattr(signal, name) is None else getattr(signal, name).copy()
+           for name in ("flags", "marks", "errors")},
         "stage": signal.stage,
     }
     return raw

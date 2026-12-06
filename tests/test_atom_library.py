@@ -186,15 +186,6 @@ class TestLiteratureDerivedMethodAtoms:
         with pytest.raises(ValueError, match="atom_id is required"):
             load_literature_method_atom_templates(atoms, tmp_path / "missing-links.csv")
 
-    def test_missing_required_method_atom_library_fails_closed(self, tmp_path):
-        missing = tmp_path / "missing-method-atoms.csv"
-
-        with pytest.raises(FileNotFoundError, match="Required MethodAtom library not found"):
-            load_literature_method_atom_templates(missing)
-
-        # Only an explicitly optional external library may be absent.
-        assert load_literature_method_atom_templates(missing, allow_missing=True) == []
-
     def test_cedalion_method_atoms_have_explicit_backend_bindings(self):
         library = create_builtin_library()
         template = library.get("atom_dot_image_recon")

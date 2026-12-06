@@ -1,0 +1,7 @@
+"""Compatibility imports for the shared Flow parameter rules."""
+
+from fnirs_flow.flow.operation_parameters import SHORT_CHANNEL_METHODS as SHORT_CHANNEL_METHODS
+from fnirs_flow.flow.operation_parameters import SHORT_CHANNEL_THRESHOLD_M as SHORT_CHANNEL_THRESHOLD_M
+from fnirs_flow.flow.operation_parameters import TASK_HRF_MODELS as TASK_HRF_MODELS
+from fnirs_flow.flow.operation_parameters import resolve_builtin_parameters as resolve_builtin_parameters
+from fnirs_flow.flow.operation_parameters import resolve_short_channel_parameters as resolve_short_channel_parameters

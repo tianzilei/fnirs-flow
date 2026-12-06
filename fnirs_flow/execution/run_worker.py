@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -11,23 +12,7 @@ from pydantic import BaseModel, Field
 from fnirs_flow.execution.concurrency import native_thread_limit
 from fnirs_flow.execution.engine import RunContext
 from fnirs_flow.execution.models import RunExecutionResult
-
-# Shared event installed by the process-pool initializer.  A worker checks it at
-# every run/atom boundary so a parent cancellation stops scientific work before
-# the parent releases the project lock or removes staging directories.
-_WORKER_CANCEL_EVENT: Any = None
-
-
-def initialize_worker_cancellation(cancel_event: Any) -> None:
-    """Install the parent-owned cancellation event in a pool worker process."""
-    global _WORKER_CANCEL_EVENT
-    _WORKER_CANCEL_EVENT = cancel_event
-
-
-def worker_cancel_requested() -> bool:
-    """Return whether the parent has requested cancellation of this worker."""
-    cancel_event = _WORKER_CANCEL_EVENT
-    return bool(cancel_event is not None and cancel_event.is_set())
+from fnirs_flow.settings import Settings
 
 
 class RunWorkerRequest(BaseModel):
@@ -38,6 +23,12 @@ class RunWorkerRequest(BaseModel):
     continue_on_failure: bool = True
     blas_threads: int = Field(default=1, ge=1)
     attempt_id: str = ""
+    project_dir: str = ""
+    preprocessing_cache_project: Path | None = None
+    preprocessing_cache: bool = True
+    backend_python_cedalion: Path | None = None
+    backend_python_mne_nirs: Path | None = None
+    backend_worker_timeout: int = Field(default=600, ge=1)
 
 
 class RunWorkerResponse(BaseModel):
@@ -47,17 +38,21 @@ class RunWorkerResponse(BaseModel):
 
 
 def execute_run_worker(request_payload: dict[str, Any]) -> dict[str, Any]:
-    """Execute one run without receiving locks, callbacks, adapters, or MNE objects.
-
-    Cancellation is cooperative: the worker observes the shared parent event at
-    each run/atom checkpoint.  An in-flight backend computation is not
-    interrupted, so the parent waits for workers to exit before returning.
-    """
+    """Execute one run without receiving locks, callbacks, adapters, or MNE objects."""
     request = RunWorkerRequest.model_validate(request_payload)
     run_context = RunContext.model_validate(request.run_context)
     service_type = getattr(importlib.import_module("fnirs_flow.execution.service"), "ExecutionService")
-    service = service_type(progress_callback=None, cancel_check=worker_cancel_requested)
+    settings = replace(
+        Settings.from_env(),
+        blas_threads=request.blas_threads,
+        preprocessing_cache=request.preprocessing_cache,
+        backend_python_cedalion=request.backend_python_cedalion,
+        backend_python_mne_nirs=request.backend_python_mne_nirs,
+        backend_worker_timeout=request.backend_worker_timeout,
+    )
+    service = service_type(runtime_settings=settings, preprocessing_cache_project=request.preprocessing_cache_project)
     service._active_attempt_id = request.attempt_id
+    service._active_project_dir = Path(request.project_dir) if request.project_dir else None
     with native_thread_limit(request.blas_threads):
         result = service.run_executor.execute(
             run_context,

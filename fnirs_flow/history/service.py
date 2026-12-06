@@ -227,17 +227,11 @@ class HistoryService:
         return obj.flow
 
     def check_dirty(self, current_flow: dict[str, Any]) -> bool:
-        """Return True if current_flow differs from HEAD.
-
-        Compare the full flow as well as the semantic hash: metadata-only
-        edits keep the hash stable but are still changes (commit() accepts
-        them), so dirty state and commit eligibility must agree.
-        """
+        """Return True if current_flow differs from HEAD."""
         state = self._require_initialized()
         head_commit = self._store.get_commit(state.head.commit_id)
-        head_object = self._store.get_object(head_commit.design_object_id)
         current_hash = compute_semantic_flow_id(current_flow)
-        return current_hash != head_commit.semantic_flow_hash or current_flow != head_object.flow
+        return current_hash != head_commit.semantic_flow_hash
 
     # -- Query --
 
