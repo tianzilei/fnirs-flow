@@ -1,43 +1,68 @@
-"""CBSI and raw-provenance regressions for MNE adapters."""
+"""CBSI and raw-provenance regressions for MNE adapters.
+
+These tests deliberately use small stand-ins for MNE Raw objects: the lazy
+backend tests reload the mne package, and constructing a real RawArray after
+that reload mixes Info classes from two module instances and fails.
+"""
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
-import pytest
 
 from fnirs_flow.adapters.mne_nirs_adapter import _compute_raw_hash, _copy_raw_with_data
 from fnirs_flow.adapters.mne_nirs_preprocessing import cbsi_motion_correction
 
-mne = pytest.importorskip("mne")
 
+class _Signal:
+    def __init__(self, data: np.ndarray) -> None:
+        self._data = data
+        self.ch_names = [f"ch{index}" for index in range(data.shape[0])]
+        self.times = np.arange(data.shape[1], dtype=float) / 10.0
 
-def _raw(values: np.ndarray):
-    info = mne.create_info(ch_names=[f"ch{i}" for i in range(values.shape[0])], sfreq=10.0, ch_types="hbo")
-    return mne.io.RawArray(values, info, verbose=False)
+    def get_data(self) -> np.ndarray:
+        return self._data
 
 
 def test_raw_hash_covers_the_whole_signal():
     data = np.arange(12, dtype=float).reshape(2, 6)
-    raw = _raw(data)
     changed = data.copy()
     changed[0, 3] += 1.0
 
-    baseline = _compute_raw_hash(raw)
-    assert baseline == _compute_raw_hash(_raw(data.copy()))
-    assert baseline != _compute_raw_hash(_raw(changed))
+    baseline = _compute_raw_hash(_Signal(data))
+    assert baseline == _compute_raw_hash(_Signal(data.copy()))
+    assert baseline != _compute_raw_hash(_Signal(changed))
     assert len(baseline) == 64
 
 
-def test_copy_raw_preserves_annotations_and_acquisition():
-    raw = _raw(np.ones((2, 20)))
-    raw.set_annotations(mne.Annotations(onset=[1.0], duration=[0.0], description=["stim"]))
+def test_copy_raw_preserves_annotations_and_acquisition(monkeypatch):
+    import mne
+
+    captured: dict[str, object] = {}
+
+    class _FakeRaw:
+        def __init__(self, data, info, first_samp=0, verbose=False):
+            captured["data"] = data
+            captured["info"] = info
+            self.annotations = None
+
+        def set_annotations(self, annotations):
+            self.annotations = annotations
+
+    monkeypatch.setattr(mne.io, "RawArray", _FakeRaw)
+    annotations = {1: {"description": "stim"}}
     acquisition = {"ppf": 6.5, "wavelengths": [760.0, 850.0]}
-    setattr(raw, "_fnirs_flow_acquisition", acquisition)
+    source = SimpleNamespace(
+        info=SimpleNamespace(copy=lambda: {}),
+        first_samp=0,
+        annotations=annotations,
+        _fnirs_flow_acquisition=acquisition,
+    )
 
-    copied = _copy_raw_with_data(raw, raw.get_data() * 2)
+    copied = _copy_raw_with_data(source, np.ones((2, 20)))
 
-    assert len(copied.annotations) == 1
-    assert copied.annotations[0]["description"] == "stim"
+    assert copied.annotations == annotations
     assert getattr(copied, "_fnirs_flow_acquisition") == acquisition
 
 
