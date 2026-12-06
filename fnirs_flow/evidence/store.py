@@ -209,10 +209,16 @@ class VersionedEvidenceStore:
         self.current_path = self.root / "current_snapshot.json"
         self.lock_path = self.root / ".store.lock"
         self._lock = RLock()
+        self._events_cache: tuple[tuple[int, int], tuple[EvidenceEvent, ...]] | None = None
 
     def events(self) -> list[EvidenceEvent]:
-        if not self.events_path.exists():
+        try:
+            stat = self.events_path.stat()
+        except FileNotFoundError:
             return []
+        cache_key = (stat.st_mtime_ns, stat.st_size)
+        if self._events_cache is not None and self._events_cache[0] == cache_key:
+            return list(self._events_cache[1])
         events: list[EvidenceEvent] = []
         previous: str | None = None
         with self.events_path.open(encoding="utf-8") as handle:
@@ -226,6 +232,7 @@ class VersionedEvidenceStore:
                     raise ValueError(f"Evidence event hash chain invalid at line {line_number}")
                 previous = event.event_sha256
                 events.append(event)
+        self._events_cache = (cache_key, tuple(events))
         return events
 
     def latest_versions(self) -> dict[tuple[EvidenceObjectType, str], int]:
@@ -293,6 +300,7 @@ class VersionedEvidenceStore:
                 handle.flush()
                 os.fsync(handle.fileno())
             os.replace(temporary, self.events_path)
+            self._events_cache = None
             return tuple(additions)
 
     def tombstone(
