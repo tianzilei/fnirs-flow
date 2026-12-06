@@ -37,6 +37,14 @@ from fnirs_flow.infrastructure.filesystem import remove_macos_metadata_paths
 logger = logging.getLogger(__name__)
 
 
+def _validated_component(value: str, *, label: str) -> str:
+    """Reject path components that could escape the environment cache root."""
+    text = str(value)
+    if not text or text in {".", ".."} or "/" in text or "\\" in text or Path(text).is_absolute():
+        raise ValueError(f"invalid {label}: {text!r}")
+    return text
+
+
 class EnvironmentStatus(str, Enum):
     """Status of an isolated environment."""
 
@@ -171,15 +179,21 @@ class EnvironmentManager:
 
     def _compute_environment_id(self, profile_id: str, environment_revision: str) -> str:
         """Compute unique environment ID."""
-        return f"{profile_id}/{environment_revision}"
+        profile = _validated_component(profile_id, label="profile_id")
+        revision = _validated_component(environment_revision, label="environment_revision")
+        return f"{profile}/{revision}"
 
     def get_environment_path(self, profile_id: str, environment_revision: str) -> Path:
         """Get the path for an environment."""
-        return self._cache_root / profile_id / environment_revision
+        profile = _validated_component(profile_id, label="profile_id")
+        revision = _validated_component(environment_revision, label="environment_revision")
+        return self._cache_root / profile / revision
 
     def get_quarantine_path(self, profile_id: str, environment_revision: str) -> Path:
         """Get the quarantine path for a failed environment."""
-        return self._cache_root / ".quarantine" / profile_id / environment_revision
+        profile = _validated_component(profile_id, label="profile_id")
+        revision = _validated_component(environment_revision, label="environment_revision")
+        return self._cache_root / ".quarantine" / profile / revision
 
     def environment_exists(self, profile_id: str, environment_revision: str) -> bool:
         """Check if an environment exists and is ready."""
@@ -309,6 +323,11 @@ class EnvironmentManager:
         env_path = self.get_environment_path(profile_id, environment_revision)
         quarantine_path = self.get_quarantine_path(profile_id, environment_revision)
 
+        cache_root = self._cache_root.resolve()
+        for path in (env_path, quarantine_path):
+            if not path.resolve().is_relative_to(cache_root):
+                raise ValueError(f"environment path escapes cache root: {path}")
+
         removed = False
         for path in [env_path, quarantine_path]:
             if path.exists():
@@ -368,9 +387,11 @@ class EnvironmentManager:
 
     def get_lock(self, profile_id: str, environment_revision: str) -> EnvironmentLock:
         """Get a cross-process lock for an environment."""
+        profile = _validated_component(profile_id, label="profile_id")
+        revision = _validated_component(environment_revision, label="environment_revision")
         lock_dir = self._cache_root / ".locks"
         lock_dir.mkdir(parents=True, exist_ok=True)
-        lock_name = f"{profile_id}-{environment_revision}.lock"
+        lock_name = f"{profile}-{revision}.lock"
         return EnvironmentLock(lock_dir / lock_name)
 
     def environment_revision_name(

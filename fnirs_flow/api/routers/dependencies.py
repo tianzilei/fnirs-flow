@@ -137,6 +137,10 @@ async def delete_dependency_environment(environment_id: str) -> dict[str, Any]:
     parts = environment_id.split("/", 1)
     if len(parts) != 2:
         raise HTTPException(status_code=400, detail="Invalid environment_id format")
-    if get_installation_orchestrator().remove_environment(parts[0], parts[1]):
+    try:
+        removed = get_installation_orchestrator().remove_environment(parts[0], parts[1])
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if removed:
         return {"status": "removed", "environment_id": environment_id}
     raise HTTPException(status_code=404, detail="Environment not found")
