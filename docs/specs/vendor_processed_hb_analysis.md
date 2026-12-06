@@ -40,8 +40,9 @@ non-estimable contrasts fail closed.
 ## Channel identity and record-specific windows
 
 Annotation IDs and artifact-mask headers align by positive vendor channel
-number. Aliases such as `ch-1`, `ch_1`, `ch001`, `channel 1` and `通道1` identify
-the same channel. Annotation output IDs retain the recording's names, and mask
+number. Aliases such as `ch-1`, `ch_1`, `ch001`, and `channel 1` identify the
+same channel; the parser also accepts the localized channel prefix used by some
+vendor exports. Annotation output IDs retain the recording's names, and mask
 columns follow the recording's order. Duplicate, unknown, missing or conflicting
 identities fail closed rather than falling back to column position.
 

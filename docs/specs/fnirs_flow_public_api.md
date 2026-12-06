@@ -1,7 +1,7 @@
 # fnirs-flow Public API Contract
 
 Version: 1.3.0
-Updated: 2026-10-20
+Updated: 2026-12-06
 
 This document defines the stable public surface of fnirs-flow. Any breaking change to these surfaces requires a schema version bump and changelog entry.
 
@@ -283,6 +283,21 @@ case.
 HTTP request bodies are limited to 10 MiB of received bytes, including chunked
 requests; larger bodies return 413. Invalid `Content-Length` values return 400.
 The generated endpoint and DTO contract is shipped in `generated/openapi.json`.
+
+## 12. Evidence Lineage Pagination
+
+`GET /api/evidence/lineage/{object_type}/{object_id}` returns an append-only
+event history for one evidence object. Results are ordered oldest first and
+paginated:
+
+| Query parameter | Default | Bounds | Meaning |
+|---|---|---|---|
+| `limit` | 200 | 1–1000 | Maximum events in this page |
+| `offset` | 0 | ≥ 0 | Number of events to skip |
+
+The response contains `object_type`, `object_id`, `events`, `total`, `limit`,
+and `offset`. A missing object returns 404 with `lineage_not_found`. Use
+`offset + len(events) < total` to decide whether another page exists.
 
 ## Versioning
 

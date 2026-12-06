@@ -1,6 +1,8 @@
 # Package portability and size-policy validation (2026-11-10)
 
 Repository branch: `feat/per-record-windows-channel-identity`.
+Absolute paths from the original run are redacted as `<DEV_VENV>`, `<REPO_ROOT>`,
+and `<PROJECT_DATA_ROOT>`; command results, sizes, and timings are unchanged.
 No network access was used. Research inputs and analysis derivatives were read
 only; the requested export wrote `flow/flow_package.fnirsflow.zip`. Extraction
 for inspection used the repository's ignored `.tmp/` directory.
@@ -15,7 +17,7 @@ httpx2 2.16.0 and Pydantic 2.14.3. Ruff 0.17.3 also came from the local cache.
 
 ```bash
 PYTHONPATH=.tmp/package-validation-deps \
-  /Users/zileitian/Documents/毕业论文/.venv-fnirsflow/bin/python -m pytest \
+  <DEV_VENV>/bin/python -m pytest \
   tests/test_package_tabular_portability.py tests/test_package_size_policy.py \
   tests/test_api_export.py tests/test_package_verifier.py \
   tests/test_reports_package.py tests/test_processed_hb_windows.py
@@ -29,9 +31,9 @@ both passed.
 ## Real-project export
 
 ```bash
-PY="/Users/zileitian/Documents/毕业论文/.venv-fnirsflow/bin/python"
-P="/Volumes/数据分析/Acupuncture Effects on Experimental GI Pain/analysis_fNIRS_deqi_20261110"
-cd /Users/zileitian/Documents/GitHub/fnirs-flow
+PY="<DEV_VENV>/bin/python"
+P="<PROJECT_DATA_ROOT>"
+cd <REPO_ROOT>
 "$PY" cli.py export "$P/flow" --outdir "$P/flow" --profile reproducibility_package \
   --max-size-mb 300 --exclude-name first_level_glm_covariance.csv \
   --exclude-name first_level_glm_estimates.csv
@@ -56,7 +58,7 @@ To retain that results table, the successful acceptance command added only
 Exit code: 0. Complete output:
 
 ```text
-Package exported: /Volumes/数据分析/Acupuncture Effects on Experimental GI Pain/analysis_fNIRS_deqi_20261110/flow/flow_package.fnirsflow.zip
+Package exported: <PROJECT_DATA_ROOT>/flow/flow_package.fnirsflow.zip
   Profile:  Reproducibility Package
   Size:     2601339 bytes
   Members:  39
@@ -131,7 +133,7 @@ Portability scan: PASS
 Complete `unzip -l` output:
 
 ```text
-Archive:  /Volumes/数据分析/Acupuncture Effects on Experimental GI Pain/analysis_fNIRS_deqi_20261110/flow/flow_package.fnirsflow.zip
+Archive:  <PROJECT_DATA_ROOT>/flow/flow_package.fnirsflow.zip
   Length      Date    Time    Name
 ---------  ---------- -----   ----
     18038  11-10-2026 07:55   plan.json

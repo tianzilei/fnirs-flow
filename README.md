@@ -22,8 +22,8 @@ startup can make small workloads slower.
 
 **v1.3.0** | Python 3.10+
 
-Public source sync: 2026-10-20. Changes since v1.3.0 are listed under
-`Unreleased` in `CHANGELOG.md`.
+Last updated: 2026-12-06. Changes since v1.3.0 are listed under `Unreleased`
+in `CHANGELOG.md`.
 
 ---
 
@@ -259,6 +259,10 @@ does not block Flow editing, validation, compilation, or execution.
 - `docs/specs/vendor_processed_hb_analysis.md` defines the generic processed-Hb branch.
 - Compatibility aliases such as `FlowNode`, `NodeTemplate`, and `NodeLibrary` are kept only for older flows and migration paths.
 
+All repository documentation, code comments, docstrings, and user-facing strings
+are written in English. The public-release synchronization script enforces this
+policy before copying files into a release tree.
+
 ---
 
 ## Execution Path
@@ -293,7 +297,7 @@ message because the runtime does not switch Python environments between nodes.
 
 | Term | Meaning |
 |---|---|
-| `MethodAtom` | Smallest composable method unit at literature or methodology granularity. The current library contains 113 templates. |
+| `MethodAtom` | Smallest composable method unit at literature or methodology granularity. The current library contains 114 literature-derived MethodAtoms. |
 | `MethodAtomTemplate` | Reusable MethodAtom blueprint |
 | `FlowAtom` | MethodAtom instance inside a Flow |
 | `AtomPort` | MethodAtom input/output port |

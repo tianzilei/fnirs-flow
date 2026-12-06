@@ -1,23 +1,23 @@
-# fnirs-flow v1.3.0 API 核心层只读审计
+# fnirs-flow v1.3.0 API Core Layer Read-Only Audit
 
-- 范围：`fnirs_flow/api/` 顶层 `.py`（`app.py, middleware.py, jobs.py, exceptions.py, error_responses.py, models.py, concurrency.py, transaction.py, projects.py, project_use_cases.py, project_bundle.py, portability.py, uri.py, static.py, svg_sanitizer.py, router_dependencies.py, __init__.py`）。
-- 方法：逐行阅读 + 依赖链核对 + 在 `.tmp/audit/` 下用 `.venv/bin/python` 做小型 ASGI/线程探针（未跑 pytest、未联网、未修改仓库、未做 git 操作）。
-- 结论：10 条真实缺陷，按严重度排序。除第 2 条中标注的窄窗口外，其余现象均已用探针实测复现；不能稳定复现的推断已标「疑似」。
+- Scope: `fnirs_flow/api/` top-level `.py` (`app.py, middleware.py, jobs.py, exceptions.py, error_responses.py, models.py, concurrency.py, transaction.py, projects.py, project_use_cases.py, project_bundle.py, portability.py, uri.py, static.py, svg_sanitizer.py, router_dependencies.py, __init__.py`).
+- Method: line-by-line reading + dependency-chain verification + small ASGI/thread probes under `.tmp/audit/` with `.venv/bin/python` (no pytest run, no network access, repository unmodified, no git operations).
+- Conclusion: 10 genuine defects, ordered by severity. Except for the narrow window noted in item 2, every phenomenon was reproduced with an actual probe; inferences that could not be reproduced reliably are marked "suspected".
 
 ---
 
-## 1. 【高危·安全】“本地才免 key”校验可绕过：UDS 的 `client=None` 直接放行，且完全不校验 Host（DNS rebinding）
+## 1. [High - Security] The "local-only key exemption" check is bypassable: `client=None` over UDS passes directly, and Host is not validated at all (DNS rebinding)
 
-**位置**：`fnirs_flow/api/middleware.py:123-124`、`fnirs_flow/api/middleware.py:28-31`
+**Location**: `fnirs_flow/api/middleware.py:123-124`, `fnirs_flow/api/middleware.py:28-31`
 
-**触发**：
-1. 默认 `FNIRS_API_KEY=""`，服务器仅监听回环地址；
-2. 以 `uvicorn --uds`（或以 Unix socket 接本地反向代理）部署时，uvicorn 的 `get_remote_addr()` 对 UDS 返回 `None`（uvicorn 0.54 `protocols/utils.py:13-22`），`request.client` 为 `None`，`is_loopback_host(None)` 返回 `True`；
-3. 浏览器恶意页面用 DNS rebinding（`evil.com` → 127.0.0.1）访问本机端口：TCP peer 仍是 127.0.0.1，`Host` 为 `evil.com:8000`，服务端没有 `TrustedHostMiddleware` 或任何 Host/Origin 校验。
+**Trigger**:
+1. By default `FNIRS_API_KEY=""`, and the server listens only on loopback;
+2. When deployed with `uvicorn --uds` (or with a Unix socket behind a local reverse proxy), uvicorn's `get_remote_addr()` returns `None` for UDS (uvicorn 0.54 `protocols/utils.py:13-22`), `request.client` is `None`, and `is_loopback_host(None)` returns `True`;
+3. A malicious browser page reaches the local port via DNS rebinding (`evil.com` → 127.0.0.1): the TCP peer is still 127.0.0.1, the `Host` is `evil.com:8000`, and the server has neither `TrustedHostMiddleware` nor any Host/Origin validation.
 
-**实际后果**：LocalOnly 中间件不是认证而是 peer-IP 判断。上述任一条件下，远程（经 socket/代理）或网页中的攻击者可无认证调用全部 API：创建项目、改 flow、compile/execute、导入本地包、读取结果与 SSE 进度。带 `client=None` 的 ASGI 探针访问 `/api/projects` 返回 200；换成 `("203.0.113.10", 1234)` 才返回 403。
+**Impact**: The LocalOnly middleware is not authentication but a peer-IP check. Under any of the conditions above, an attacker who is remote (via socket/proxy) or present in a web page can call every API without authentication: create projects, modify flows, compile/execute, import local bundles, read results and SSE progress. An ASGI probe with `client=None` got 200 from `/api/projects`; only after switching to `("203.0.113.10", 1234)` did it return 403.
 
-**最小修复**：以 `Host`（必要时加 `Origin`/`Sec-Fetch-Site`）而不是 peer IP 判定来源：配置 `TrustedHostMiddleware(allowed_hosts=["127.0.0.1","localhost","[::1]", ...])`；`request.client is None` 一律按“远程”处理；Host 非回环时强制 `FNIRS_API_KEY`。
+**Minimal fix**: Determine the origin from `Host` (plus `Origin`/`Sec-Fetch-Site` if necessary) rather than the peer IP: configure `TrustedHostMiddleware(allowed_hosts=["127.0.0.1","localhost","[::1]", ...])`; always treat `request.client is None` as "remote"; force `FNIRS_API_KEY` whenever the Host is not loopback.
 
 ```python
 host = request.client.host if request.client else None   # middleware.py:123
@@ -29,17 +29,17 @@ if not host:                                            # 30
 
 ---
 
-## 2. 【高危·数据完整性】API 启动会无条件删除其他进程正在使用的 staging 目录
+## 2. [High - Data Integrity] API startup unconditionally deletes staging directories that other processes are using
 
-**位置**：`fnirs_flow/api/app.py:59-62`（触发点）；根因：`fnirs_flow/application/project_use_cases.py:281-300`、`fnirs_flow/infrastructure/transaction.py:33-51`
+**Location**: `fnirs_flow/api/app.py:59-62` (trigger point); root cause: `fnirs_flow/application/project_use_cases.py:281-300`, `fnirs_flow/infrastructure/transaction.py:33-51`
 
-**触发**：CLI（`compile/run/import...`）或另一个 API 进程正在 `ProjectTransaction` 中（`.staging/<project>-<tx>` 存在、项目跨进程锁已被持有），此时启动本 API —— lifespan 的 `get_store()` 构造 `ProjectStore` → `_recover_staging()` → `recover_staging_directories()` 对 `.staging/*` 逐个 `shutil.rmtree`，不读取 `.locks`。反向同样成立：任何 CLI 命令构造 `ProjectStore` 也会清掉运行中 API 的 staging。
+**Trigger**: A CLI (`compile/run/import...`) or another API process is inside a `ProjectTransaction` (`.staging/<project>-<tx>` exists, the project cross-process lock is already held) when this API starts — lifespan's `get_store()` constructs `ProjectStore` → `_recover_staging()` → `recover_staging_directories()`, which runs `shutil.rmtree` on each `.staging/*` entry without reading `.locks`. The reverse also holds: any CLI command that constructs `ProjectStore` likewise wipes the staging directories of a running API.
 
-**实际后果**：活动事务在 commit 时得到 `ProjectTransactionError("No staging directory to commit")`，耗时很长的编译/执行成果全部丢失；由于事务回滚，canonical bundle 通常保留旧版本，但用户会收到莫名错误。若删除发生在 zip 已写完、`os.replace` 已换 bundle 而 `shutil.move(staging→workspace)` 尚未完成之间，可能留下 bundle 比 workspace 新的不一致状态（**疑似**，窗口窄）。这与代码里专门实现的跨进程锁设计直接冲突。
+**Impact**: The active transaction receives `ProjectTransactionError("No staging directory to commit")` at commit time, and all output of a long-running compile/execute is lost; because the transaction rolls back, the canonical bundle usually keeps the old version, but the user is left with an inexplicable error. If the deletion lands after the zip has been fully written and `os.replace` has swapped the bundle but before `shutil.move(staging→workspace)` has completed, an inconsistent state may remain in which the bundle is newer than the workspace (**suspected**, narrow window). This directly conflicts with the cross-process lock design implemented specifically in the code.
 
-**证据**：探针中先在线程里开启 `ProjectTransaction` 并写入 staging，再构造第二个 `ProjectStore(base)`，日志出现 `Recovered 1 stale staging directory(ies)`，随后首个事务提交失败。
+**Evidence**: In the probe, a `ProjectTransaction` was first opened in a thread and data written into staging; a second `ProjectStore(base)` was then constructed, the log emitted `Recovered 1 stale staging directory(ies)`, and the first transaction subsequently failed to commit.
 
-**最小修复**：staging 目录写 owner PID + heartbeat（或项目 ID）；清理时先尝试获取该项目跨进程锁，或跳过“锁被持有 + mtime 未过期”的目录；只清理超过 stale 阈值且锁空闲的目录。
+**Minimal fix**: Write the owner PID + heartbeat (or the project ID) into the staging directory; before cleanup, first try to acquire the project's cross-process lock, or skip directories whose "lock is held + mtime has not expired"; only clean directories that exceed the stale threshold and whose lock is free.
 
 ```python
 for entry in sorted(staging_root.iterdir()):   # transaction.py:43
@@ -49,15 +49,15 @@ for entry in sorted(staging_root.iterdir()):   # transaction.py:43
 
 ---
 
-## 3. 【高危·正确性】cancel 与 commit 竞态：已经提交的成果被报告为 cancelled / result=None
+## 3. [High - Correctness] Cancel/commit race: already-committed output is reported as cancelled / result=None
 
-**位置**：`fnirs_flow/api/jobs.py:192-193`、`208-216`、`240-256`
+**Location**: `fnirs_flow/api/jobs.py:192-193`, `208-216`, `240-256`
 
-**触发**：`runner` 返回后 `tx.commit()` 正在压缩整包（大项目可达数秒）时，客户端调用 `POST /api/projects/{id}/attempts/{attempt}/cancel`。`cancel()` 中 `future.cancel()` 返回 False（任务已开始），于是只置 `cancel_event` 和 `cancelling`；`_run` 在 192 行已经提交成功，到 210 行仍检查 `cancel_event`，走 `_mark_cancelled`。
+**Trigger**: After `runner` returns, while `tx.commit()` is compressing the whole bundle (seconds for a large project), the client calls `POST /api/projects/{id}/attempts/{attempt}/cancel`. In `cancel()`, `future.cancel()` returns False (the task has already started), so only `cancel_event` and `cancelling` are set; `_run` has already committed successfully at line 192, yet at line 210 it still checks `cancel_event` and goes down the `_mark_cancelled` path.
 
-**实际后果**：job 终态是 `cancelled`、`result=None`，但 workspace/bundle 已包含本次执行的输出（探针确认 `committed.txt` 存在）。客户端按“已取消”重试会重复执行并覆盖输出；`GET /attempts` 与磁盘实际状态矛盾。
+**Impact**: The job's final state is `cancelled` with `result=None`, but the workspace/bundle already contains this execution's output (the probe confirmed `committed.txt` exists). A client that retries on "cancelled" re-executes and overwrites the output; `GET /attempts` contradicts the actual on-disk state.
 
-**最小修复**：提交阶段不可逆——在 `tx.commit()` 之前做最后一次 cancel 判定；一旦进入 commit，终态只允许 `completed`（可保留 `cancel_requested=True` 并附说明）；或引入 `committing` 状态，此时 cancel 返回 409。
+**Minimal fix**: The commit phase is irreversible — make the last cancel decision before `tx.commit()`; once commit is entered, the final state may only be `completed` (optionally keeping `cancel_requested=True` with an explanatory note); or introduce a `committing` state in which cancel returns 409.
 
 ```python
 tx.commit()                              # jobs.py:192
@@ -67,21 +67,21 @@ if cancel_event.is_set():                # 210
     return
 ```
 
-**证据**：探针中 cancel 返回 `cancelling`，最终 `status=cancelled/result is None`，同时输出文件已在 workspace。
+**Evidence**: In the probe, cancel returned `cancelling`, the final state was `status=cancelled/result is None`, and the output files were already in the workspace.
 
 ---
 
-## 4. 【高危·可用性/部署】设置 `FNIRS_API_KEY` 后内置 WebUI 完全打不开
+## 4. [High - Availability/Deployment] With `FNIRS_API_KEY` set, the built-in WebUI cannot be opened at all
 
-**位置**：`fnirs_flow/api/middleware.py:144-148`（配合 `PUBLIC_PATHS`，第 19 行）、`fnirs_flow/api/static.py:33-44`
+**Location**: `fnirs_flow/api/middleware.py:144-148` (together with `PUBLIC_PATHS`, line 19), `fnirs_flow/api/static.py:33-44`
 
-**触发**：按 CLI 的设计以 `--host 0.0.0.0` + `FNIRS_API_KEY` 启动（`cli.py:994-997` 强制非回环绑定必须设 key），浏览器打开 `http://host:8000/`。
+**Trigger**: Start with `--host 0.0.0.0` + `FNIRS_API_KEY` as the CLI intends (`cli.py:994-997` forces a key for non-loopback binds), then open `http://host:8000/` in a browser.
 
-**实际后果**：`PUBLIC_PATHS` 只有 `/api/health`、`/docs`、`/openapi.json`、`/redoc`，因此 `/`、`/index.html`、`/assets/*.js` 全部 401；浏览器加载静态资源时无法附 `x-api-key`，`webui` 的 axios 也从不发送该头（`webui/src/api/client.ts:9-13`），所以即使静态页放行，前端 API 调用仍全部 401。`/docs` 虽可打开，但 `app.openapi()` 的 `securitySchemes` 为 `None`，Swagger “Try it out” 也无法认证。也就是说，README/CLI 宣称的“远程 WebUI”模式实际不可用。
+**Impact**: `PUBLIC_PATHS` contains only `/api/health`, `/docs`, `/openapi.json`, `/redoc`, so `/`, `/index.html`, and `/assets/*.js` all return 401; the browser cannot attach `x-api-key` when loading static assets, and the `webui` axios never sends that header either (`webui/src/api/client.ts:9-13`), so even if the static pages were allowed through, all frontend API calls would still be 401. `/docs` does open, but `app.openapi()`'s `securitySchemes` is `None`, so Swagger "Try it out" cannot authenticate either. In other words, the "remote WebUI" mode advertised by the README/CLI is not actually usable.
 
-**附带缺陷**：第 146 行把 header 的 `str` 直接传给 `hmac.compare_digest`；`x-api-key: é`（latin-1 解码后非 ASCII）会抛 `TypeError: comparing strings with non-ASCII characters is not supported`，未认证请求得到 500 而非 401（已实测）。
+**Additional defect**: Line 146 passes the header's `str` directly to `hmac.compare_digest`; `x-api-key: é` (non-ASCII after latin-1 decoding) raises `TypeError: comparing strings with non-ASCII characters is not supported`, so an unauthenticated request gets 500 instead of 401 (measured).
 
-**最小修复**：只对 `/api` 前缀（减去 PUBLIC_PATHS）做 key 校验，静态与 SPA 放行；在 OpenAPI 注册 `APIKeyHeader` security scheme 并给路由加 dependency；如必须浏览器会话，提供 cookie/session 或服务端注入 bootstrap token；比较前统一 `.encode("latin-1")` 并捕获类型错误。
+**Minimal fix**: Apply key validation only to the `/api` prefix (minus PUBLIC_PATHS) and let static files and the SPA through; register an `APIKeyHeader` security scheme in OpenAPI and add the dependency to routes; if a browser session is genuinely required, provide a cookie/session or inject a bootstrap token server-side; normalize with `.encode("latin-1")` before comparing and catch type errors.
 
 ```python
 if not api_key or request.url.path in PUBLIC_PATHS:              # 144
@@ -89,19 +89,19 @@ if not api_key or request.url.path in PUBLIC_PATHS:              # 144
 if not hmac.compare_digest(request.headers.get("x-api-key", ""), api_key):  # 146
 ```
 
-**证据**：key=secret 时 `/` 401、`/assets/app.js` 401、`/docs` 200、`/openapi.json` 200、带 key 的 `/api/projects` 200。
+**Evidence**: With key=secret, `/` is 401, `/assets/app.js` is 401, `/docs` is 200, `/openapi.json` is 200, and `/api/projects` with the key is 200.
 
 ---
 
-## 5. 【中高·生命周期】JobManager 从不 shutdown：Ctrl+C 挂住、排队任务在关闭后仍执行
+## 5. [Medium-High - Lifecycle] JobManager is never shut down: Ctrl+C hangs, and queued jobs still run after shutdown
 
-**位置**：`fnirs_flow/api/app.py:68-69`（shutdown 为空）、`fnirs_flow/api/jobs.py:258-259`
+**Location**: `fnirs_flow/api/app.py:68-69` (shutdown is empty), `fnirs_flow/api/jobs.py:258-259`
 
-**触发**：任务运行/排队时正常停止 uvicorn，或 TestClient 退出。`_job_manager` 是模块全局，只在首个使用 `bind_router_context` 的请求里懒创建，lifespan 既不创建也不关闭它。
+**Trigger**: Stop uvicorn normally while a job is running/queued, or exit a TestClient. `_job_manager` is a module global, created lazily only in the first request that uses `bind_router_context`; lifespan neither creates it nor closes it.
 
-**实际后果**：`executor.shutdown(wait=False, cancel_futures=False)` 不取消排队任务，也不通知运行中任务；`ThreadPoolExecutor` 工作线程非 daemon，解释器 atexit 会 join，因此 Ctrl+C 后进程会一直等到所有分析任务结束（探针：3 秒任务使退出额外耗时 3 秒；真实 fNIRS 任务可能数分钟）。排队任务在 shutdown 之后仍全部执行（探针：3 个 queued 全部 completed）。进程退出后没有把 running 标成中断，下次启动 recovery 会重跑。
+**Impact**: `executor.shutdown(wait=False, cancel_futures=False)` neither cancels queued jobs nor notifies running ones; `ThreadPoolExecutor` worker threads are non-daemon, and interpreter atexit joins them, so after Ctrl+C the process waits until every analysis job finishes (probe: a 3-second job added 3 seconds to exit; real fNIRS jobs can take minutes). All queued jobs still run after shutdown (probe: all 3 queued jobs completed). After the process exits, running jobs are not marked as interrupted, so the next startup's recovery re-runs them.
 
-**最小修复**：lifespan 的 `finally` 中关闭已创建的 manager：先对所有非终态 job `set()` cancel event 并持久化 `cancelled`（或新增 `interrupted`），再 `executor.shutdown(wait=False, cancel_futures=True)`；`_load_persisted` 对 `interrupted` 状态不要自动重跑，需人工确认。
+**Minimal fix**: In lifespan's `finally`, close the manager if it was created: first `set()` the cancel event on every non-terminal job and persist `cancelled` (or a new `interrupted`), then `executor.shutdown(wait=False, cancel_futures=True)`; `_load_persisted` must not automatically re-run `interrupted` jobs — require manual confirmation.
 
 ```python
 yield
@@ -112,59 +112,59 @@ self._executor.shutdown(wait=wait, cancel_futures=False)  # jobs.py:259
 
 ---
 
-## 6. 【中·正确性/资源】状态持久化失败会让 job 变“幽灵”或重复执行；持久化还在事件循环里做整包压缩
+## 6. [Medium - Correctness/Resources] Persistence failure turns a job into a "ghost" or causes duplicate execution; persistence also compresses the whole bundle inside the event loop
 
-**位置**：`fnirs_flow/api/jobs.py:151-156`、`169-171`、`208-216`、`94-109`
+**Location**: `fnirs_flow/api/jobs.py:151-156`, `169-171`, `208-216`, `94-109`
 
-**触发**：磁盘满、权限错误、临时目录异常，或 `store.commit_project()` 抛 `ProjectBundleError`（例如 workspace 出现绝对路径/符号链接）。
+**Trigger**: Disk full, permission error, temporary directory anomaly, or `store.commit_project()` raising `ProjectBundleError` (for example an absolute path/symlink appearing in the workspace).
 
-**实际后果**：
-1. `create()` 在 `_persist(job)` 之前就把 job 放进 `_jobs`，且 `_submit` 在其后；`_persist` 抛错时接口 500，但 job 在进程生命周期内永久留在内存里状态 `queued`、没有 Future、永远不会执行（已实测复现），`GET /attempts` 会一直显示它，进程重启后消失。
-2. `_run` 的 171、216 行 `_persist` 都在 `try` 之外；失败会让 worker 线程带异常退出，job 在内存/磁盘上卡在 `running`，重启后 recovery 会把已提交完成的 attempt 当成未完成重跑，产生重复输出。
-3. `_persist` 在持有 `self._lock` 时调用 `store.commit_project()`，对整个项目做 zip（105-109）；`create()` 由 async 路由直接调用（`routers/execution.py:89`），会同步阻塞事件循环并等待 store 全局锁，期间 SSE/health/其他请求全部卡住。
-4. 该 recovery 在 manager 构造时执行（`bind_router_context` 每个项目路由都会触发 `job_manager_provider()`）；若 recovery 中的 `_persist` 失败，manager 构造失败，所有项目路由 500，而 `/api/health` 仍 200。
+**Impact**:
+1. `create()` puts the job into `_jobs` before `_persist(job)`, and `_submit` runs after that; when `_persist` raises, the endpoint returns 500, but the job stays in memory for the lifetime of the process in state `queued`, with no Future, and never executes (measured and reproduced); `GET /attempts` keeps showing it, and it disappears after a process restart.
+2. The `_persist` calls at lines 171 and 216 of `_run` are both outside the `try`; a failure makes the worker thread exit with an exception, the job stuck at `running` in memory/on disk, and after a restart recovery treats the already-committed attempt as unfinished and re-runs it, producing duplicate output.
+3. `_persist` calls `store.commit_project()` while holding `self._lock`, zipping the entire project (105-109); `create()` is called directly by the async route (`routers/execution.py:89`), so it blocks the event loop synchronously and waits on the store's global lock, stalling SSE/health/other requests for the duration.
+4. That recovery runs during manager construction (`bind_router_context` triggers `job_manager_provider()` on every project route); if `_persist` fails during recovery, manager construction fails, all project routes return 500, while `/api/health` still returns 200.
 
-**最小修复**：先成功持久化再入表并 submit（失败则回滚并不返回 job）；所有 `_persist` 调用包 try 并降级为 `failed/error`；bundle commit 移出管理器锁，最好后台执行；只对终态提交 bundle，且把持久化/提交放到 `run_in_threadpool` 或队列。
+**Minimal fix**: Persist successfully first, then insert into the table and submit (on failure, roll back and do not return the job); wrap every `_persist` call in try and degrade to `failed/error`; move bundle commit outside the manager lock, preferably to background execution; commit the bundle only for terminal states, and put persistence/commit on `run_in_threadpool` or a queue.
 
 ```python
 with self._lock:
     self._jobs[key] = job
     self._cancel_events[key] = threading.Event()
-    self._persist(job)        # 154 抛错 → job 幽灵
+    self._persist(job)        # 154 throws -> ghost job
     self._submit(key)
 ```
 
 ---
 
-## 7. 【中·安全/纵深防御】SVG 黑名单净化器可绕过，API 会返回带事件处理器的标记
+## 7. [Medium - Security/Defense in Depth] The SVG blacklist sanitizer is bypassable; the API returns markup containing event handlers
 
-**位置**：`fnirs_flow/api/svg_sanitizer.py:28-39`（属性正则要求 `\s+` 前缀）、`69-74`（只做替换）
+**Location**: `fnirs_flow/api/svg_sanitizer.py:28-39` (the attribute regex requires a `\s+` prefix), `69-74` (replacement only)
 
-**触发**：结果目录 `outputs/derivatives/group/*.svg` 中存在 HTML5 tokenizer 合法但黑名单正则不匹配的写法，例如 `<a/onmouseover="alert(1)">`（`/` 紧贴属性名仍会被解析为属性）、未闭合的 `<script>…</svg>`。`GET /api/projects/{id}/results/group` 会原样返回。
+**Trigger**: The result directory `outputs/derivatives/group/*.svg` contains forms that the HTML5 tokenizer accepts but the blacklist regex does not match, for example `<a/onmouseover="alert(1)">` (a `/` immediately adjacent to the attribute name is still parsed as an attribute) or an unclosed `<script>…</svg>`. `GET /api/projects/{id}/results/group` returns them verbatim.
 
-**实际后果**：`sanitize_svg()` 文档承诺 “inert inline SVG”，但对上述输入原样返回（已实测三例）。内置 WebUI 会在客户端再用 DOMPurify 净化（`webui/src/utils/sanitizeSvg.ts:78-82`），所以自带 UI 不易被利用；但任何信任该字段并直接 `innerHTML` 的 API 消费者会遭 XSS，而结果图通常来自导入包或项目输出，属于不可信内容。
+**Impact**: `sanitize_svg()` documents an "inert inline SVG" guarantee, yet it returns the inputs above verbatim (three cases measured). The built-in WebUI sanitizes again on the client with DOMPurify (`webui/src/utils/sanitizeSvg.ts:78-82`), so the bundled UI is not easily exploited; but any API consumer that trusts this field and assigns it directly to `innerHTML` is exposed to XSS, and result plots usually come from imported bundles or project output, i.e. untrusted content.
 
-**最小修复**：不要用黑名单正则；用 XML/HTML 解析器（defusedxml/允许列表）重建只含 `svg/g/path/...` 与 `d/fill/stroke/...` 的树，解析失败返回空串；至少补上 `<tag/attr>`、无空白属性、未闭合标签的测试。
+**Minimal fix**: Do not use blacklist regexes; rebuild the tree with an XML/HTML parser (defusedxml/allowlist) keeping only `svg/g/path/...` and `d/fill/stroke/...`, and return an empty string on parse failure; at minimum add tests for `<tag/attr>`, attributes without whitespace, and unclosed tags.
 
 ```python
-_EVENT_HANDLER_ATTR_RE = re.compile(r"\s+on[a-zA-Z]+\s*=...")   # 28：要求空白
+_EVENT_HANDLER_ATTR_RE = re.compile(r"\s+on[a-zA-Z]+\s*=...")   # 28: requires whitespace
 ...
 sanitized = _EVENT_HANDLER_ATTR_RE.sub("", sanitized)          # 71
 ```
 
-**证据**：`sanitize_svg('<svg><a/onmouseover="alert(1)">x</a></svg>')` 原样返回；`'<svg><image/onerror="alert(1)" href="#x"/></svg>'` 原样返回；`'<svg><script>alert(1)</svg>'` 原样返回。
+**Evidence**: `sanitize_svg('<svg><a/onmouseover="alert(1)">x</a></svg>')` returns verbatim; `'<svg><image/onerror="alert(1)" href="#x"/></svg>'` returns verbatim; `'<svg><script>alert(1)</svg>'` returns verbatim.
 
 ---
 
-## 8. 【中·资源】job/Future 状态无界增长，无保留与分页
+## 8. [Medium - Resources] Unbounded growth of job/Future state, with no retention or pagination
 
-**位置**：`fnirs_flow/api/jobs.py:85-88`、`158-159`、`233-238`
+**Location**: `fnirs_flow/api/jobs.py:85-88`, `158-159`, `233-238`
 
-**触发**：长期运行、反复执行（每次 execute 都新增 attempt 和 `job.json`）。
+**Trigger**: Long-running operation with repeated executions (every execute adds an attempt and a `job.json`).
 
-**实际后果**：`_jobs`、`_cancel_events`、`_futures` 每个 attempt 一条且从不清理；`_futures[key]` 永久保留已完成的 Future；`_jobs` 保留完整 `ExecuteResult`（所有 artifact）。`GET /attempts` 深拷贝该项目全部历史并逐 artifact 做 `is_file()` 同步调用，响应随历史线性增大；`_load_persisted()` 在 manager 首次构造时（任意项目路由触发）扫描所有项目 attempts 并逐个读 `job.json`，首个请求变慢；`outputs/attempts/*/job.json` 永久累积，无 retention。
+**Impact**: `_jobs`, `_cancel_events`, and `_futures` hold one entry per attempt and are never cleaned up; `_futures[key]` keeps completed Futures forever; `_jobs` keeps the full `ExecuteResult` (all artifacts). `GET /attempts` deep-copies the project's entire history and calls `is_file()` synchronously for every artifact, so the response grows linearly with history; `_load_persisted()` scans the attempts of all projects and reads each `job.json` when the manager is first constructed (triggered by any project route), slowing down the first request; `outputs/attempts/*/job.json` accumulates forever with no retention.
 
-**最小修复**：Future 加 done callback 并从 `_futures` 移除；对终态 job 设保留上限（如每项目最近 N 条）；`GET /attempts` 加 `limit/cursor`；attempts/job.json 纳入 retention；`list()` 避免全量深拷贝。
+**Minimal fix**: Add a done callback to Futures and remove them from `_futures`; set a retention cap for terminal jobs (for example the most recent N per project); add `limit/cursor` to `GET /attempts`; bring attempts/job.json under retention; avoid full deep copies in `list()`.
 
 ```python
 self._jobs: dict[tuple[str, str], ExecutionJobRead] = {}       # 85
@@ -174,15 +174,15 @@ self._futures[key] = self._executor.submit(self._run, key)     # 159
 
 ---
 
-## 9. 【中·契约】两套互不兼容的错误包络；OpenAPI 未声明任何错误模型
+## 9. [Medium - Contract] Two mutually incompatible error envelopes; OpenAPI declares no error model at all
 
-**位置**：`fnirs_flow/api/error_responses.py:19-25`、`50-63`（handler 返回顶层 `code/message`）、`28-47`（`api_error` 经 FastAPI 包成 `{"detail": {...}}`）、`108-114`
+**Location**: `fnirs_flow/api/error_responses.py:19-25`, `50-63` (the handler returns top-level `code/message`), `28-47` (`api_error` is wrapped by FastAPI as `{"detail": {...}}`), `108-114`
 
-**触发**：项目 revision 冲突（走注册的 handler）返回 `{"code":"PROJECT_REVISION_CONFLICT",...}`；同一保存链路的 flow version 冲突也是顶层；而 execute/compile/export 等走 `api_error()`，返回 `{"detail":{"code":...}}`。
+**Trigger**: A project revision conflict (through the registered handler) returns `{"code":"PROJECT_REVISION_CONFLICT",...}`; a flow version conflict on the same save path is top-level as well; while execute/compile/export etc. go through `api_error()` and return `{"detail":{"code":...}}`.
 
-**实际后果**：客户端需两套解析逻辑；测试已经分裂（`tests/test_flow_versions.py:29` 断言顶层 `code`，`tests/test_api.py:644` 断言 `detail.code`）。OpenAPI 的 responses 未声明 409/408/500 及包络，生成的 client 无法处理；handler 里 `stage` 固定为 `"save"`（lock/busy/transaction 也发生在 compile/execute），`ProjectLockTimeoutError` 映射到 408（语义是“等请求超时”，不是锁超时）且 500 的 transaction 错误标成 `recoverable: True`，都可能误导重试。
+**Impact**: Clients need two parsing paths; the tests have already split (`tests/test_flow_versions.py:29` asserts a top-level `code`, `tests/test_api.py:644` asserts `detail.code`). The OpenAPI responses declare no 409/408/500 and no envelope, so generated clients cannot handle them; the handler hardcodes `stage` to `"save"` (lock/busy/transaction also occur during compile/execute), `ProjectLockTimeoutError` maps to 408 (semantically "request wait timeout", not a lock timeout), and 500 transaction errors are marked `recoverable: True` — all of which can mislead retries.
 
-**最小修复**：统一包络（推荐 handler 也返回 `{"detail": {...}}`，或全部改成显式 `response_model`）；`stage` 由抛出点传入；为 409/408/500 定义共享错误模型并在 routes 的 `responses` 中声明。
+**Minimal fix**: Unify the envelope (preferably have the handler also return `{"detail": {...}}`, or convert everything to an explicit `response_model`); pass `stage` in from the raise site; define a shared error model for 409/408/500 and declare it in the routes' `responses`.
 
 ```python
 return JSONResponse(status_code=409, content={"code": ..., "message": ...})  # handler:21
@@ -190,22 +190,22 @@ return JSONResponse(status_code=409, content={"code": ..., "message": ...})  # h
 return HTTPException(status_code=..., detail={...})                        # api_error:38-47
 ```
 
-**证据**：同一 app 上 handler 响应顶层 keys 为 `code,current_revision,...,suggested_action`，`api_error` 经 FastAPI 后顶层只有 `detail`。
+**Evidence**: On the same app, the handler response's top-level keys are `code,current_revision,...,suggested_action`, whereas `api_error` after FastAPI has only `detail` at the top level.
 
 ---
 
-## 10. 【中低·契约】SPA catch-all 把未知 `/api/*` 返回 200 HTML，并污染 OpenAPI
+## 10. [Medium-Low - Contract] The SPA catch-all returns 200 HTML for unknown `/api/*` and pollutes OpenAPI
 
-**位置**：`fnirs_flow/api/static.py:33-44`（`app.py:186` 最后注册）
+**Location**: `fnirs_flow/api/static.py:33-44` (registered last at `app.py:186`)
 
-**触发**：`GET /api/does-not-exist`、拼错的 API 路径，或客户端请求被删除的端点。
+**Trigger**: `GET /api/does-not-exist`, a misspelled API path, or a client requesting a deleted endpoint.
 
-**实际后果**：返回 `200 text/html` 的 `index.html`，把 404 失败伪装成成功；axios 等 JSON 客户端解析失败；OpenAPI 里真的出现 `GET /{full_path}`（声明 200 JSON、422），与实际的 HTML/403/503 完全不同，生成客户端会多出一个吞掉所有未知路径的操作。已实测 `/api/does-not-exist` → 200 `text/html`；`app.openapi()["paths"]` 含 `/{full_path}`。
+**Impact**: Returns `200 text/html` with `index.html`, disguising a 404 failure as success; JSON clients such as axios fail to parse it; OpenAPI genuinely contains `GET /{full_path}` (declaring 200 JSON, 422), completely at odds with the actual HTML/403/503, so generated clients gain an extra operation that swallows every unknown path. Measured: `/api/does-not-exist` → 200 `text/html`; `app.openapi()["paths"]` contains `/{full_path}`.
 
-**最小修复**：`@router.get(..., include_in_schema=False)`；catch-all 内对 `full_path == "api"` 或 `full_path.startswith("api/")` 返回 404 JSON；只有非 API、无扩展名的 GET 才回落到 `index.html`。
+**Minimal fix**: `@router.get(..., include_in_schema=False)`; inside the catch-all, return 404 JSON for `full_path == "api"` or `full_path.startswith("api/")`; fall back to `index.html` only for GETs that are non-API and have no extension.
 
 ```python
-@router.get("/{full_path:path}")            # 33，未加 include_in_schema=False
+@router.get("/{full_path:path}")            # 33, missing include_in_schema=False
 ...
 index = dist_dir.joinpath("index.html")
 if index.is_file():
@@ -214,6 +214,6 @@ if index.is_file():
 
 ---
 
-## 附：探针脚本
+## Appendix: Probe Scripts
 
-均在 `.tmp/audit/`：`asgi_harness.py`、`asgi_harness2.py`、`nonascii_probe.py`、`staging_probe.py`、`cancel_race_probe.py`、`ghost_probe.py`、`exit_probe.py`、`job_probe.py`。所有临时 store 位于 `.tmp/audit/`，`HOME` 指向 `.tmp/home`。
+All under `.tmp/audit/`: `asgi_harness.py`, `asgi_harness2.py`, `nonascii_probe.py`, `staging_probe.py`, `cancel_race_probe.py`, `ghost_probe.py`, `exit_probe.py`, `job_probe.py`. All temporary stores are under `.tmp/audit/`, with `HOME` pointing at `.tmp/home`.

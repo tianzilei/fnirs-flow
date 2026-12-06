@@ -1,18 +1,18 @@
-# fnirs-flow v1.3.0 exporters 只读审计
+# fnirs-flow v1.3.0 exporters read-only audit
 
-审计范围：`fnirs_flow/exporters/` 全部 11 个 `.py`（package_exporter / package_importer / package_policy / package_verifier / inclusion_audit / methods_report / reports / reportlets / reproducibility / outputs / `__init__`）。仓库只读，未做 git 操作；所有验证脚本与临时产物只在 `.tmp/audit/` 下。
+Audit scope: all 11 `.py` files under `fnirs_flow/exporters/` (package_exporter / package_importer / package_policy / package_verifier / inclusion_audit / methods_report / reports / reportlets / reproducibility / outputs / `__init__`). The repository was read-only, and no git operations were performed; all verification scripts and temporary artifacts exist only under `.tmp/audit/`.
 
-验证方式：Python 3.10.22，`PYTHONDONTWRITEBYTECODE=1 HOME=$PWD/.tmp/home`，直接调用 exporter API 构造小型 zip/导入目录；未跑 pytest、未联网。以下 10 条均至少有一条实测证据（文末汇总）。
+Verification method: Python 3.10.22, `PYTHONDONTWRITEBYTECODE=1 HOME=$PWD/.tmp/home`, calling the exporter API directly to construct small zip/import directories; pytest was not run and no network was used. Each of the following 10 findings has at least one piece of measured evidence (summary at the end of the document).
 
 ---
 
-## 1. [高] zip 成员路径别名/大小写/Unicode 归一化可覆盖已哈希校验的文件
+## 1. [High] zip member path aliases / case / Unicode normalization can overwrite already hash-verified files
 
-**位置**：`fnirs_flow/exporters/package_importer.py:185-190`、`fnirs_flow/exporters/package_importer.py:266-269`；`fnirs_flow/exporters/package_policy.py:64`；`fnirs_flow/exporters/package_verifier.py:145-147`
+**Location**: `fnirs_flow/exporters/package_importer.py:185-190`, `fnirs_flow/exporters/package_importer.py:266-269`; `fnirs_flow/exporters/package_policy.py:64`; `fnirs_flow/exporters/package_verifier.py:145-147`
 
-**触发**：压缩包同时包含 `plan.json`（在 `manifest.files` 中且哈希正确）和 `./plan.json`（未声明，内容是恶意 JSON），或 `PLAN.json` / NFC/NFD 变体。
+**Trigger**: the archive contains both `plan.json` (present in `manifest.files` with a correct hash) and `./plan.json` (undeclared, with malicious JSON content), or `PLAN.json` / NFC/NFD variants.
 
-**实际后果**：`_validate_zip_path` 先做 `PurePosixPath(member.rstrip("/"))`，`"./plan.json"` 被归一化后通过检查；`_extract_validated_members` 却用原始 `info.filename` 写盘，于是 `./plan.json` 覆盖 `plan.json`。`validate_archive_size` 只比较原始字符串（`package_policy.py:64`），不认为二者重复。实测 `verify_package` 返回 `valid=True`（仅有一条 `Unexpected files: {'./plan.json'}` warning），`import_package` 成功后磁盘上的 `plan.json` 是未声明的恶意内容，哈希校验形同虚设。大小写/Unicode 变体在 macOS 默认大小写不敏感 APFS 上同理。
+**Impact**: `_validate_zip_path` first does `PurePosixPath(member.rstrip("/"))`, so `"./plan.json"` is normalized and passes the check; `_extract_validated_members`, however, writes to disk using the raw `info.filename`, so `./plan.json` overwrites `plan.json`. `validate_archive_size` only compares raw strings (`package_policy.py:64`) and does not consider the two to be duplicates. In the measured run `verify_package` returned `valid=True` (with only a single `Unexpected files: {'./plan.json'}` warning), and after `import_package` succeeded the `plan.json` on disk held the undeclared malicious content, making checksum verification meaningless. Case/Unicode variants behave the same way on macOS default case-insensitive APFS.
 
 ```python
 path = PurePosixPath(member.rstrip("/"))
@@ -27,29 +27,29 @@ target.parent.mkdir(parents=True, exist_ok=True)
 with zf.open(info) as source, target.open("wb") as destination:
 ```
 
-**最小修复**：在 `PurePosixPath` 之前按原始 `member.split("/")` 拒绝空段、`.`、`..`；把规范化后的路径作为唯一 key 做重复检测（含 `casefold()` 和 `unicodedata.normalize("NFC", ...)` 冲突）；写盘后按 manifest 重新计算落盘文件哈希，而不是只哈希 zip 成员。
+**Minimal fix**: before `PurePosixPath`, reject empty segments, `.`, and `..` based on the raw `member.split("/")`; use the normalized path as the sole key for duplicate detection (including `casefold()` and `unicodedata.normalize("NFC", ...)` conflicts); after writing to disk, recompute the hashes of the files on disk from the manifest instead of only hashing the zip members.
 
 ---
 
-## 2. [高] manifest 自报 size_policy 可把默认 10 MiB 上限抬到 8 GiB，导包时整文件读入内存/写盘
+## 2. [High] the manifest's self-declared size_policy can raise the default 10 MiB limit to 8 GiB, reading whole files into memory / writing them to disk on package import
 
-**位置**：`fnirs_flow/exporters/package_policy.py:76-93`；`fnirs_flow/exporters/package_importer.py:255`；`fnirs_flow/infrastructure/portability.py:171`
+**Location**: `fnirs_flow/exporters/package_policy.py:76-93`; `fnirs_flow/exporters/package_importer.py:255`; `fnirs_flow/infrastructure/portability.py:171`
 
-**触发**：恶意包在 `manifest.json` 写入 `size_policy: {max_package_bytes/max_uncompressed_bytes/max_member_bytes: 8 GiB}`，实际压缩包小于 10 MiB，内含一个约 7.5 GiB 的 `.txt`（压缩率调到 1000 以下）或同尺寸非文本成员。
+**Trigger**: a malicious package writes `size_policy: {max_package_bytes/max_uncompressed_bytes/max_member_bytes: 8 GiB}` into `manifest.json`, while the actual archive is under 10 MiB and contains one roughly 7.5 GiB `.txt` (with the compression ratio tuned below 1000) or a non-text member of the same size.
 
-**实际后果**：`validate_archive_size` 先做 8 GiB 绝对上限，随后完全信任包内声明的 policy（`defaults` 被包内值覆盖）。导入校验阶段 `find_archive_absolute_path_records(zf)` 对每个文本成员执行 `zf.read(info)` 全量读入，7.5 GiB 的 bytes 再 decode 成 str，通常直接 OOM；若成员不是文本扩展名，则 `_extract_validated_members` 向磁盘写入约 7.5 GiB。实测 12 MiB `.txt` + 32 MiB 自报策略可绕过默认 10 MiB 并成功导入（`big.txt` 12,582,912 字节），证明上限由攻击者控制。
+**Impact**: `validate_archive_size` enforces an 8 GiB absolute cap first, then fully trusts the policy declared inside the package (the `defaults` are overridden by the in-package values). In the import validation stage, `find_archive_absolute_path_records(zf)` performs a full `zf.read(info)` on every text member; the 7.5 GiB of bytes is then decoded into a str, which usually OOMs outright; if the member does not have a text extension, `_extract_validated_members` writes about 7.5 GiB to disk. In the measured run, a 12 MiB `.txt` plus a self-declared 32 MiB policy bypassed the default 10 MiB and imported successfully (`big.txt` 12,582,912 bytes), proving that the limit is controlled by the attacker.
 
-**最小修复**：对“不可信包”使用独立于包内声明的本地上限（例如默认仍 10 MiB，超过需显式 `--allow-large-package` 授权）；把 `find_archive_absolute_path_records` 改为分块流式扫描并设置总扫描字节预算；落盘计数按实际写入字节而非 `ZipInfo.file_size`。
+**Minimal fix**: for "untrusted packages" use a local limit independent of in-package declarations (for example, keep the 10 MiB default and require explicit `--allow-large-package` authorization to exceed it); change `find_archive_absolute_path_records` to scan in chunks/streaming with a total scanned-bytes budget; count bytes written to disk from the actual bytes written rather than from `ZipInfo.file_size`.
 
 ---
 
-## 3. [高] 隔离审计只从 plan.json 派生，DAG/flow 中独有的 imported_custom atom 不会被隔离
+## 3. [High] the quarantine audit is derived only from plan.json, so imported_custom atoms unique to the DAG/flow are not quarantined
 
-**位置**：`fnirs_flow/exporters/package_importer.py:340-359`、`fnirs_flow/exporters/package_importer.py:369-375`
+**Location**: `fnirs_flow/exporters/package_importer.py:340-359`, `fnirs_flow/exporters/package_importer.py:369-375`
 
-**触发**：`execution_dag.json`（或 `flow.json`）中存在 `origin: "imported"` / `execution_trust_level: "imported_custom"` 的 atom，但 `plan.json` 中没有该 atom，或 plan 中 id 不同。
+**Trigger**: `execution_dag.json` (or `flow.json`) contains an atom with `origin: "imported"` / `execution_trust_level: "imported_custom"`, but that atom is absent from `plan.json`, or the plan has a different id.
 
-**实际后果**：`_plan_atom_records(plan)` 只遍历 plan 的 `method_atoms/preprocessing_atoms/analysis_atoms/output_atoms` 四个数组；DAG 循环只对已进入 `quarantined_ids` 的 atom 打标，不会重新判定 origin/trust。因此 DAG 中的自定义 atom 保持 `security_status: "trusted"`，`import_metadata["quarantined_atoms"]` 为空；`assert_atom_security()` 只检查 `quarantined/blocked`，直接放行，`rerun_package` 的 quarantine 预检也看不到它。实测构造上述包后 `quarantined=[]`，`assert_atom_security` PASSED。
+**Impact**: `_plan_atom_records(plan)` iterates only the plan's four arrays `method_atoms/preprocessing_atoms/analysis_atoms/output_atoms`; the DAG loop only tags atoms already in `quarantined_ids` and never re-determines origin/trust. As a result, the custom atom in the DAG keeps `security_status: "trusted"` and `import_metadata["quarantined_atoms"]` is empty; `assert_atom_security()` only checks `quarantined/blocked` and lets it through directly, and the quarantine pre-check of `rerun_package` does not see it either. In the measured run, after constructing such a package, `quarantined=[]` and `assert_atom_security` PASSED.
 
 ```python
 for atom in _plan_atom_records(plan):
@@ -66,37 +66,37 @@ for atom in dag.get("atoms", dag.get("nodes", [])):
         atom["security_status"] = "quarantined"
 ```
 
-**最小修复**：对 `plan.json`、`flow.json`、`execution_dag.json`、`method_atom_manifest.json` 中的全部 atom 运行同一套 trust/origin/registry 判定，合并 quarantine 集合后再统一写回；DAG 中未知或 origin=custom 的 atom 默认隔离。
+**Minimal fix**: run the same trust/origin/registry determination over all atoms in `plan.json`, `flow.json`, `execution_dag.json`, and `method_atom_manifest.json`, merge the quarantine set, and then write it back uniformly; atoms in the DAG that are unknown or have origin=custom should be quarantined by default.
 
 ---
 
-## 4. [高] 不可信 data_manifest 的受试者标签未校验，rerun 时输出目录可逃逸
+## 4. [High] subject labels in an untrusted data_manifest are unvalidated, so the output directory can escape on rerun
 
-**位置**：`fnirs_flow/exporters/package_importer.py:103-114`（触发点在 `rerun_package`，`package_importer.py:602-617`）；下游实际拼接在 `fnirs_flow/execution/orchestrator_impl.py:573`
+**Location**: `fnirs_flow/exporters/package_importer.py:103-114` (the trigger point is in `rerun_package`, `package_importer.py:602-617`); the actual downstream concatenation is at `fnirs_flow/execution/orchestrator_impl.py:573`
 
-**触发**：导入包 `data_manifest.json` 的 `subject_session_runs[].subject`（或 session/task/run）为 `"../../../Library/LaunchAgents"`。
+**Trigger**: the imported package's `data_manifest.json` sets `subject_session_runs[].subject` (or session/task/run) to `"../../../Library/LaunchAgents"`.
 
-**实际后果**：`_relink_manifest` 对 `relative_path` 调用 `create_external_data_uri`，路径本身会被校验，但 `subject/session/task/run` 标签被原样保留。`ExecutionService` 的 `resolve_runs` 用这些值调用 `_build_run_id`，得到 `sub-../../../Library/LaunchAgents_ses-...`，再执行 `run_outdir = outdir / run_ctx.run_id; run_outdir.mkdir(parents=True, exist_ok=True)`；`Path.resolve()` 显示该目录逃出 `outdir`。实测 `subject="../../../Library/LaunchAgents"` 时 run 输出目录解析到 outputs 之外，后续报告/产物写入外部目录。触发需要用户执行导入包的 rerun/execute，但这正是包导入工作流。
+**Impact**: `_relink_manifest` calls `create_external_data_uri` on `relative_path`; the path itself is validated, but the `subject/session/task/run` labels are preserved verbatim. `resolve_runs` in `ExecutionService` uses these values to call `_build_run_id`, producing `sub-../../../Library/LaunchAgents_ses-...`, and then executes `run_outdir = outdir / run_ctx.run_id; run_outdir.mkdir(parents=True, exist_ok=True)`; `Path.resolve()` shows that this directory escapes `outdir`. In the measured run with `subject="../../../Library/LaunchAgents"`, the run output directory resolved outside outputs, and subsequent reports/artifacts were written to an external directory. The trigger requires the user to run rerun/execute on the imported package, but that is exactly the package import workflow.
 
-**最小修复**：在 `import_package`/`_relink_manifest` 中对 `subject/session/task/run` 复用 BIDS label 校验（仅 `[A-Za-z0-9_-]+`，同 `reports._sanitize_bids_label`），非法拒绝导入；执行侧对 `run_id` 再校验/编码，作为纵深防御。
+**Minimal fix**: in `import_package`/`_relink_manifest`, reuse the BIDS label validation for `subject/session/task/run` (only `[A-Za-z0-9_-]+`, same as `reports._sanitize_bids_label`) and reject the import when invalid; on the execution side, validate/encode `run_id` again as defense in depth.
 
 ---
 
-## 5. [高] 导入无事务、无完整性门槛：空包也算成功，失败/覆盖会留下混合或半成品状态
+## 5. [High] import is non-transactional with no integrity gate: an empty package also counts as success, and failures/overwrites leave mixed or half-finished state
 
-**位置**：`fnirs_flow/exporters/package_importer.py:296-305`、`316-322`、`385-397`
+**Location**: `fnirs_flow/exporters/package_importer.py:296-305`, `316-322`, `385-397`
 
-**触发**：
-- 空 zip，或只有 `derivatives/` 的包；
-- `plan.json` 顶层是合法 JSON 的数组（不是对象），或后续 quarantine/relink 抛异常；
-- 导入到已有 `compiled/` 的项目目录（API 的 `project_layout=True` 正是如此，见 `fnirs_flow/api/routers/packages.py:124`）；
-- `data_root` 缺文件。
+**Trigger**:
+- an empty zip, or a package containing only `derivatives/`;
+- the top level of `plan.json` is a valid JSON array (not an object), or a subsequent quarantine/relink throws an exception;
+- importing into a project directory that already has `compiled/` (which is exactly what the API's `project_layout=True` does, see `fnirs_flow/api/routers/packages.py:124`);
+- `data_root` is missing files.
 
-**实际后果**：
-- 空 zip 返回 `extracted_files=[]` 且写 `import_metadata.json`（`read_only=True`），CLI 打印成功；
-- 提取直接写最终 `outdir`，没有临时目录/回滚/`finally`；实测 plan 为 `[]` 时异常后目录留下 `plan.json`、`execution_dag.json`，但没有 `import_metadata.json`；
-- 已有目标目录中不在新包里的旧文件不会被清除，旧 `compiled` 与新包混合；API 在 `store.update_flow()` 前抛 500，项目状态已被改写；
-- `_relink_manifest` 返回的 `missing_paths` 被丢弃，所有数据文件缺失时仍设置 `relinked=True`（实测 `data_root` 为空目录也返回成功），问题延迟到 rerun 才暴露。
+**Impact**:
+- an empty zip returns `extracted_files=[]` and writes `import_metadata.json` (`read_only=True`), and the CLI prints success;
+- extraction writes directly to the final `outdir`, with no temporary directory / rollback / `finally`; in the measured run, when plan was `[]`, after the exception the directory retained `plan.json` and `execution_dag.json` but had no `import_metadata.json`;
+- old files in the existing target directory that are not part of the new package are not cleared, so the old `compiled` is mixed with the new package; the API throws 500 before `store.update_flow()`, but the project state has already been modified;
+- the `missing_paths` returned by `_relink_manifest` are discarded, so `relinked=True` is still set when all data files are missing (in the measured run, an empty `data_root` directory also returned success), and the problem is only exposed later during rerun.
 
 ```python
 outdir.mkdir(parents=True, exist_ok=True)
@@ -115,17 +115,17 @@ if relink_data and data_root is not None:
         relinked = True
 ```
 
-**最小修复**：先解压到 `outdir` 同级临时目录，完成 plan/dag 必需文件校验、quarantine、relink 后原子替换；异常 `finally` 清理；拒绝非空目标或显式清空 `compiled`；把 `missing_paths` 纳入返回值并在非空时失败（或至少 `relinked=False` 并打 warning）。
+**Minimal fix**: first extract to a temporary directory at the same level as `outdir`, complete required-file validation for plan/dag, quarantine, and relink, then atomically replace; clean up in `finally` on exception; reject a non-empty target or explicitly clear `compiled`; include `missing_paths` in the return value and fail when it is non-empty (or at least set `relinked=False` and emit a warning).
 
 ---
 
-## 6. [中高] verifier 对“manifest 声明为必需、但压缩包中不存在”的文件判定 PASS
+## 6. [Medium-High] verifier judges PASS for files "declared as required by the manifest but absent from the archive"
 
-**位置**：`fnirs_flow/exporters/package_verifier.py:122-140`
+**Location**: `fnirs_flow/exporters/package_verifier.py:122-140`
 
-**触发**：`manifest.json` 的 `files` 含 `plan.json`、`execution_dag.json`、`adapter_manifest.json`、`risk_register.json`、`reproducibility_manifest.json`，但 zip 里只有 `manifest.json`；哈希字段填任意值。
+**Trigger**: the `files` of `manifest.json` contains `plan.json`, `execution_dag.json`, `adapter_manifest.json`, `risk_register.json`, `reproducibility_manifest.json`, but the zip contains only `manifest.json`; the hash fields are filled with arbitrary values.
 
-**实际后果**：必需文件检查只判断 `req_file not in manifest_files`，不判断 `zf.namelist()`；后续校验循环在 `file_path not in zf.namelist()` 时，若文件属于 required 分支则 `pass`（注释“Already reported as missing”，实际没有 report）。实测 5 个必需文件全部缺失、哈希 `deadbeef` 时，`verify_package` 返回 `valid=True, missing_files=[], checksum_mismatches=[], errors=[]`。用户/CI 会认为包完整。
+**Impact**: the required-file check only tests `req_file not in manifest_files` and never checks `zf.namelist()`; in the subsequent verification loop, when `file_path not in zf.namelist()` and the file belongs to the required branch, it does `pass` (the comment says "Already reported as missing", but nothing was actually reported). In the measured run, when all 5 required files were missing and the hashes were `deadbeef`, `verify_package` returned `valid=True, missing_files=[], checksum_mismatches=[], errors=[]`. Users/CI would consider the package complete.
 
 ```python
 for req_file in required_files:
@@ -139,17 +139,17 @@ else:
         pass
 ```
 
-**最小修复**：必需文件必须同时存在于 `zf.namelist()`；缺失时加入 `missing_files` 和/或 `errors`，并令 `valid=False`；不要使用空 `pass` 分支。
+**Minimal fix**: required files must also exist in `zf.namelist()`; when missing, add them to `missing_files` and/or `errors` and set `valid=False`; do not use an empty `pass` branch.
 
 ---
 
-## 7. [中] exporter 能产出自己的 verifier/importer 必然拒绝的包（>5000 成员、压缩比 >1000）
+## 7. [Medium] the exporter can produce a package that its own verifier/importer necessarily rejects (>5000 members, compression ratio >1000)
 
-**位置**：`fnirs_flow/exporters/package_exporter.py:635-645`；限制常量/校验在 `fnirs_flow/exporters/package_policy.py:14`、`package_policy.py:62-74`
+**Location**: `fnirs_flow/exporters/package_exporter.py:635-645`; the limit constants/validation are in `fnirs_flow/exporters/package_policy.py:14`, `package_policy.py:62-74`
 
-**触发**：`outdir/derivatives` 中有 5001 个极小文件；或存在 2 MiB 高度可压缩的 `.txt`（如全零矩阵）。
+**Trigger**: `outdir/derivatives` contains 5001 tiny files; or a 2 MiB highly compressible `.txt` exists (such as an all-zero matrix).
 
-**实际后果**：`export_package` 只检查包大小、解压总大小、单成员大小，不检查 `MAX_PACKAGE_FILES` 和 `MAX_COMPRESSION_RATIO`。实测 5001 个 4 字节文件导出成功（632,599 字节），随后 `verify_package` 报 `Package contains too many files`、`import_package` 同样拒绝；2 MiB 全零文本导出为 2,943 字节的包，verify 报 `compression ratio is too high`。即导出成功但包不可验证/导入。
+**Impact**: `export_package` only checks package size, total uncompressed size, and single-member size, and does not check `MAX_PACKAGE_FILES` and `MAX_COMPRESSION_RATIO`. In the measured run, 5001 files of 4 bytes each exported successfully (632,599 bytes), after which `verify_package` reported `Package contains too many files` and `import_package` rejected it as well; a 2 MiB all-zero text exported into a 2,943-byte package, and verify reported `compression ratio is too high`. That is, the export succeeds but the package cannot be verified/imported.
 
 ```python
 with zipfile.ZipFile(package_path, "r") as zf:
@@ -160,29 +160,29 @@ if (package_path.stat().st_size > size_policy.max_package_bytes
         or uncompressed_size > size_policy.max_uncompressed_bytes):
 ```
 
-**最小修复**：写完/关闭 zip 后调用与 verifier 相同的 `validate_archive_size`（含文件数、压缩比），失败则删除成品并给出同义错误；或在写入时预先统计成员数和压缩率。
+**Minimal fix**: after writing/closing the zip, call the same `validate_archive_size` as the verifier (including file count and compression ratio), and on failure delete the finished artifact and raise an equivalent error; or pre-count the member count and compression ratio while writing.
 
 ---
 
-## 8. [中] 导出非原子：失败会截断已有旧包并留下半包
+## 8. [Medium] export is non-atomic: a failure truncates an existing old package and leaves a partial package
 
-**位置**：`fnirs_flow/exporters/package_exporter.py:438`、`package_exporter.py:651`
+**Location**: `fnirs_flow/exporters/package_exporter.py:438`, `package_exporter.py:651`
 
-**触发**：`package_path` 已存在一份好的旧包；本次导出在 `add_portable_file` 中因 machine-local path、非 UTF-8 CSV、非法 JSON 等抛 `ValueError`，或磁盘/zip 写入中断。
+**Trigger**: `package_path` already holds a good old package; the current export throws `ValueError` in `add_portable_file` because of a machine-local path, non-UTF-8 CSV, invalid JSON, etc., or the disk/zip write is interrupted.
 
-**实际后果**：`ZipFile(package_path, "w")` 在开始时就截断旧包；异常路径没有任何 `try/finally` 删除半成品，只有“最终大小超限”这一种错误会 `unlink`。实测把目标预置为 `OLD-GOOD-PACKAGE`，导出因 CSV 含 `/Users/...` 抛错后，目标仍在但已变成 858 字节的半包；用户既失去旧包也得不到新包。
+**Impact**: `ZipFile(package_path, "w")` truncates the old package right at the start; the exception path has no `try/finally` to delete the half-finished artifact, and only the "final size exceeds limit" error calls `unlink`. In the measured run, with the target pre-populated as `OLD-GOOD-PACKAGE`, after the export threw an error because a CSV contained `/Users/...`, the target still existed but had become an 858-byte partial package; the user loses both the old package and the new one.
 
-**最小修复**：写入同目录临时文件（如 `package_path.with_name(package_path.name + ".tmp")`），全部内容+manifest+大小校验成功后 `os.replace(tmp, package_path)`；`except BaseException` 删除临时文件；失败不触碰正式路径。
+**Minimal fix**: write to a temporary file in the same directory (e.g. `package_path.with_name(package_path.name + ".tmp")`), and after all content + manifest + size validation succeed, call `os.replace(tmp, package_path)`; delete the temporary file in `except BaseException`; do not touch the official path on failure.
 
 ---
 
-## 9. [中] trust_atom 无法信任“以 operation 作为 quarantine id”的 atom，导致包永久不可 rerun
+## 9. [Medium] trust_atom cannot trust atoms that "use the operation as the quarantine id", leaving the package permanently non-rerunnable
 
-**位置**：`fnirs_flow/exporters/package_importer.py:357-359` 与 `fnirs_flow/exporters/package_importer.py:484`
+**Location**: `fnirs_flow/exporters/package_importer.py:357-359` and `fnirs_flow/exporters/package_importer.py:484`
 
-**触发**：`plan.json` 的 atom 没有 `atom_id`，但 operation 是自定义操作，`origin=imported` 或 `execution_trust_level=imported_custom`。
+**Trigger**: an atom in `plan.json` has no `atom_id`, but the operation is a custom operation with `origin=imported` or `execution_trust_level=imported_custom`.
 
-**实际后果**：导入时 `atom_id = atom.get("atom_id", operation)`，`quarantined_atoms` 记录的是 operation 名；`trust_atom` 循环只判断 `atom.get("atom_id") == atom_id`，找不到该 atom，返回 `{"error": "Atom not found: ..."}`。`rerun_package` 又因 metadata 中仍有 quarantine 记录而拒绝执行；`fork_package(unfork=True)` 按代码注释保留 quarantine 决策，无法解除，用户只能手工改 JSON。实测返回 `Atom not found`。
+**Impact**: during import `atom_id = atom.get("atom_id", operation)`, so `quarantined_atoms` records the operation name; the `trust_atom` loop only tests `atom.get("atom_id") == atom_id`, cannot find that atom, and returns `{"error": "Atom not found: ..."}`. `rerun_package` then refuses to execute because the metadata still contains a quarantine record; `fork_package(unfork=True)` keeps the quarantine decision per the code comment and cannot clear it, so the user can only edit the JSON by hand. In the measured run it returned `Atom not found`.
 
 ```python
 atom_id = atom.get("atom_id", operation)
@@ -195,17 +195,17 @@ for atom in _plan_atom_records(plan):
     if atom.get("atom_id") == atom_id:
 ```
 
-**最小修复**：抽一个 canonical atom id 函数（`atom_id or operation or template_id`），导入、写入 plan/flow/DAG、`trust_atom`、metadata 清理全部使用同一函数；对旧包做一次 id 迁移。
+**Minimal fix**: extract a canonical atom id function (`atom_id or operation or template_id`) and use the same function for import, writing to plan/flow/DAG, `trust_atom`, and metadata cleanup; perform a one-time id migration for old packages.
 
 ---
 
-## 10. [中] Inclusion audit 缺失计数用浮点回乘，出现 “Missing Age for 0/10” 假报
+## 10. [Medium] Inclusion audit computes the missing count by multiplying back from a float, producing a false "Missing Age for 0/10" report
 
-**位置**：`fnirs_flow/exporters/inclusion_audit.py:154`、`inclusion_audit.py:160`
+**Location**: `fnirs_flow/exporters/inclusion_audit.py:154`, `inclusion_audit.py:160`
 
-**触发**：10 名受试者中 1 名缺 `age`（required 字段），`age` completeness = 0.9。
+**Trigger**: 1 of 10 subjects is missing `age` (a required field), and `age` completeness = 0.9.
 
-**实际后果**：`int((1.0 - 0.9) * 10)` 实际是 `int(0.9999999999999998) = 0`，风险消息写成 `Missing Age for 0/10 subjects`，同时 `subjects_with_missing_fields=1`，同一报告自相矛盾；不同 n 还会出现 off-by-one。字段 completeness 本身正确，只有风险消息的分子错误。
+**Impact**: `int((1.0 - 0.9) * 10)` is actually `int(0.9999999999999998) = 0`, so the risk message becomes `Missing Age for 0/10 subjects` while `subjects_with_missing_fields=1`, and the same report contradicts itself; other values of n also produce off-by-one errors. The field completeness itself is correct; only the numerator of the risk message is wrong.
 
 ```python
 completeness = result.field_completeness.get(field.field_id, 0.0)
@@ -216,22 +216,22 @@ if completeness < 1.0:
     message=f"Missing {field.name} for {missing}/{n} subjects",
 ```
 
-**最小修复**：直接用整数计数 `missing = n - field_counts[field.field_id]`，或在遍历 subject 时累计 per-field missing 数；不要从浮点 completeness 反推。
+**Minimal fix**: use an integer count directly, `missing = n - field_counts[field.field_id]`, or accumulate the per-field missing count while iterating subjects; do not back-derive it from the float completeness.
 
 ---
 
-## 实测证据汇总
+## Measured evidence summary
 
-| # | 探针 | 结果 |
+| # | Probe | Result |
 |---|---|---|
-| 1 | 包内 `plan.json` + `./plan.json`，manifest 只声明前者 | verify valid=True（仅 warning）；import 后 plan 为恶意内容 |
-| 1 | `plan.json` + `PLAN.json`（APFS 大小写不敏感） | 同样 verify PASS，import 后为恶意内容 |
-| 2 | 自报 32 MiB 策略 + 12 MiB `.txt` | 默认 10 MiB 下仍导入成功；可放大到 8 GiB，文本成员被 `zf.read` 全读 |
-| 3 | plan 空、DAG 中 `imported_custom` atom | `quarantined=[]`；`assert_atom_security` PASSED |
-| 4 | data_manifest `subject="../../../Library/LaunchAgents"` | `_build_run_id` 后输出目录解析到 `outputs` 外 |
-| 5 | 空 zip / plan=`[]` / 空 data_root | 空包成功并写 metadata；plan=`[]` 后残留文件无 metadata；缺失数据仍 `relinked=True` |
-| 6 | 5 个 required 文件全缺失、哈希 `deadbeef` | verify valid=True、missing/errors 均为空 |
-| 7 | 5001 个 4B 文件 / 2 MiB 全零 `.txt` | 导出成功；verify/import 分别报 too many files / ratio too high |
-| 8 | 已有旧包 + 含绝对路径 CSV | 旧包被截断为 858 字节半包，异常抛出 |
-| 9 | 无 atom_id 的 imported_custom atom | `trust_atom` 返回 `Atom not found` |
-| 10 | 10 名受试者缺 1 个 age | 报告 `Missing Age for 0/10 subjects` |
+| 1 | Package contains `plan.json` + `./plan.json`, manifest declares only the former | verify valid=True (warning only); plan after import is malicious content |
+| 1 | `plan.json` + `PLAN.json` (APFS case-insensitive) | Also verify PASS; after import it is malicious content |
+| 2 | Self-declared 32 MiB policy + 12 MiB `.txt` | Still imports successfully under the default 10 MiB; can be scaled to 8 GiB, with text members fully read by `zf.read` |
+| 3 | plan empty, `imported_custom` atom in the DAG | `quarantined=[]`; `assert_atom_security` PASSED |
+| 4 | data_manifest `subject="../../../Library/LaunchAgents"` | After `_build_run_id` the output directory resolves outside `outputs` |
+| 5 | Empty zip / plan=`[]` / empty data_root | Empty package succeeds and writes metadata; after plan=`[]` residual files have no metadata; missing data still `relinked=True` |
+| 6 | All 5 required files missing, hashes `deadbeef` | verify valid=True, missing/errors both empty |
+| 7 | 5001 4B files / 2 MiB all-zero `.txt` | Export succeeds; verify/import report too many files / ratio too high respectively |
+| 8 | Existing old package + CSV containing an absolute path | Old package truncated to an 858-byte partial package, exception thrown |
+| 9 | imported_custom atom without atom_id | `trust_atom` returns `Atom not found` |
+| 10 | 10 subjects with 1 age missing | Report `Missing Age for 0/10 subjects` |

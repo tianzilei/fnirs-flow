@@ -1,47 +1,47 @@
-# fnirs-flow v1.3.0 适配器只读审计（MNE-NIRS / Cedalion）
+# fnirs-flow v1.3.0 Adapter Read-Only Audit (MNE-NIRS / Cedalion)
 
-- 仓库：`/Users/zileitian/Documents/GitHub/fnirs-flow`
-- 范围（完整阅读）：`mne_nirs_adapter.py`、`mne_nirs_preprocessing.py`、`mne_nirs_analysis.py`、`mne_nirs_io.py`、`mne_nirs_steps.py`、`cedalion_adapter.py`、`cedalion_steps.py`、`cedalion_bindings.py`
-- 环境：Python 3.10.22；MNE 1.12.1；mne-nirs 0.7.3；SciPy 1.15.3（项目 `.venv`）与 1.17.1（`.venv-atoms`）。Cedalion 未安装，涉及 Cedalion 的运行结论为静态审查。
-- 方法：只读静态审查 + 小型运行探针（`HOME=$PWD/.tmp/home`）；未运行 pytest，未联网，未修改仓库（本报告除外）。
+- Repository: `<REPO_ROOT>`
+- Scope (full read): `mne_nirs_adapter.py`, `mne_nirs_preprocessing.py`, `mne_nirs_analysis.py`, `mne_nirs_io.py`, `mne_nirs_steps.py`, `cedalion_adapter.py`, `cedalion_steps.py`, `cedalion_bindings.py`
+- Environment: Python 3.10.22; MNE 1.12.1; mne-nirs 0.7.3; SciPy 1.15.3 (project `.venv`) and 1.17.1 (`.venv-atoms`). Cedalion is not installed, so conclusions involving Cedalion runs are static review.
+- Method: read-only static review + small runtime probes (`HOME=$PWD/.tmp/home`); pytest was not run, no network access was used, and the repository was not modified (except this report).
 
-## 结论摘要
+## Summary of Conclusions
 
-共 10 条真实缺陷：3 条高严重度（#1-#3：GLM 统计口径、SNR 数值稳定性、QC 采样率不一致），2 条中高（#4-#5：数据元信息丢失、短通道方法静默失效），5 条中/低严重度。最优先修复前三条；它们会让默认流程在无报错的情况下产生不可信统计量或 QC 结果。
+10 real defects in total: 3 high severity (#1-#3: GLM statistical basis, SNR numerical stability, QC sampling-rate inconsistency), 2 medium-high (#4-#5: loss of data metadata, silent failure of short-channel method), and 5 medium/low severity. Fix the first three with the highest priority; they cause the default pipeline to produce untrustworthy statistics or QC results without raising any error.
 
-| # | 严重度 | 位置 | 一句话问题 |
+| # | Severity | Location | One-line issue |
 |---|--------|------|------------|
-| 1 | 高 | `mne_nirs_analysis.py:224,304,331` | `noise_model="ar1"` 只被记录，拟合始终是 OLS |
-| 2 | 高 | `mne_nirs_preprocessing.py:294-302` | `butter`+`filtfilt` 在 fs≥25 Hz 数值爆炸，SNR 可达数百 dB 或 `-inf` |
-| 3 | 高 | `mne_nirs_preprocessing.py:343` | `detect_bad_channels` 内部固定 fs=10，与适配器按真实 fs 计算并报告的 SNR 不一致 |
-| 4 | 中高 | `mne_nirs_adapter.py:49-56` | `RawArray` 重建丢失 annotations 与 `_fnirs_flow_acquisition`，可导致 MBLL 静默回退到 DPF=6.0 |
-| 5 | 中高 | `mne_nirs_preprocessing.py:622-630` | 非 `linear` 的短通道回归方法静默不校正，但仍记录为已执行 |
-| 6 | 中 | `mne_nirs_analysis.py:72-89` | 基线窗口越界的 trial 仍计入平均值（未做基线校正），且 zscore 可产生 NaN |
-| 7 | 中 | `mne_nirs_preprocessing.py:582-584` | CBSI 公式错误：干净反相关信号会被拆成“HbO≈伪迹、HbR≈功能信号” |
-| 8 | 中低 | `mne_nirs_adapter.py:421-425` | 报错信息称支持 `cbsi`，实际分支直接 raise；导入的 CBSI 流程无法执行 |
-| 9 | 低 | `mne_nirs_adapter.py:61-73` | 所谓“内容哈希”只取首尾各 100 个样本，不同数据可得到同一 `sha256` |
-| 10 | 低 | `cedalion_adapter.py:186-188` / `cedalion_steps.py:51-56` | 多 recording SNIRF 提示“set recording_index”，但适配器没有该参数，文件无法读取 |
+| 1 | High | `mne_nirs_analysis.py:224,304,331` | `noise_model="ar1"` is only recorded; the fit is always OLS |
+| 2 | High | `mne_nirs_preprocessing.py:294-302` | `butter`+`filtfilt` blow up numerically at fs≥25 Hz; SNR can reach hundreds of dB or `-inf` |
+| 3 | High | `mne_nirs_preprocessing.py:343` | `detect_bad_channels` internally fixes fs=10, inconsistent with the SNR computed and reported by the adapter at the real fs |
+| 4 | Medium-High | `mne_nirs_adapter.py:49-56` | `RawArray` reconstruction loses annotations and `_fnirs_flow_acquisition`, which can make MBLL silently fall back to DPF=6.0 |
+| 5 | Medium-High | `mne_nirs_preprocessing.py:622-630` | Non-`linear` short-channel regression methods silently skip correction but are still recorded as executed |
+| 6 | Medium | `mne_nirs_analysis.py:72-89` | Trials whose baseline window is out of bounds are still included in the average (no baseline correction), and zscore can produce NaN |
+| 7 | Medium | `mne_nirs_preprocessing.py:582-584` | CBSI formula is wrong: clean anti-correlated signals are split into "HbO≈artifact, HbR≈functional signal" |
+| 8 | Medium-Low | `mne_nirs_adapter.py:421-425` | The error message claims `cbsi` is supported, but the actual branch raises immediately; imported CBSI pipelines cannot execute |
+| 9 | Low | `mne_nirs_adapter.py:61-73` | The so-called "content hash" takes only the first and last 100 samples each; different data can yield the same `sha256` |
+| 10 | Low | `cedalion_adapter.py:186-188` / `cedalion_steps.py:51-56` | Multi-recording SNIRF prompts "set recording_index", but the adapter has no such parameter, so the file cannot be read |
 
 ---
 
-## 1. 高：`noise_model` 被静默忽略，AR(1) 结果实为 OLS
+## 1. High: `noise_model` is silently ignored; AR(1) results are actually OLS
 
-**位置**：`fnirs_flow/adapters/mne_nirs_analysis.py:224`（参数），`:304`（OLS 求解），`:319-333`（原样回写 `noise_model`）
+**Location**: `fnirs_flow/adapters/mne_nirs_analysis.py:224` (parameter), `:304` (OLS solve), `:319-333` (writes `noise_model` back unchanged)
 
-**触发条件**：任何经 `MneNirsAdapter.fit_first_level_glm` / `first_level_glm` 的 GLM。适配器与执行层默认值都是 `noise_model="ar1"`（`mne_nirs_adapter.py:916`、`execution/builtin_handlers.py:234`），节点模板未覆盖时即命中。
+**Trigger**: any GLM going through `MneNirsAdapter.fit_first_level_glm` / `first_level_glm`. The adapter and execution-layer defaults are both `noise_model="ar1"` (`mne_nirs_adapter.py:916`, `execution/builtin_handlers.py:234`), so it is hit whenever the node template does not override it.
 
-**实际后果**：函数从未读取 `noise_model` 来选择拟合/协方差；`std` 与 `t_stats` 全部来自 `np.linalg.lstsq` 的 OLS 结果，却在返回值和 provenance 中标记为 `ar1`。正自相关时 t 值显著膨胀，报告会给出过度显著的结果，且无任何警告。
+**Impact**: the function never reads `noise_model` to select the fit/covariance; `std` and `t_stats` all come from the OLS results of `np.linalg.lstsq`, yet they are labeled `ar1` in the return value and in provenance. With positive autocorrelation the t-values inflate substantially, and the report gives over-significant results without any warning.
 
-我用 AR(1) ρ=0.78 的模拟数据验证（n=600，单条件+常数）：
+I verified this with simulated data with AR(1) ρ=0.78 (n=600, single condition + constant):
 
-- 适配器（标记 ar1）：beta=1.6889，t=12.255
-- 正确的 Prais-Winsten AR(1)：beta=1.7089，t=5.259
+- Adapter (labeled ar1): beta=1.6889, t=12.255
+- Correct Prais-Winsten AR(1): beta=1.7089, t=5.259
 
-t 值约膨胀 2.3 倍。仓库已有 `analysis/first_level_solvers.py` 的 AR(1) 实现，但此适配器未使用。
+The t-value is inflated by about 2.3×. The repository already has an AR(1) implementation in `analysis/first_level_solvers.py`, but this adapter does not use it.
 
-**最小修复**：对 `noise_model != "ols"` 调用 `fit_first_level(..., solver_requested=noise_model)`（逐通道），或实现 Prais-Winsten 并同步更新 SE；对未知 `noise_model` 立即 raise，不要回写未使用的标签。
+**Minimal fix**: for `noise_model != "ols"`, call `fit_first_level(..., solver_requested=noise_model)` (per channel), or implement Prais-Winsten and update the SE accordingly; raise immediately for an unknown `noise_model` instead of writing back an unused label.
 
-**关键代码（≤5 行）**：
+**Key code (≤5 lines)**:
 ```python
 scaled_betas = np.linalg.lstsq(X, scaled_data.T, rcond=None)[0].T
 ...
@@ -50,23 +50,23 @@ scaled_betas = np.linalg.lstsq(X, scaled_data.T, rcond=None)[0].T
 
 ---
 
-## 2. 高：SNR 的 IIR 滤波器数值失稳，常见采样率下输出无效
+## 2. High: SNR's IIR filter is numerically unstable; output is invalid at common sampling rates
 
-**位置**：`fnirs_flow/adapters/mne_nirs_preprocessing.py:294-302`（`butter` 返回 `ba`，`filtfilt` 使用该 `ba`）
+**Location**: `fnirs_flow/adapters/mne_nirs_preprocessing.py:294-302` (`butter` returns `ba`, `filtfilt` uses that `ba`)
 
-**触发条件**：`compute_snr` 被 `compute_snr_qc` / `compute_advanced_qc` 以真实采样率调用，且 `fs` 约为 25 Hz 及以上（50 Hz、100 Hz 是常见 fNIRS 采样率），记录越长越严重。信号带低端 0.01 Hz 在 50 Hz 采样下归一化频率仅为 0.0004，4 阶带通的 transfer-function 系数条件数极差。
+**Trigger**: `compute_snr` is called by `compute_snr_qc` / `compute_advanced_qc` with the real sampling rate, and `fs` is about 25 Hz or above (50 Hz and 100 Hz are common fNIRS sampling rates); the longer the recording, the worse it gets. At 50 Hz sampling the 0.01 Hz low end of the signal band has a normalized frequency of only 0.0004, and the transfer-function coefficients of a 4th-order bandpass are extremely badly conditioned.
 
-**实际后果**：`filtfilt` 输出可达 1e22–1e39，平方后溢出，`snr_values` 变为数百 dB 或 `-inf`。我实测 60 s 合成信号（0.1 Hz 信号 + 噪声）：
+**Impact**: `filtfilt` output can reach 1e22–1e39, squaring then overflows, and `snr_values` becomes hundreds of dB or `-inf`. I measured a 60 s synthetic signal (0.1 Hz signal + noise):
 
-- fs=10 Hz：SNR≈29.0 dB
-- fs=50 Hz：SNR≈472.9 dB
-- fs=100 Hz：SNR≈808.2 dB
+- fs=10 Hz: SNR≈29.0 dB
+- fs=50 Hz: SNR≈472.9 dB
+- fs=100 Hz: SNR≈808.2 dB
 
-10 分钟、fs=50 Hz 时直接溢出为 `-inf`，所有通道都会在 `snr_check` 中失败。`compute_advanced_qc` 的 `snr_min` 也会写出 `-Infinity`（非严格 JSON）。这不是阈值问题，而是滤波器实现错误。
+At 10 minutes and fs=50 Hz it overflows directly to `-inf`, and all channels fail in `snr_check`. `compute_advanced_qc`'s `snr_min` also writes out `-Infinity` (not strict JSON). This is not a threshold problem but a filter implementation error.
 
-**最小修复**：改用二阶节：`butter(..., output="sos")` + `sosfiltfilt`，并按 SOS 的 padlen 规则调整 `min_samples`（如 `3*(2*n_sections+1)`）；补充 fs=10/19.53/50/100 的固定回归测试。
+**Minimal fix**: switch to second-order sections: `butter(..., output="sos")` + `sosfiltfilt`, and adjust `min_samples` per the SOS padlen rule (e.g. `3*(2*n_sections+1)`); add fixed regression tests for fs=10/19.53/50/100.
 
-**关键代码（≤5 行）**：
+**Key code (≤5 lines)**:
 ```python
 b_signal, a_signal = butter(4, [signal_band[0], signal_high], btype="band", fs=fs)
 ...
@@ -76,35 +76,35 @@ noise_filtered = filtfilt(b_noise, a_noise, data[ch, :])
 
 ---
 
-## 3. 高：`detect_bad_channels` 固定 fs=10，与报告的 SNR 不是同一套指标
+## 3. High: `detect_bad_channels` fixes fs=10, so it is not the same metric as the reported SNR
 
-**位置**：`fnirs_flow/adapters/mne_nirs_preprocessing.py:313`（签名无 fs）、`:343`（`compute_snr(data)` 用默认 `fs=10.0`）
+**Location**: `fnirs_flow/adapters/mne_nirs_preprocessing.py:313` (signature has no fs), `:343` (`compute_snr(data)` uses the default `fs=10.0`)
 
-**触发条件**：`MneNirsAdapter.compute_advanced_qc` 先以 `raw.info["sfreq"]` 计算 `snr_values`（`mne_nirs_adapter.py:558`），随后调用 `detect_bad_channels(data, ...)`；后者内部再次计算 SNR，但使用默认 10 Hz。任何非 10 Hz 采样的数据都会命中。
+**Trigger**: `MneNirsAdapter.compute_advanced_qc` first computes `snr_values` with `raw.info["sfreq"]` (`mne_nirs_adapter.py:558`), then calls `detect_bad_channels(data, ...)`; the latter computes SNR again internally, but with the default 10 Hz. Any data not sampled at 10 Hz hits this.
 
-**实际后果**：返回的 `snr_values` 与 `bad_channel_mask` 来自不同滤波器/采样率；在高 fs 且受第 2 条影响时，可以直接出现“mask 判为好通道、报告 SNR 为 `-inf`”。我构造 fs=50 Hz、10 分钟、CV 仅 0.014 的信号：`compute_snr(data, fs=50)=[-inf]`，`detect_bad_channels` 的 `bad_mask=[False]`、`snr_bad=[False]`。此外 CV/SNR 被重复计算，未来参数无法统一。
+**Impact**: the returned `snr_values` and `bad_channel_mask` come from different filters/sampling rates; at high fs, and when affected by item 2, you can get directly "mask judges the channel good while the reported SNR is `-inf`". I constructed a signal at fs=50 Hz, 10 minutes, with CV only 0.014: `compute_snr(data, fs=50)=[-inf]`, while `detect_bad_channels` gives `bad_mask=[False]` and `snr_bad=[False]`. In addition, CV/SNR are computed twice, so future parameters cannot be unified.
 
-**最小修复**：给 `detect_bad_channels` 增加 `fs`（或直接接收已算好的 `cv_values`/`snr_values`）参数，由适配器传入 `raw.info["sfreq"]`；删除内部重复计算。
+**Minimal fix**: add an `fs` parameter to `detect_bad_channels` (or have it accept the already-computed `cv_values`/`snr_values` directly), pass `raw.info["sfreq"]` from the adapter, and delete the internal duplicate computation.
 
-**关键代码（≤5 行）**：
+**Key code (≤5 lines)**:
 ```python
-snr_values = compute_snr(data)                         # 343: fs 默认 10.0
+snr_values = compute_snr(data)                         # 343: fs defaults to 10.0
 snr_values = compute_snr(data, fs=raw.info["sfreq"])   # adapter:558
 ```
 
 ---
 
-## 4. 中高：`_copy_raw_with_data` 丢失 annotations 与采集元信息，可致 MBLL 静默使用错误 DPF
+## 4. Medium-High: `_copy_raw_with_data` loses annotations and acquisition metadata, which can make MBLL silently use the wrong DPF
 
-**位置**：`fnirs_flow/adapters/mne_nirs_adapter.py:49-56`（`:387/:398/:409/:420/:453/:736` 调用）
+**Location**: `fnirs_flow/adapters/mne_nirs_adapter.py:49-56` (called at `:387/:398/:409/:420/:453/:736`)
 
-**触发条件**：在 OD 与 MBLL 之间使用 `wavelet`/`spline`/`ica`/`pca` 运动校正，或在这些步骤前使用短通道回归，且原始数据带有 `_fnirs_flow_acquisition`（采集/几何流程生成）。
+**Trigger**: using `wavelet`/`spline`/`ica`/`pca` motion correction between OD and MBLL, or using short-channel regression before those steps, when the raw data carries `_fnirs_flow_acquisition` (produced by the acquisition/geometry pipeline).
 
-**实际后果**：`mne.io.RawArray(new_data, info, ...)` 只保留 `info`，不复制 `raw.annotations`，也不复制 `raw._fnirs_flow_acquisition`（我已用 MNE 1.12.1 验证：annotations 数量 1→0，自定义属性消失）。若后续是 MBLL，`_execute_beer_lambert_law` 找不到 acquisition，就会走 `to_haemoglobin(..., ppf=context.parameters.get("ppf", 6.0))` 的回退路径，显式几何/波长 DPF 被静默丢弃，Hb 浓度幅值错误；短通道回归通常位于 MBLL 之后，不会触发该回退，但同样会丢失 annotations 与采集元信息。同仓库的 `mne_nirs_preprocessing.filter_raw` 已经在 `:187-190` 显式复制 annotations 和 acquisition，说明这是遗漏而非设计。
+**Impact**: `mne.io.RawArray(new_data, info, ...)` keeps only `info`; it copies neither `raw.annotations` nor `raw._fnirs_flow_acquisition` (I verified with MNE 1.12.1: annotations count 1→0, and the custom attribute disappears). If MBLL follows, `_execute_beer_lambert_law` cannot find the acquisition and takes the fallback path `to_haemoglobin(..., ppf=context.parameters.get("ppf", 6.0))`, so the explicit geometry/wavelength DPF is silently discarded and the Hb concentration amplitudes are wrong; short-channel regression usually comes after MBLL and does not trigger that fallback, but it likewise loses annotations and acquisition metadata. The repository's own `mne_nirs_preprocessing.filter_raw` already copies annotations and acquisition explicitly at `:187-190`, which shows this is an omission rather than by design.
 
-**最小修复**：在 `_copy_raw_with_data` 中复制 `raw.annotations.copy()`，并用 `deepcopy` 迁移 `_fnirs_flow_acquisition`（可参考 `filter_raw` 的 187-190 行）；补充“ICA→MBLL”元信息保持测试。
+**Minimal fix**: in `_copy_raw_with_data`, copy `raw.annotations.copy()` and migrate `_fnirs_flow_acquisition` with `deepcopy` (see lines 187-190 of `filter_raw`); add a metadata-preservation test for "ICA→MBLL".
 
-**关键代码（≤5 行）**：
+**Key code (≤5 lines)**:
 ```python
 info = raw.info.copy()
 new_raw = mne.io.RawArray(new_data, info, first_samp=raw.first_samp, verbose=False)
@@ -112,40 +112,40 @@ new_raw = mne.io.RawArray(new_data, info, first_samp=raw.first_samp, verbose=Fal
 
 ---
 
-## 5. 中高：短通道回归的未知 `method` 静默不执行校正
+## 5. Medium-High: unknown `method` in short-channel regression silently performs no correction
 
-**位置**：`fnirs_flow/adapters/mne_nirs_preprocessing.py:622-630`
+**Location**: `fnirs_flow/adapters/mne_nirs_preprocessing.py:622-630`
 
-**触发条件**：`method` 不是字符串 `"linear"`。真实路径包括：Homer3 `hmrR_tCCA` 导入时映射为 `short_channel_regression` 且 `default_params={"method": "tcca"}`（`homer3_import.py:115`）；或按本函数 docstring 写 `"ols"`（`:606` 宣称支持）或任意拼写错误。
+**Trigger**: `method` is not the string `"linear"`. Real paths include: Homer3 `hmrR_tCCA` is mapped to `short_channel_regression` with `default_params={"method": "tcca"}` on import (`homer3_import.py:115`); or `"ols"` is written per this function's docstring (`:606` claims support); or any typo.
 
-**实际后果**：函数只处理 `if method == "linear"`，其他值直接进入 `cleaned_long[ch, :] = signal`，数据原样返回；但调用方 `MneNirsAdapter.apply_short_channel_regression` 仍记录 `method` 并注册 artifact/provenance，形成“已做短通道回归”的假记录。我实测 `linear` 改动量 0.649，`tcca` 与 `ols` 均为 0.0。这会把未去除的系统性生理噪声带入 GLM。
+**Impact**: the function only handles `if method == "linear"`; every other value goes straight to `cleaned_long[ch, :] = signal` and the data is returned unchanged; yet the caller `MneNirsAdapter.apply_short_channel_regression` still records `method` and registers an artifact/provenance, forming a false record that "short-channel regression was performed". I measured a change magnitude of 0.649 for `linear`, and 0.0 for both `tcca` and `ols`. This carries unremoved systemic physiological noise into the GLM.
 
-**最小修复**：在入口白名单校验（`linear`/`ols` 可映射到同一实现，`tcca` 要么实现，要么明确 `NotImplementedError`）；导入映射到不支持的方法时应在编译期失败，而不是运行期静默通过。
+**Minimal fix**: validate against a whitelist at the entry point (`linear`/`ols` can map to the same implementation; `tcca` should either be implemented or explicitly raise `NotImplementedError`); imports that map to an unsupported method should fail at compile time rather than pass silently at runtime.
 
-**关键代码（≤5 行）**：
+**Key code (≤5 lines)**:
 ```python
 if method == "linear":
     ...
-cleaned_long[ch, :] = signal   # 其他 method 也原样写回
+cleaned_long[ch, :] = signal   # other methods are also written back unchanged
 ```
 
 ---
 
-## 6. 中：block averaging 对越界基线/响应窗口静默混合或丢弃 trial
+## 6. Medium: block averaging silently mixes or drops trials with out-of-bounds baseline/response windows
 
-**位置**：`fnirs_flow/adapters/mne_nirs_analysis.py:72-89`（zscore 分支 `:83-86`）
+**Location**: `fnirs_flow/adapters/mne_nirs_analysis.py:72-89` (zscore branch `:83-86`)
 
-**触发条件**：首个事件靠近记录开头，默认 `baseline_window=(-5, 0)` 导致 `bl_start < 0`；末尾事件响应窗口超出记录；或 `baseline_correction="zscore"` 且基线为常值（std=0）。
+**Trigger**: the first event is near the start of the recording and the default `baseline_window=(-5, 0)` makes `bl_start < 0`; the response window of a trailing event exceeds the recording; or `baseline_correction="zscore"` with a constant baseline (std=0).
 
-**实际后果**：
+**Impact**:
 
-- 响应窗口越界的 trial 在第 72 行被静默跳过，没有 rejected/overflow 计数；
-- 响应窗口有效但基线越界的 trial 仍被 `epochs.append(epoch)` 并计入 `n_valid_trials`，只是没有做基线校正，导致同一平均值混入不同基线口径；
-- zscore 基线 std 为 0 时产生 `inf/nan`；我实测常值基线得到 `average=[nan, nan, ...]`，无异常抛出。
+- Trials whose response window is out of bounds are silently skipped at line 72, with no rejected/overflow count;
+- Trials whose response window is valid but whose baseline is out of bounds are still appended via `epochs.append(epoch)` and counted in `n_valid_trials`, only without baseline correction, so the same average mixes different baseline conventions;
+- A zscore baseline with std 0 produces `inf/nan`; I measured a constant baseline giving `average=[nan, nan, ...]` with no exception raised.
 
-**最小修复**：要求 baseline 窗口完整落在数据内，否则跳过并在返回值中增加 rejected 原因计数；或将 baseline 可用性写入 artifact；zscore 前检查 `baseline_std > 0`；校验 window 起止顺序。
+**Minimal fix**: require the baseline window to fall entirely within the data, otherwise skip and add a rejected-reason count to the return value; or write baseline availability into the artifact; check `baseline_std > 0` before zscore; validate the window start/end order.
 
-**关键代码（≤5 行）**：
+**Key code (≤5 lines)**:
 ```python
 if bl_start >= 0 and bl_end <= data.shape[1]:
     ...
@@ -155,17 +155,17 @@ n_valid_trials += 1
 
 ---
 
-## 7. 中：CBSI 公式错误，功能信号被放到 HbR/伪迹上
+## 7. Medium: CBSI formula is wrong; the functional signal is placed on HbR/artifacts
 
-**位置**：`fnirs_flow/adapters/mne_nirs_preprocessing.py:582-584`
+**Location**: `fnirs_flow/adapters/mne_nirs_preprocessing.py:582-584`
 
-**触发条件**：调用 `MneNirsAdapter.apply_cbsi_correction` 或直接调用 `cbsi_motion_correction`（HbO/HbR 配对输入）。
+**Trigger**: calling `MneNirsAdapter.apply_cbsi_correction` or calling `cbsi_motion_correction` directly (HbO/HbR paired input).
 
-**实际后果**：标准 CBSI 应利用 HbO 与 HbR 的负相关：`HbO'=(HbO-αHbR)/2`，`HbR'=-HbO'/α`。当前实现却把两项都取正相关形式。我用 `hbo=f+a, hbr=-f/α+a`（α≈1.2）验证：校正后 HbO 与真实功能成分 f 的相关系数仅 0.015（应接近 1），HbR 反而携带功能信号；结果相当于把功能响应移到 HbR/伪迹，后续 GLM 的激活符号和位置都会错。同一仓库 `scientific_handlers.py:332-334` 使用的也是 `(hbo - alpha*hbr)/2` + `-out/alpha` 形式，和本函数不一致。
+**Impact**: standard CBSI should exploit the negative correlation between HbO and HbR: `HbO'=(HbO-αHbR)/2`, `HbR'=-HbO'/α`. The current implementation instead takes the positive-correlation form for both terms. I verified with `hbo=f+a, hbr=-f/α+a` (α≈1.2): after correction, the correlation between HbO and the true functional component f is only 0.015 (should be close to 1), while HbR carries the functional signal instead; the result amounts to moving the functional response onto HbR/artifacts, so both the sign and the location of activation in the subsequent GLM will be wrong. The repository's own `scientific_handlers.py:332-334` also uses the `(hbo - alpha*hbr)/2` + `-out/alpha` form, which is inconsistent with this function.
 
-**最小修复**：改为标准形式 `corrected_hbo=(hbo-alpha*hbr)/2`、`corrected_hbr=-corrected_hbo/alpha`；同时校验两输入通道数一致、通道顺序配对一致，并对 α=0/NaN 做防护。
+**Minimal fix**: change to the standard form `corrected_hbo=(hbo-alpha*hbr)/2`, `corrected_hbr=-corrected_hbo/alpha`; also validate that the two input channel counts match and the channel ordering is paired consistently, and guard against α=0/NaN.
 
-**关键代码（≤5 行）**：
+**Key code (≤5 lines)**:
 ```python
 corrected_hbo[ch, :] = (hbo[ch, :] + alpha * hbr[ch, :]) / 2
 corrected_hbr[ch, :] = (hbo[ch, :] - alpha * hbr[ch, :]) / 2
@@ -173,17 +173,17 @@ corrected_hbr[ch, :] = (hbo[ch, :] - alpha * hbr[ch, :]) / 2
 
 ---
 
-## 8. 中低：`cbsi` 在错误信息中声明支持，实际分支直接失败
+## 8. Medium-Low: `cbsi` is declared supported in the error message, but the actual branch fails immediately
 
-**位置**：`fnirs_flow/adapters/mne_nirs_adapter.py:421-425`
+**Location**: `fnirs_flow/adapters/mne_nirs_adapter.py:421-425`
 
-**触发条件**：调用 `apply_motion_correction(raw, method="cbsi")`；或导入 Homer3/AnalyzIR 的 `hmrR_MotionCorrectCBSI`（导入为 `operation="motion_correction"`、`method="cbsi"`）。
+**Trigger**: calling `apply_motion_correction(raw, method="cbsi")`; or importing Homer3/AnalyzIR's `hmrR_MotionCorrectCBSI` (imported as `operation="motion_correction"`, `method="cbsi"`).
 
-**实际后果**：`elif method == "cbsi"` 立即 `raise ValueError`，错误信息建议改用 `apply_cbsi_correction()`，但执行调度器没有调用后者的路径；同时同一错误信息的 “Supported” 列表又包含 `cbsi`。因此 CBSI 既经 `motion_correction` 不可用，也没有从该 op 进入配对 HbO/HbR 校正的入口，导入的合法流程直接失败。
+**Impact**: `elif method == "cbsi"` immediately does `raise ValueError`, and the error message suggests using `apply_cbsi_correction()` instead, but the execution dispatcher has no path that calls the latter; at the same time the same error message's "Supported" list includes `cbsi` again. Thus CBSI is unavailable through `motion_correction`, and there is no entry point from that op into paired HbO/HbR correction either, so valid imported pipelines fail directly.
 
-**最小修复**：在 `apply_motion_correction` 内对 `cbsi` 拆出 HbO/HbR 并调用 `apply_cbsi_correction`；或在注册层把导入的 CBSI atom 映射到独立的 `cbsi` op（科学 handler），并从支持列表中移除自相矛盾的声明。
+**Minimal fix**: in `apply_motion_correction`, split HbO/HbR for `cbsi` and call `apply_cbsi_correction`; or, at the registration layer, map the imported CBSI atom to a separate `cbsi` op (scientific handler), and remove the self-contradictory declaration from the supported list.
 
-**关键代码（≤5 行）**：
+**Key code (≤5 lines)**:
 ```python
 elif method == "cbsi":
     raise ValueError("CBSI requires separate HbO/HbR signals. Use apply_cbsi_correction() instead.")
@@ -193,17 +193,17 @@ f"Unknown motion correction method: {method}. Supported: tddr, wavelet, spline, 
 
 ---
 
-## 9. 低：`_compute_raw_hash` 只哈希首尾各 100 样本，可碰撞
+## 9. Low: `_compute_raw_hash` only hashes the first and last 100 samples each; collisions are possible
 
-**位置**：`fnirs_flow/adapters/mne_nirs_adapter.py:61-73`
+**Location**: `fnirs_flow/adapters/mne_nirs_adapter.py:61-73`
 
-**触发条件**：数据长度 >200 样本，且中间段发生变化（例如通道插值、事件窗修正、局部伪迹处理），首尾 100 样本不变。
+**Trigger**: data length > 200 samples, and the middle section changes (e.g. channel interpolation, event-window correction, local artifact handling), while the first and last 100 samples stay the same.
 
-**实际后果**：artifact 的 `sha256` 字段相同，无法区分不同数据。我构造两个 2×1000 数组，仅把第 500 个样本改成 999，两者都得到 `2b330ff6fd0ad983`。此外该字段只保留 16 个十六进制字符（64 bit），并非完整 SHA-256；任何基于该字段的完整性/去重/复现校验都会失效。
+**Impact**: the artifact's `sha256` field is identical, so different data cannot be distinguished. I constructed two 2×1000 arrays and changed only sample 500 to 999; both gave `2b330ff6fd0ad983`. In addition, the field keeps only 16 hex characters (64 bit), not a full SHA-256; any integrity/deduplication/reproduction check based on that field is broken.
 
-**最小修复**：对完整 `raw.get_data()` 字节（加上 ch_names/times/shape）做 SHA-256，保存完整 64 位十六进制；如确需短 id，另设 `content_hash_short` 字段并说明取样策略。
+**Minimal fix**: compute SHA-256 over the full `raw.get_data()` bytes (plus ch_names/times/shape) and store the full 64-character hex; if a short id is really needed, add a separate `content_hash_short` field and document the sampling strategy.
 
-**关键代码（≤5 行）**：
+**Key code (≤5 lines)**:
 ```python
 sample = np.concatenate([data[:, :100], data[:, -100:]]) if data.shape[1] > 200 else data
 data_bytes = sample.tobytes()
@@ -211,17 +211,17 @@ data_bytes = sample.tobytes()
 
 ---
 
-## 10. 低：多 recording SNIRF 在 Cedalion 适配器中没有入口
+## 10. Low: multi-recording SNIRF has no entry point in the Cedalion adapter
 
-**位置**：`fnirs_flow/adapters/cedalion_adapter.py:186-188`；`fnirs_flow/adapters/cedalion_steps.py:51-56`
+**Location**: `fnirs_flow/adapters/cedalion_adapter.py:186-188`; `fnirs_flow/adapters/cedalion_steps.py:51-56`
 
-**触发条件**：SNIRF 文件包含多个 recording（Cedalion `read_snirf` 返回列表，lower-level 已显式支持 `recording_index`）。
+**Trigger**: the SNIRF file contains multiple recordings (Cedalion `read_snirf` returns a list; the lower level already explicitly supports `recording_index`).
 
-**实际后果**：`CedalionAdapter.read_run(filepath)` 只传 filepath，`read_snirf` 在 `len(recordings) != 1` 时抛出 “SNIRF file contains N recordings; set recording_index explicitly”；但适配器方法没有 `recording_index` 参数，执行层 `_execute_read_run` 也只传 filepath，用户没有任何办法设置。合法文件经 Cedalion 后端完全无法读取，错误信息指向一个不可达的参数。
+**Impact**: `CedalionAdapter.read_run(filepath)` passes only the filepath, and `read_snirf` raises "SNIRF file contains N recordings; set recording_index explicitly" when `len(recordings) != 1`; but the adapter method has no `recording_index` parameter, and the execution layer `_execute_read_run` also passes only the filepath, so the user has no way to set it. A valid file is completely unreadable through the Cedalion backend, and the error message points to an unreachable parameter.
 
-**最小修复**：给 `CedalionAdapter.read_run` 增加 `recording_index: int | None = None` 并透传到 `read_snirf`；同时在 `_execute_read_run` 的参数字典中传递该参数。若暂不支持，应改为明确的“多 recording 不支持，请拆分文件”，而不是提示设置不存在的参数。
+**Minimal fix**: add `recording_index: int | None = None` to `CedalionAdapter.read_run` and pass it through to `read_snirf`; also pass this parameter in `_execute_read_run`'s parameter dictionary. If it is not supported for now, change it to an explicit "multiple recordings are not supported, please split the file" rather than telling the user to set a parameter that does not exist.
 
-**关键代码（≤5 行）**：
+**Key code (≤5 lines)**:
 ```python
 recording = read_snirf(str(filepath))
 ...
@@ -231,19 +231,19 @@ if len(recordings) != 1:
 
 ---
 
-## 验证记录（关键探针）
+## Verification Record (Key Probes)
 
-1. AR(1)：适配器 `noise_model="ar1"` 的 beta/t 与 OLS 完全一致；正确 AR(1) 为 beta 1.7089、t 5.259，rho=0.783。
-2. SNR：fs=10/50/100 Hz 分别为约 29.0/472.9/808.2 dB；10 分钟 fs=50 Hz 为 `-inf`；项目 `.venv`（SciPy 1.15.3）与 `.venv-atoms`（SciPy 1.17.1）均可复现。
-3. QC 采样率：fs=50 Hz、CV=0.014 的信号，`detect_bad_channels` 的 `bad_mask=[False]`，而真实 fs 的 `compute_snr=[-inf]`。
-4. 元信息：`mne.io.RawArray` 后 annotations 从 1 变为 0，`_fnirs_flow_acquisition` 属性消失；TDDR 路径保留，说明损失来自 `_copy_raw_with_data`。
-5. 短通道：`linear` 改动量 0.649，`tcca`/`ols` 均为 0.0；调用方仍记录 method 并注册 artifact。
-6. block averaging：常值基线 + zscore 得到 `nan` 平均值；早于基线窗口的 trial 仍被计入。
-7. CBSI：反相关合成信号校正后 HbO 与真实功能成分相关 0.015（目标≈1）。
-8. Hash：仅改中间一个样本的两个 Raw 得到相同 `2b330ff6fd0ad983`。
+1. AR(1): the adapter's beta/t with `noise_model="ar1"` is exactly the same as OLS; the correct AR(1) gives beta 1.7089, t 5.259, rho=0.783.
+2. SNR: fs=10/50/100 Hz give about 29.0/472.9/808.2 dB respectively; 10 minutes at fs=50 Hz gives `-inf`; reproducible in both the project `.venv` (SciPy 1.15.3) and `.venv-atoms` (SciPy 1.17.1).
+3. QC sampling rate: for a signal at fs=50 Hz with CV=0.014, `detect_bad_channels` gives `bad_mask=[False]`, while `compute_snr` at the real fs gives `[-inf]`.
+4. Metadata: after `mne.io.RawArray`, annotations go from 1 to 0 and the `_fnirs_flow_acquisition` attribute disappears; the TDDR path preserves them, showing the loss comes from `_copy_raw_with_data`.
+5. Short channel: `linear` change magnitude 0.649, `tcca`/`ols` both 0.0; the caller still records the method and registers an artifact.
+6. block averaging: constant baseline + zscore yields a `nan` average; trials earlier than the baseline window are still counted.
+7. CBSI: after correcting the anti-correlated synthetic signal, HbO correlates 0.015 with the true functional component (target≈1).
+8. Hash: two Raws differing in only one middle sample give the same `2b330ff6fd0ad983`.
 
-## 安全与边界
+## Safety and Boundaries
 
-- 动态导入：`cedalion_capabilities._detect_supported_operations` 与 `operations.py` 均为固定模块白名单，未发现用户可控的 `import_module` 路径。
-- 文件路径：适配器接受调用方给出的 SNIRF/扫描文件路径，这是工具的设计输入；artifact 文件名直接拼接 subject/session/task/run 标签，非法字符会导致 `FileNotFoundError`，但我未能构造出实际逃逸 `outdir` 的路径（缺目录），因此未列入前 10。建议仍对 BIDS 实体做白名单校验。
-- Cedalion 未安装，第 10 条与 Cedalion 包装器行为为静态结论；未运行 pytest；仅执行过一次只读 `git status`，未做任何 git 变更或历史操作。
+- Dynamic imports: `cedalion_capabilities._detect_supported_operations` and `operations.py` are both fixed module whitelists; no user-controllable `import_module` path was found.
+- File paths: the adapter accepts SNIRF/scan file paths given by the caller, which is the tool's designed input; artifact file names directly concatenate the subject/session/task/run labels, and illegal characters cause a `FileNotFoundError`, but I could not construct a path that actually escapes `outdir` (missing directory), so it is not in the top 10. Whitelist validation of BIDS entities is still recommended.
+- Cedalion is not installed; item 10 and the behavior of the Cedalion wrappers are static conclusions; pytest was not run; only a single read-only `git status` was executed, with no git changes or history operations.

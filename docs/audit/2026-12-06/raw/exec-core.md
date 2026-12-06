@@ -1,44 +1,44 @@
-# fnirs-flow 执行核心只读审计
+# fnirs-flow execution core read-only audit
 
-- 仓库：`/Users/zileitian/Documents/GitHub/fnirs-flow`（v1.3.0，Python 3.10.22）
-- 范围（全部逐行阅读）：`engine.py`、`orchestrator.py`、`orchestrator_impl.py`、`service.py`、`run_executor.py`、`run_worker.py`、`dag_scheduler.py`、`batch.py`、`batch_adapter.py`、`concurrency.py`、`group_executor.py`、`plan_loader.py`、`errors.py`、`__init__.py`
-- 方法：静态审阅 + 在 `.venv` 中用最小片段复现（`HOME=$PWD/.tmp/home`）。未运行 pytest、未联网、未修改仓库；实验目录只建在 `.tmp/audit/` 且事后清理。
-- 结论：10 条（高 4 / 中 5 / 中低 1）。
+- Repository: `<REPO_ROOT>` (v1.3.0, Python 3.10.22)
+- Scope (all read line by line): `engine.py`, `orchestrator.py`, `orchestrator_impl.py`, `service.py`, `run_executor.py`, `run_worker.py`, `dag_scheduler.py`, `batch.py`, `batch_adapter.py`, `concurrency.py`, `group_executor.py`, `plan_loader.py`, `errors.py`, `__init__.py`
+- Method: static review plus reproduction with minimal snippets in `.venv` (`HOME=$PWD/.tmp/home`). pytest was not run, no network was used, and the repository was not modified; experiment directories were created only under `.tmp/audit/` and cleaned up afterwards.
+- Conclusion: 10 findings (4 high / 5 medium / 1 medium-low).
 
 ---
 
-## 1. [高] `continue_on_failure=False` 只停当前 run 的 atom，不会停止后续 run
+## 1. [High] `continue_on_failure=False` only stops the atoms of the current run, not subsequent runs
 
-**位置**：`fnirs_flow/execution/orchestrator_impl.py:170-229`（进程池一次性提交 186-189；串行循环 212-229）
+**Location**: `fnirs_flow/execution/orchestrator_impl.py:170-229` (process pool submits everything at once at 186-189; serial loop at 212-229)
 
-**触发**：CLI `fnirs-flow run ... --no-continue-on-failure`（帮助文本明确写 “stop on first failure”，`fnirs_flow/cli.py:1171-1175`）或 API 传 `continue_on_failure=False`；批量中第一个 run 失败。
+**Trigger**: CLI `fnirs-flow run ... --no-continue-on-failure` (the help text explicitly says “stop on first failure”, `fnirs_flow/cli.py:1171-1175`) or the API passing `continue_on_failure=False`; the first run in a batch fails.
 
-**实际后果**：该标志只被传给 `RunExecutor._execute_dag`，用于失败后停止该 run 内剩余 atom；外层 run 循环没有 `break`，进程池更是在取消前已把全部 run 提交。后续 run 继续消耗算力并写输出，与用户“首个失败即停止”的契约相反。复现：两个 run 的 atom 均失败，`continue_on_failure=False` 下结果仍为 `[('sub-01','failed'), ('sub-02','failed')]`，说明第二个 run 确实执行了。
+**Impact**: The flag is only passed to `RunExecutor._execute_dag`, where it stops the remaining atoms within that run after a failure; the outer run loop has no `break`, and the process pool has already submitted every run before cancellation. Subsequent runs keep consuming compute and writing outputs, contrary to the user's “stop on first failure” contract. Reproduction: the atoms of both runs fail, yet under `continue_on_failure=False` the result is still `[('sub-01','failed'), ('sub-02','failed')]`, showing that the second run really did execute.
 
-**最小修复**：串行循环在 `run_result.status == "failed"` 且 `not request.continue_on_failure` 时 `break`；进程池改为增量提交，或在首个失败后取消尚未开始的 future 并停止继续提交，同时明确“已启动 run 无法中断”。
+**Minimal fix**: In the serial loop, `break` when `run_result.status == "failed"` and `not request.continue_on_failure`; for the process pool, switch to incremental submission, or after the first failure cancel the futures that have not started and stop submitting further ones, while making clear that “already started runs cannot be interrupted”.
 
-**关键代码**：
+**Key code**:
 ```python
 for run_ctx in runs:                                   # L214
     self._check_cancelled()
     run_result = self.run_executor.execute(            # L217
         ..., continue_on_failure=request.continue_on_failure)  # L222
-    run_results.append(run_result)                     # L224  -> 无 break
+    run_results.append(run_result)                     # L224  -> no break
 ```
 
 ---
 
-## 2. [高] 编译期接受的 group-scope 原子在执行期被 GroupExecutor 直接判为不支持
+## 2. [High] group-scope atoms accepted at compile time are judged unsupported outright by GroupExecutor at execution time
 
-**位置**：`fnirs_flow/execution/group_executor.py:411-412`；注册与 scope 见 `fnirs_flow/execution/operations.py:348-381`、`:448-454`；编译期接受见 `fnirs_flow/compiler/compiler.py:32-45`、`:265-266`
+**Location**: `fnirs_flow/execution/group_executor.py:411-412`; registration and scope are in `fnirs_flow/execution/operations.py:348-381`, `:448-454`; compile-time acceptance is in `fnirs_flow/compiler/compiler.py:32-45`, `:265-266`
 
-**触发**：编译后的 DAG 含 `combat_harmonization`、`linear_mixed_effects_glm`、`site_covariate_glm`、`group_summary`、`participant_metadata_join` 等 group-scope 原子（这些 operation 都有 handler，`validate_execution(..., scope="group", require_handler=True)` 返回空错误，因此能通过编译）。
+**Trigger**: The compiled DAG contains group-scope atoms such as `combat_harmonization`, `linear_mixed_effects_glm`, `site_covariate_glm`, `group_summary`, and `participant_metadata_join` (these operations all have handlers, and `validate_execution(..., scope="group", require_handler=True)` returns no errors, so they pass compilation).
 
-**实际后果**：`GroupExecutor._execute_group_scope_atoms` 的 if/elif 白名单不包含上述 operation，落入 `else` 抛 `ValueError("Unsupported group operation: ...")`，被自身捕获后记为 failed。于是任何使用这些合法 MethodAtom 的 plan 必然产生 group 失败（整体 `failed_runs` +1），multi-site/组水平分析无法执行。复现：`execute_atoms` 处理单个 `combat_harmonization` group 原子返回 `failed / Unsupported group operation: combat_harmonization`。
+**Impact**: The if/elif whitelist of `GroupExecutor._execute_group_scope_atoms` does not include the operations above, so they fall into the `else` branch and raise `ValueError("Unsupported group operation: ...")`, which is caught by itself and recorded as failed. Any plan using these legitimate MethodAtoms therefore necessarily produces a group failure (`failed_runs` +1 overall), and multi-site/group-level analysis cannot run. Reproduction: `execute_atoms` processing a single `combat_harmonization` group atom returns `failed / Unsupported group operation: combat_harmonization`.
 
-**最小修复**：在 GroupExecutor 中通过 `OperationDispatcher` 调用已注册的 group handler（或为这些组原子实现真正的 group 汇总入口）；在实现前把无执行器的 group operation 从编译白名单移除并给出编译错误。
+**Minimal fix**: Call the registered group handlers through `OperationDispatcher` in GroupExecutor (or implement a real group aggregation entry point for these group atoms); before that is implemented, remove group operations without an executor from the compile whitelist and raise a compilation error.
 
-**关键代码**：
+**Key code**:
 ```python
 else:
     raise ValueError(f"Unsupported group operation: {operation}")  # L411-412
@@ -46,78 +46,78 @@ else:
 
 ---
 
-## 3. [高] group 设计矩阵/GLM 失败被写成 blocked 文件后吞掉，执行仍报告成功
+## 3. [High] group design matrix/GLM failures are written to blocked files and then swallowed, while execution still reports success
 
-**位置**：`fnirs_flow/execution/group_executor.py:601-618`（design）与 `:650-673`（GLM）；成功判定见 `fnirs_flow/execution/orchestrator_impl.py:306-308`、`:324-336`
+**Location**: `fnirs_flow/execution/group_executor.py:601-618` (design) and `:650-673` (GLM); the success determination is in `fnirs_flow/execution/orchestrator_impl.py:306-308`, `:324-336`
 
-**触发**：组水平元数据触发的 `build_group_design_matrix` / `fit_group_glm` 抛 `ValueError`（如自变量秩亏、组别不足、`design_type` 非法），且 `participant_table` 非空。
+**Trigger**: The group-level metadata causes `build_group_design_matrix` / `fit_group_glm` to raise `ValueError` (e.g. rank-deficient independent variables, too few groups, illegal `design_type`), and `participant_table` is non-empty.
 
-**实际后果**：`_write_group_design_outputs` 只写 `group_design_validation.json`/`group_glm_validation.json` 然后 `return`，不抛异常；而 `group_design_matrix`/`group_level_glm`/`group_contrast` 原子的 handler 是 `deferred_to_group_summary`，状态被记为 `completed`，因此 `failed_runs` 仍为 0，CLI 退出码 0 / API job 视为完成。用户只会在未注册进 manifest 的 JSON 里看到 blocked，实际组水平统计并未计算。复现：`_write_group_design_outputs(..., {"design_type":"bogus"})` 写出 `{"status":"blocked",...}`，无任何异常。
+**Impact**: `_write_group_design_outputs` only writes `group_design_validation.json`/`group_glm_validation.json` and then `return`s, raising no exception; the handlers of the `group_design_matrix`/`group_level_glm`/`group_contrast` atoms are `deferred_to_group_summary`, so their status is recorded as `completed`; `failed_runs` therefore remains 0, and the CLI exit code is 0 / the API job is treated as complete. The user only sees blocked in a JSON that is not registered in the manifest, while the actual group-level statistics were never computed. Reproduction: `_write_group_design_outputs(..., {"design_type":"bogus"})` writes `{"status":"blocked",...}` with no exception whatsoever.
 
-**最小修复**：把 blocked 状态回填为对应 group atom 的 `failed`（带 error_code），或直接抛出由 `_execute_impl` 记录；同时把 validation JSON 注册为 artifact。
+**Minimal fix**: Back-fill the blocked status as `failed` on the corresponding group atom (with error_code), or raise directly so that `_execute_impl` records it; also register the validation JSON as an artifact.
 
-**关键代码**：
+**Key code**:
 ```python
 except ValueError as exc:                                      # L613
     (group_dir / "group_design_validation.json").write_text(   # L614
         json.dumps({"status": "blocked", "error": str(exc)}), ...)
-    return                                                     # L618（成功路径继续）
+    return                                                     # L618 (success path continues)
 ```
 
 ---
 
-## 4. [高] 进程池取消不终止在跑 worker，取消后科学计算继续执行并写盘
+## 4. [High] Process-pool cancellation does not terminate running workers; after cancellation the scientific computation keeps executing and writing to disk
 
-**位置**：`fnirs_flow/execution/orchestrator_impl.py:197-201`；`fnirs_flow/execution/run_worker.py:37`
+**Location**: `fnirs_flow/execution/orchestrator_impl.py:197-201`; `fnirs_flow/execution/run_worker.py:37`
 
-**触发**：`FNIRS_PARALLEL_BACKEND=process`，run 执行期间 API/CLI 的 `cancel_check()` 变真（WebUI 取消按钮走 `api/jobs.py`）。
+**Trigger**: `FNIRS_PARALLEL_BACKEND=process`, and during run execution the API/CLI's `cancel_check()` becomes true (the WebUI cancel button goes through `api/jobs.py`).
 
-**实际后果**：`future.cancel()` 只取消排队任务；`pool.shutdown(wait=False, cancel_futures=True)` 会立即返回，**不终止已在运行的子进程**，且 `execute_run_worker` 创建服务时 `cancel_check=None`，worker 本身永远看不到取消。主流程随即抛 `ExecutionCancelledError`，API 的 `ProjectTransaction` 会回滚/删除 staging；而旧 worker 仍在跑并在删除后的 staging 路径下继续 mkdir/写文件，可能残留 staging，重试时与新 attempt 并发写同一 outdir（run 级输出不带 attempt 目录隔离）。用标准库复现：`shutdown(wait=False, cancel_futures=True)` 0.0s 返回，1.8s 后 worker 仍写出 marker 文件。
+**Impact**: `future.cancel()` only cancels queued tasks; `pool.shutdown(wait=False, cancel_futures=True)` returns immediately and **does not terminate already running child processes**, and `execute_run_worker` creates the service with `cancel_check=None`, so the worker itself never sees the cancellation. The main flow then raises `ExecutionCancelledError`, and the API's `ProjectTransaction` rolls back / deletes staging; meanwhile the old worker is still running and keeps calling mkdir and writing files under the deleted staging path, potentially leaving staging behind, and on retry it writes concurrently with the new attempt into the same outdir (run-level outputs have no attempt-directory isolation). Reproduced with the standard library: `shutdown(wait=False, cancel_futures=True)` returns in 0.0s, and 1.8s later the worker still writes a marker file.
 
-**最小修复**：把 `multiprocessing.Event`（或共享 cancel 标志）传入 `RunWorkerRequest` 并让 worker 的 `cancel_check` 读取它；取消后终止/杀死 worker 进程（或至少等待 in-flight worker 完全退出、确认不再写盘）再返回，且不要在 worker 存活时释放项目锁/staging。
+**Minimal fix**: Pass a `multiprocessing.Event` (or a shared cancel flag) into `RunWorkerRequest` and have the worker's `cancel_check` read it; after cancellation, terminate/kill the worker processes (or at least wait for in-flight workers to exit completely and confirm they no longer write to disk) before returning, and do not release the project lock/staging while workers are still alive.
 
-**关键代码**：
+**Key code**:
 ```python
 except ExecutionCancelledError:                     # L197
     for future in futures:
         future.cancel()
-    pool.shutdown(wait=False, cancel_futures=True)  # L200 立即返回
+    pool.shutdown(wait=False, cancel_futures=True)  # L200 returns immediately
     raise
 ```
 
 ---
 
-## 5. [中] project-scope 原子被静默跳过：`package_export` 等永远不执行，也不报错
+## 5. [Medium] project-scope atoms are silently skipped: `package_export` and others never execute and never report an error
 
-**位置**：`fnirs_flow/execution/orchestrator_impl.py:608-623`（只保留 run 原子）、`:710-712`；`fnirs_flow/execution/group_executor.py:45-52`（只收 group）
+**Location**: `fnirs_flow/execution/orchestrator_impl.py:608-623` (keeps only run atoms), `:710-712`; `fnirs_flow/execution/group_executor.py:45-52` (accepts only group atoms)
 
-**触发**：任何合法包含 project-scope 原子的 plan。官方 `ai_flow_generation_guide.md:148/176/204` 给出的三条骨架链都以 `package_export` 结尾；`package_export` 模板为 `default_execution_scope="project"`，并已注册 `DelegatedOperationHandler`（提示“must be executed by its project-scope executor”），编译可通过。
+**Trigger**: Any legitimate plan that contains project-scope atoms. All three skeleton chains given in the official `ai_flow_generation_guide.md:148/176/204` end with `package_export`; the `package_export` template has `default_execution_scope="project"` and already has a registered `DelegatedOperationHandler` (hint: “must be executed by its project-scope executor”), so it passes compilation.
 
-**实际后果**：`_execute_dag` 的 layers 只保留 run 原子；`GroupExecutor` 只筛选 group 原子；代码库中不存在 project-scope executor。`package_export` 原子既没有 atom_result 也没有失败记录，run 结果仍可能为 completed，用户以为包已导出。复现：DAG 仅含 `package_export` project 原子 + 一个 skipped run，结果 `failed_runs=0`，`run_results` 只有 `sub-01`，**没有任何 package 文件**，也没有该原子的执行记录。
+**Impact**: The layers in `_execute_dag` keep only run atoms; `GroupExecutor` filters only group atoms; and no project-scope executor exists in the codebase. The `package_export` atom gets neither an atom_result nor a failure record, the run result may still be completed, and the user believes the package was exported. Reproduction: a DAG containing only a `package_export` project atom plus one skipped run yields `failed_runs=0`, `run_results` containing only `sub-01`, **no package files at all**, and no execution record for that atom.
 
-**最小修复**：在 run/group 之后执行 project-scope 原子（至少实现 `package_export`/`project_report` 的 delegated handler），或在编译期/执行入口显式拒绝 project-scope 原子并报“unsupported execution scope”，禁止静默跳过。
+**Minimal fix**: Execute project-scope atoms after run/group (at minimum implement the delegated handlers for `package_export`/`project_report`), or explicitly reject project-scope atoms at compile time / at the execution entry point with “unsupported execution scope”; silently skipping must be forbidden.
 
-**关键代码**：
+**Key code**:
 ```python
 layers = [[atom_id for atom_id in layer if atom_id in run_atom_id_set] ...]  # L616
 ...
 if execution_scope != "run":
-    continue                                        # L711-712（project 原子不会进入循环）
+    continue                                        # L711-712 (project atoms never enter the loop)
 ```
 
 ---
 
-## 6. [中] 不可信 data_manifest 的 BIDS entity 直接拼进 run_id，导致 outdir 外的路径穿越写入
+## 6. [Medium] BIDS entities from an untrusted data_manifest are concatenated directly into run_id, causing path-traversal writes outside outdir
 
-**位置**：`fnirs_flow/execution/engine.py:80-99`；`fnirs_flow/execution/plan_loader.py:64-78`；`fnirs_flow/execution/orchestrator_impl.py:573-574`；`fnirs_flow/execution/artifact_writer.py:62-66`
+**Location**: `fnirs_flow/execution/engine.py:80-99`; `fnirs_flow/execution/plan_loader.py:64-78`; `fnirs_flow/execution/orchestrator_impl.py:573-574`; `fnirs_flow/execution/artifact_writer.py:62-66`
 
-**触发**：执行一个由外部导入的 compiled plan（`data_manifest.json` 是普通 JSON，`resolve_runs` 用 `json.loads` 读取，未做 pydantic/正则校验），其中 `subject`/`session`/`task`/`run` 含 `/` 与 `..`，例如 `"subject": "x/../../../ESC"`；同时给一个存在的 `path` 让 run 不被 skipped。
+**Trigger**: Executing an externally imported compiled plan (`data_manifest.json` is plain JSON; `resolve_runs` reads it with `json.loads` and performs no pydantic/regex validation) whose `subject`/`session`/`task`/`run` contain `/` and `..`, e.g. `"subject": "x/../../../ESC"`; and at the same time providing an existing `path` so the run is not skipped.
 
-**实际后果**：`run_id = "sub-x/../../../ESC"`，`run_outdir = outdir / run_id` 在 `outdir` 之外创建目录；后续 `write_run_result_tables` 的 `stem = f"{run_id}_{kind}_results"`、acquisition 的 atom 输出目录等同样带该 run_id。复现（真实 `ExecutionService.execute`，仅替换 backend 避免 MNE）：执行在 `.tmp/audit/out` 之外的 `.tmp/audit/ESC` 建出目录，`run_results[0].status == "completed"`。不可信 plan 包因此获得任意目录创建/受限文件名写能力。
+**Impact**: `run_id = "sub-x/../../../ESC"`, and `run_outdir = outdir / run_id` creates a directory outside `outdir`; the `stem = f"{run_id}_{kind}_results"` later used by `write_run_result_tables`, the atom output directories for acquisition, and so on likewise carry that run_id. Reproduction (real `ExecutionService.execute`, only the backend replaced to avoid MNE): execution creates the directory `.tmp/audit/ESC` outside `.tmp/audit/out`, and `run_results[0].status == "completed"`. An untrusted plan package thereby gains arbitrary directory creation / restricted filename write capability.
 
-**最小修复**：构建 run_id 前按 BIDS 标签白名单校验（禁止 `/`、`\`、`..`、空段），并在 `_execute_dag` 中用 `resolve()` + `is_relative_to(outdir)` 断言 run_outdir；`resolve_runs` 用 `SubjectSessionRun.model_validate` 并校验 `relative_path`/`path` 在 data_root 内。
+**Minimal fix**: Validate against the BIDS label whitelist before building run_id (forbid `/`, `\`, `..`, and empty segments), and assert run_outdir in `_execute_dag` with `resolve()` + `is_relative_to(outdir)`; have `resolve_runs` use `SubjectSessionRun.model_validate` and verify that `relative_path`/`path` are inside data_root.
 
-**关键代码**：
+**Key code**:
 ```python
 parts.append(f"sub-{sr['subject']}")                 # engine.py:88
 run_id = "_".join(parts)                             # engine.py:97
@@ -127,17 +127,17 @@ run_outdir.mkdir(parents=True, exist_ok=True)        # L574
 
 ---
 
-## 7. [中] 复用 outdir 时把上一 attempt 的 group 派生文件登记为本次 artifact
+## 7. [Medium] When outdir is reused, group-derived files from the previous attempt are registered as artifacts of the current attempt
 
-**位置**：`fnirs_flow/execution/orchestrator_impl.py:356`、`:373-383`；`fnirs_flow/execution/artifact_writer.py:87-121`；早退/blocked 路径见 `fnirs_flow/execution/group_executor.py:490-492`、`:613-618`
+**Location**: `fnirs_flow/execution/orchestrator_impl.py:356`, `:373-383`; `fnirs_flow/execution/artifact_writer.py:87-121`; the early-return/blocked paths are in `fnirs_flow/execution/group_executor.py:490-492`, `:613-618`
 
-**触发**：同一 outdir 已存在上一 attempt 的 `derivatives/group/group_summary.csv`（或 `group_glm_results.csv`、`contrast_results.csv` 等）；本次 attempt 没有 ROI 结果（如 run 全 skipped）或 group design 被 blocked（第 3 条），导致 `_generate_group_summary` 早退、旧文件未被覆盖。
+**Trigger**: The same outdir already contains the previous attempt's `derivatives/group/group_summary.csv` (or `group_glm_results.csv`, `contrast_results.csv`, etc.); this attempt has no ROI results (e.g. all runs skipped) or the group design is blocked (finding 3), causing `_generate_group_summary` to return early and the old files to remain unoverwritten.
 
-**实际后果**：`collect_group_result_artifacts` 只按固定文件名 `exists()` 收集，不清空目录、不区分 attempt；于是本次 `ExecutionResult.artifacts` 和 `logs/artifact_manifest.json` 把上一 attempt 的统计结果登记为本 attempt 的产物（含旧 checksum 与旧数值），package 导出/审计会复制错误结果。复现：跳过 run、group 目录预置 `group_summary.csv`，执行后 `result.artifacts == ['derivatives/group/group_summary.csv']`，`artifact_manifest.json` 含 1 条，尽管本次没有任何 group 计算。
+**Impact**: `collect_group_result_artifacts` collects only by fixed filename via `exists()`, clearing no directory and distinguishing no attempt; thus this attempt's `ExecutionResult.artifacts` and `logs/artifact_manifest.json` register the previous attempt's statistical results as products of this attempt (with the old checksums and old values), and package export/audit copies the wrong results. Reproduction: skip the runs and pre-place `group_summary.csv` in the group directory; after execution `result.artifacts == ['derivatives/group/group_summary.csv']` and `artifact_manifest.json` contains 1 entry, even though no group computation took place in this attempt.
 
-**最小修复**：attempt 开始时清理/隔离 `derivatives/group`，或记录本次实际写出的路径集合再收集；blocked 时明确删除或标记旧 group 结果不可用。
+**Minimal fix**: Clean up/isolate `derivatives/group` at the start of an attempt, or record the set of paths actually written in this attempt and collect from that; when blocked, explicitly delete or mark the old group results as unavailable.
 
-**关键代码**：
+**Key code**:
 ```python
 group_artifacts = self._collect_group_result_artifacts(outdir)  # L356
 ...
@@ -147,17 +147,17 @@ for artifact in group_artifacts:                               # L373
 
 ---
 
-## 8. [中] 非 canonical（legacy `nodes`/空）DAG 触发 GroupExecutor 无限递归
+## 8. [Medium] A non-canonical (legacy `nodes`/empty) DAG triggers infinite recursion in GroupExecutor
 
-**位置**：`fnirs_flow/execution/group_executor.py:920-926`；`fnirs_flow/execution/orchestrator_impl.py:412-414`；legacy 支持见 `fnirs_flow/execution/dag_payload.py:16-22`
+**Location**: `fnirs_flow/execution/group_executor.py:920-926`; `fnirs_flow/execution/orchestrator_impl.py:412-414`; legacy support is in `fnirs_flow/execution/dag_payload.py:16-22`
 
-**触发**：`execution_dag.json` 没有 `atoms`/`flow_atoms` 键（例如仍受支持的 legacy `{"nodes": [...]}`，或 `{}` / 第三方占位 DAG），且 host 是真实 `ExecutionService`。
+**Trigger**: `execution_dag.json` has no `atoms`/`flow_atoms` key (e.g. the still-supported legacy `{"nodes": [...]}`, or `{}` / a third-party placeholder DAG), and the host is the real `ExecutionService`.
 
-**实际后果**：`GroupExecutor.execute_atoms` 的回退分支调用 `self.host._execute_group_scope_atoms`，而 `ExecutionService._execute_group_scope_atoms` 又调用 `self.group_executor.execute_atoms`，形成无限递归。`_execute_impl` 在 `group_atom_results = ...`（orchestrator_impl.py:168）处直接 `RecursionError`，发生在任何 run 之前，不产生 summary/failure 记录。端到端复现：真实 `ExecutionService.execute` + legacy `nodes` DAG → `RecursionError: maximum recursion depth exceeded`；`{"execution_layers": []}` 同样复现。
+**Impact**: The fallback branch of `GroupExecutor.execute_atoms` calls `self.host._execute_group_scope_atoms`, and `ExecutionService._execute_group_scope_atoms` in turn calls `self.group_executor.execute_atoms`, forming infinite recursion. `_execute_impl` hits `RecursionError` directly at `group_atom_results = ...` (orchestrator_impl.py:168), before any run, producing no summary/failure record. End-to-end reproduction: real `ExecutionService.execute` + legacy `nodes` DAG → `RecursionError: maximum recursion depth exceeded`; `{"execution_layers": []}` reproduces it as well.
 
-**最小修复**：移除真实 host 上的自引用兼容 wrapper，或在 `execute_atoms` 中判断 `self.host is service` 后直接调用 `_execute_group_scope_atoms`；legacy 输入应先经 `normalize_execution_dag_payload` 并据此判断是否存在 atoms。
+**Minimal fix**: Remove the self-referential compatibility wrapper on the real host, or detect `self.host is service` in `execute_atoms` and call `_execute_group_scope_atoms` directly; legacy input should first pass through `normalize_execution_dag_payload`, and the presence of atoms should be determined from the normalized payload.
 
-**关键代码**：
+**Key code**:
 ```python
 if "atoms" not in dag and "flow_atoms" not in dag and hasattr(self.host, "_execute_group_scope_atoms"):
     return self.host._execute_group_scope_atoms(dag, outdir)  # L924-925
@@ -166,36 +166,36 @@ if "atoms" not in dag and "flow_atoms" not in dag and hasattr(self.host, "_execu
 
 ---
 
-## 9. [中] GroupExecutor 异常遏制过窄，单个坏 group atom 可中止整个 execution
+## 9. [Medium] Exception containment in GroupExecutor is too narrow; a single bad group atom can abort the entire execution
 
-**位置**：`fnirs_flow/execution/group_executor.py:83-93`（参数转换在 try 外）、`:414-417`（只捕获 `OSError/ValueError/TypeError`）；调用点在 `fnirs_flow/execution/orchestrator_impl.py:168`
+**Location**: `fnirs_flow/execution/group_executor.py:83-93` (parameter conversion outside the try), `:414-417` (catches only `OSError/ValueError/TypeError`); the call site is in `fnirs_flow/execution/orchestrator_impl.py:168`
 
-**触发**：不可信/损坏 plan 的 group atom `parameters` 不是 mapping（如 list），或 group 使用的可选依赖缺失（`ImportError`）、handler 抛 `KeyError`/`AttributeError` 等。
+**Trigger**: The `parameters` of a group atom in an untrusted/corrupted plan is not a mapping (e.g. a list), or an optional dependency used by the group is missing (`ImportError`), or the handler raises `KeyError`/`AttributeError`, etc.
 
-**实际后果**：`params = dict(atom.get("parameters", {}))` 在 try 之前，list 参数直接抛 `TypeError`；`ImportError/KeyError` 也不在捕获列表内。异常从 `execute_atoms` 逃逸到 `_execute_impl`，在 run 循环之前中止整个 attempt：没有 run 结果、没有 `execution_summary.json`/failure manifest（这些在 run 之后才写），只留下部分 group 输出。复现：单个 group atom 参数为 `[1,2]` → `TypeError` 逃逸。
+**Impact**: `params = dict(atom.get("parameters", {}))` is outside the try, so a list parameter raises `TypeError` directly; `ImportError/KeyError` are not in the catch list either. The exception escapes from `execute_atoms` up to `_execute_impl` and aborts the entire attempt before the run loop: no run results, no `execution_summary.json`/failure manifest (these are written only after the runs), leaving only partial group outputs. Reproduction: a single group atom with parameters `[1,2]` → `TypeError` escapes.
 
-**最小修复**：把参数解析移入 try；按 `RunExecutor` 同样的方式捕获 `Exception`（`ExecutionCancelledError` 除外）并记录为 failed atom，使 group 失败不终止 run 执行。
+**Minimal fix**: Move parameter parsing inside the try; catch `Exception` the same way `RunExecutor` does (except `ExecutionCancelledError`) and record it as a failed atom, so that a group failure does not terminate run execution.
 
-**关键代码**：
+**Key code**:
 ```python
-params = dict(atom.get("parameters", {}))          # L86（try 之外）
+params = dict(atom.get("parameters", {}))          # L86 (outside the try)
 ...
 except (OSError, ValueError, TypeError) as exc:    # L414
 ```
 
 ---
 
-## 10. [中低] `FNIRS_MEMORY_BUDGET_MB` 在未安装 psutil 时静默失效（psutil 未声明依赖）
+## 10. [Medium-low] `FNIRS_MEMORY_BUDGET_MB` silently stops working when psutil is not installed (psutil is not a declared dependency)
 
-**位置**：`fnirs_flow/execution/concurrency.py:45-51`、`:102-110`；`fnirs_flow/settings.py` 的 `memory_budget_mb` 配置
+**Location**: `fnirs_flow/execution/concurrency.py:45-51`, `:102-110`; the `memory_budget_mb` setting in `fnirs_flow/settings.py`
 
-**触发**：默认安装（`pyproject.toml` 依赖只有 pydantic/jsonschema，未声明 psutil；本机 `.venv` 也未安装），同时设置 `FNIRS_MEMORY_BUDGET_MB` 并使用 process backend。
+**Trigger**: A default installation (`pyproject.toml` dependencies are only pydantic/jsonschema and do not declare psutil; this machine's `.venv` does not have it installed either), with `FNIRS_MEMORY_BUDGET_MB` set and the process backend in use.
 
-**实际后果**：`_available_memory_mb()` 捕获 `ImportError` 返回 `None`，`resolve_concurrency` 的 memory 分支被整体跳过；`run_workers` 不缩减，`fallback_reason` 与 `warning` 均为空，但返回的 `EffectiveConcurrency.memory_budget_mb` 仍显示预算值，调用方/日志会误以为已生效。复现：`Settings(memory_budget_mb=256, run_workers=8, parallel_backend="process")`、8 个 run → `run_workers=8`、`available_memory_mb=None`、`fallback_reason=''`、无 warning。多 run 进程池因此可能 OOM。
+**Impact**: `_available_memory_mb()` catches `ImportError` and returns `None`, so the memory branch of `resolve_concurrency` is skipped entirely; `run_workers` is not reduced, and both `fallback_reason` and `warning` are empty, yet the returned `EffectiveConcurrency.memory_budget_mb` still shows the budget value, so callers/logs mistakenly believe it took effect. Reproduction: `Settings(memory_budget_mb=256, run_workers=8, parallel_backend="process")` with 8 runs → `run_workers=8`, `available_memory_mb=None`, `fallback_reason=''`, no warning. The multi-run process pool may therefore OOM.
 
-**最小修复**：把 psutil 声明为可选依赖并在缺失时给出明确 `fallback_reason`/warning（或按 CPU 上限做保守兜底），不要静默宣称预算已生效。
+**Minimal fix**: Declare psutil as an optional dependency and emit an explicit `fallback_reason`/warning when it is missing (or fall back conservatively to a CPU-based cap); do not silently claim that the budget is in effect.
 
-**关键代码**：
+**Key code**:
 ```python
 def _available_memory_mb():
     try:
@@ -208,21 +208,21 @@ if settings.memory_budget_mb is not None and available_memory is not None:  # L1
 
 ---
 
-## 附：主要复现记录（均只写 `.tmp/audit/`，已清理实验目录）
+## Appendix: main reproduction records (all wrote only to `.tmp/audit/`; the experiment directories have been cleaned up)
 
-1. **continue_on_failure**：真实 `ExecutionService.execute`，2 个 run、每 run 一个未注册 atom，`continue_on_failure=False` → `[('sub-01','failed'), ('sub-02','failed')]`，第二个 run 仍被执行。
-2. **group 原子被拒**：`create_default_registry().validate_execution("combat_harmonization", scope="group", require_handler=True) == []`，但 `GroupExecutor.execute_atoms` 返回 `failed / Unsupported group operation`。
-3. **blocked 被吞**：`_write_group_design_outputs(..., {"design_type":"bogus"})` 写出 `group_design_validation.json` 后正常返回，无异常。
-4. **取消泄漏**：`ProcessPoolExecutor(max_workers=1)` 提交 1.5s 任务，`shutdown(wait=False, cancel_futures=True)` 0.0s 返回；1.8s 后 worker 仍写出 marker，证明在跑任务未被终止。
-5. **路径穿越**：manifest `subject="x/../../../ESC"`，真实 `execute` 在 outdir 外创建 `.tmp/audit/ESC`，run 状态为 completed。
-6. **陈旧 artifact**：无 ROI、run skipped，但 outdir 预置上一 attempt 的 `derivatives/group/group_summary.csv`；执行后该文件被列入本次 `result.artifacts` 与 `logs/artifact_manifest.json`。
-7. **递归**：legacy `{"nodes":[...]}` DAG 端到端触发 `RecursionError`。
-8. **group 异常逃逸**：group atom `parameters=[1,2]` → `TypeError` 从 `execute_atoms` 逃逸。
-9. **内存预算**：无 psutil 时 8 个 run、256MB 预算仍保持 `run_workers=8`，无告警/回退原因。
+1. **continue_on_failure**: real `ExecutionService.execute`, 2 runs, one unregistered atom per run, `continue_on_failure=False` → `[('sub-01','failed'), ('sub-02','failed')]`; the second run was still executed.
+2. **group atoms rejected**: `create_default_registry().validate_execution("combat_harmonization", scope="group", require_handler=True) == []`, but `GroupExecutor.execute_atoms` returns `failed / Unsupported group operation`.
+3. **blocked swallowed**: `_write_group_design_outputs(..., {"design_type":"bogus"})` writes `group_design_validation.json` and returns normally, with no exception.
+4. **cancellation leak**: `ProcessPoolExecutor(max_workers=1)` submits a 1.5s task; `shutdown(wait=False, cancel_futures=True)` returns in 0.0s; 1.8s later the worker still writes the marker, proving the running task was not terminated.
+5. **path traversal**: manifest `subject="x/../../../ESC"`; the real `execute` creates `.tmp/audit/ESC` outside outdir, and the run status is completed.
+6. **stale artifact**: no ROI and runs skipped, but outdir is pre-seeded with the previous attempt's `derivatives/group/group_summary.csv`; after execution that file is listed in this attempt's `result.artifacts` and `logs/artifact_manifest.json`.
+7. **recursion**: a legacy `{"nodes":[...]}` DAG triggers `RecursionError` end to end.
+8. **group exception escape**: group atom `parameters=[1,2]` → `TypeError` escapes from `execute_atoms`.
+9. **memory budget**: without psutil, 8 runs under a 256MB budget still keep `run_workers=8`, with no warning/fallback reason.
 
-## 未发现/已验证正常（避免误报）
+## Not found / verified normal (to avoid false positives)
 
-- 循环依赖：`DAGScheduler.normalize_layers` 有环必抛 `ValueError`，且运行期 `_execute_dag` 会转换为 run failure，未发现静默通过。
-- 进程池结果聚合顺序：`futures` 与 `runs` 按下标对应，`strict=True` 的 zip 未发现错位。
-- `RunExecutor` 的取消异常：显式 re-raise，未翻译成 failed run；逻辑正确（问题在进程池 worker 端，见第 4 条）。
-- 空 data manifest / 无匹配 run：`resolve_runs` 明确抛 `ValueError`，不是静默成功。
+- Cyclic dependencies: `DAGScheduler.normalize_layers` always raises `ValueError` on a cycle, and at runtime `_execute_dag` converts it into a run failure; no silent pass was found.
+- Process-pool result aggregation order: `futures` and `runs` correspond by index, and no misalignment was found in the `strict=True` zip.
+- Cancellation exception in `RunExecutor`: explicitly re-raised, not translated into a failed run; the logic is correct (the problem is on the process-pool worker side, see finding 4).
+- Empty data manifest / no matching runs: `resolve_runs` explicitly raises `ValueError`; it is not a silent success.

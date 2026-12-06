@@ -1,6 +1,25 @@
 # Changelog
 
-## [Unreleased] - 2026-10-20
+## [Unreleased] - 2026-12-06
+
+### Repository-wide audit and documentation cleanup
+
+- Standardize all Python sources with the Ruff formatter and add an explicit
+  `[tool.ruff.format]` policy so quoting, indentation, and line wrapping stay
+  consistent.
+- Restore the English-only public-release gate: replace the remaining Chinese
+  literals in tests and the processed-Hb channel contract, and remove the
+  developer-specific sample-data path from the test defaults.
+- Translate the Python package audit records and validation notes into English,
+  and reconcile stale counts, dates, and commands in the documentation index.
+- Enforce the imported-project read-only boundary in `ProjectStore` and map it
+  to a stable 409 `PROJECT_READ_ONLY` API response.
+- Harden cross-process lock release against unreadable successor locks, and fix
+  processed-Hb missing-contrast, preset-model subset, and frozen-input hash
+  handling; reject positive `relative_step` leakage for every feature kind.
+- Record the 2026-12-06 revalidation baseline: 1,784 Python tests passed with 6
+  optional-data skips, Ruff and mypy clean, 37 WebUI unit tests, and a successful
+  production build.
 
 ### Reference compatibility updates
 

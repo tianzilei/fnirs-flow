@@ -157,6 +157,8 @@ Recommended validation commands:
 ```bash
 pytest -q
 ruff check cli.py fnirs_flow tests scripts tools
+ruff format --check cli.py fnirs_flow tests scripts tools
+mypy fnirs_flow
 cd webui && npm install && npm run test:unit && npm run build -- --mode development
 ```
 

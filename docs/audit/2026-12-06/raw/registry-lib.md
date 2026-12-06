@@ -1,19 +1,19 @@
-# registry-lib 只读审计（fnirs-flow v1.3.0）
+# registry-lib read-only audit (fnirs-flow v1.3.0)
 
-范围：`methodatom_library.py`、`local_atoms.py`、`atom_templates.py`、`node_templates.py`、`node_library.py`、`methods.py`、`validators.py`，并抽查 `fnirs_flow/registry/methodatom_lib/`。
-方式：全文阅读 + 只读 Python 片段复现；未修改仓库其他文件，未运行 pytest，未联网。
+Scope: `methodatom_library.py`, `local_atoms.py`, `atom_templates.py`, `node_templates.py`, `node_library.py`, `methods.py`, `validators.py`, plus spot checks of `fnirs_flow/registry/methodatom_lib/`.
+Method: full-text reading + read-only Python snippet reproduction; no other repository files were modified, pytest was not run, and no network access was used.
 
-数据抽查：`method_atoms.csv` 28 列/114 行，无重复 `atom_id`、无多/少列；`atom_evidence_links.csv` 3222 行、114 个 atom 全覆盖、无悬空 `method_atom` 链接。主要缺陷在加载、注册与校验逻辑。
+Data spot check: `method_atoms.csv` has 28 columns/114 rows, no duplicate `atom_id`, no extra/missing columns; `atom_evidence_links.csv` has 3222 rows, fully covers 114 atoms, and has no dangling `method_atom` links. The main defects are in the loading, registration, and validation logic.
 
 ---
 
-## 1. [严重] v1.3.0 的 10 个模板在注册表重建时被整体丢弃
+## 1. [Critical] The 10 v1.3.0 templates are entirely discarded when the registry is rebuilt
 
-**位置**：`fnirs_flow/registry/node_templates.py:2326`（定义于 `2157-2310`，先由 `2312-2322` 加入）
+**Location**: `fnirs_flow/registry/node_templates.py:2326` (defined at `2157-2310`, first added by `2312-2322`)
 
-**触发条件**：导入 `node_templates`、调用 `create_builtin_library()` 或请求 `/api/atom-templates`。
+**Trigger**: importing `node_templates`, calling `create_builtin_library()`, or requesting `/api/atom-templates`.
 
-**实际后果**：`discover_method_atom_templates(globals())` 只收集模块顶层的 `MethodAtomTemplate` 实例，忽略列表容器（`node_library.py:311-334`）。`PROCESSED_HB_V130_TEMPLATES` 中的 10 个对象只在列表里，末尾切片赋值将它们全部擦除。实测 `library.get()` 对以下模板全部返回 `None`：
+**Impact**: `discover_method_atom_templates(globals())` only collects top-level `MethodAtomTemplate` instances in the module and ignores list containers (`node_library.py:311-334`). The 10 objects in `PROCESSED_HB_V130_TEMPLATES` exist only inside the list, and the slice assignment at the end erases all of them. Measured, `library.get()` returns `None` for every one of the following templates:
 
 ```
 ingest_frozen_window_set, join_channel_annotation_table,
@@ -23,7 +23,7 @@ write_processed_hb_ml_derivatives, nested_grouped_regression,
 validate_information_boundary, run_continuous_vas_models
 ```
 
-UI 无法选择/创建这些 v1.3.0 原子；引用这些 `template_id` 的 flow 在 `create_atom` 时得到 `None`。执行层虽手工注册了 handler，但没有模板和端口契约。
+The UI cannot select/create these v1.3.0 atoms; a flow that references these `template_id`s gets `None` in `create_atom`. Although the execution layer registers the handlers manually, there is no template or port contract.
 
 ```python
 # node_templates.py:2312-2322 / 2324-2327
@@ -33,24 +33,24 @@ ALL_NODE_TEMPLATES[:] = discover_method_atom_templates(globals())
 ALL_NODE_TEMPLATES.extend(ACQUISITION_TEMPLATES)
 ```
 
-**最小修复**：重建后追加 `ALL_NODE_TEMPLATES.extend(PROCESSED_HB_V130_TEMPLATES)` 并校验 ID；或把 10 个对象提升为模块级变量。增加“所有声明容器中的 template_id 都能在 library 中取到”的测试。
+**Minimal fix**: after the rebuild, append `ALL_NODE_TEMPLATES.extend(PROCESSED_HB_V130_TEMPLATES)` and validate the IDs; or promote the 10 objects to module-level variables. Add a test asserting that "the `template_id`s in all declared containers can be resolved from the library".
 
 ---
 
-## 2. [高] 场景校验用 `atom_type` 对比模板 ID 词汇，正确流程固定产生 7 条 high 误报
+## 2. [High] Scenario validation compares atom_type against the template ID vocabulary, so a correct flow always produces 7 high false positives
 
-**位置**：`fnirs_flow/registry/validators.py:37-40`
+**Location**: `fnirs_flow/registry/validators.py:37-40`
 
-**触发条件**：调用 `validate_scenario_constraints(flow, "task")`，包括公共 `validate_flow(..., scenario_id=...)` 路径。
+**Trigger**: calling `validate_scenario_constraints(flow, "task")`, including the public `validate_flow(..., scenario_id=...)` path.
 
-**实际后果**：场景 required 填的是模板 ID（`dataset_discovery`、`study_design`、`event_extraction`、`filtering`、`beer_lambert_law`、`design_matrix`、`contrast` 等），这里却只收集 `atom.atom_type`。用 `create_atom` 生成完整 task flow 后，实测仍返回 7 条 `high`：
+**Impact**: the scenario `required` fields are populated with template IDs (`dataset_discovery`, `study_design`, `event_extraction`, `filtering`, `beer_lambert_law`, `design_matrix`, `contrast`, etc.), yet only `atom.atom_type` is collected here. After building a complete task flow with `create_atom`, measurement still returns 7 `high`:
 
 ```
 dataset_discovery, study_design, event_extraction, filtering,
 beer_lambert_law, design_matrix, contrast
 ```
 
-反过来，`ml_model` 模板 atom_type 为 `ml_classification`，永远无法满足 machine_learning 场景要求。docstring 声称“fallback to legacy node type”，代码中无任何 fallback。
+Conversely, the `ml_model` template has atom_type `ml_classification`, so it can never satisfy the machine_learning scenario requirement. The docstring claims "fallback to legacy node type", but there is no fallback anywhere in the code.
 
 ```python
 # validators.py:37-40
@@ -60,24 +60,24 @@ for required_type in required_types:
     if required_type not in atom_types:
 ```
 
-测试 `tests/test_scenarios.py:76-84` 用 `FlowNode(atom_type=<template_id>)` 手工构造 flow，恰好绕开真实 atom_type，掩盖了该问题。
+The test `tests/test_scenarios.py:76-84` constructs a flow manually with `FlowNode(atom_type=<template_id>)`, which happens to bypass the real atom_type and masks this problem.
 
-**最小修复**：匹配 `{atom.atom_type, atom.template_id}` 两个集合，或把 required 语义改为 atom_type/operation 并建立模板 ID→atom_type 映射；用 `create_atom` 生成 flow 补集成测试。
+**Minimal fix**: match against the union of both sets `{atom.atom_type, atom.template_id}`, or change the required semantics to atom_type/operation and build a template-ID→atom_type mapping; add an integration test that generates the flow with `create_atom`.
 
 ---
 
-## 3. [高] 内建 ML 原子的数据泄漏校验永远不触发，且漏掉 `random`/`trial_wise`
+## 3. [High] Data-leakage validation for built-in ML atoms never triggers and misses random/trial_wise
 
-**位置**：`fnirs_flow/registry/validators.py:160-168`（相关 `node_templates.py:31`、`:1381`）
+**Location**: `fnirs_flow/registry/validators.py:160-168` (related `node_templates.py:31`, `:1381`)
 
-**触发条件**：通过 `ML_MODEL`/`SVM_MODEL` 等模板创建 ML 原子，设置 `config["split_strategy"]="random_trial_split"`，或在 UI 选择模板 options 中的 `random`/`trial_wise`。
+**Trigger**: creating an ML atom through templates such as `ML_MODEL`/`SVM_MODEL` and setting `config["split_strategy"]="random_trial_split"`, or selecting `random`/`trial_wise` from the template options in the UI.
 
-**实际后果**：`if atom.atom_type == "ml_model"` 对真实模板永远为假，因为 `ML_MODEL.atom_type == "ml_classification"`。实测：
+**Impact**: `if atom.atom_type == "ml_model"` is always false for real templates, because `ML_MODEL.atom_type == "ml_classification"`. Measured:
 
-- 真实 `ml_model` 模板原子，`split_strategy="random_trial_split"` → 无 `ml-leakage-risk`；
-- 手工 `FlowNode(atom_type="ml_model")` → 出现 fatal `ml-leakage-risk`。
+- A real `ml_model` template atom with `split_strategy="random_trial_split"` → no `ml-leakage-risk`;
+- A hand-built `FlowNode(atom_type="ml_model")` → fatal `ml-leakage-risk` appears.
 
-此外 `prohibited` 集合只有 `random_trial_split`/`random_window_split` 及其短形式，而 `COMMON_PARAMETER_OPTIONS["split_strategy"]` 允许 `random` 和 `trial_wise`，这两个泄漏风险取值永远不会被标记。
+In addition, the `prohibited` set contains only `random_trial_split`/`random_window_split` and their short forms, while `COMMON_PARAMETER_OPTIONS["split_strategy"]` allows `random` and `trial_wise`; these two leakage-risk values can never be flagged.
 
 ```python
 # validators.py:160-168
@@ -90,20 +90,20 @@ if atom.atom_type == "ml_model":
             prohibited_expanded.add(p[:-6])
 ```
 
-**最小修复**：按 `template_id == "ml_model"`（或 operation/category）识别 ML 模型；把 `random`、`trial_wise` 加入 prohibited；测试使用 `create_atom` 而非手工 atom_type。
+**Minimal fix**: identify ML models by `template_id == "ml_model"` (or operation/category); add `random` and `trial_wise` to prohibited; have tests use `create_atom` instead of a hand-written atom_type.
 
 ---
 
-## 4. [高] 本地 `.py` 语法错误 / 元数据非 mapping 会让注册表刷新和 API 启动直接崩溃
+## 4. [High] Syntax errors in local .py files / non-mapping metadata crash registry refresh and API startup outright
 
-**位置**：`fnirs_flow/registry/local_atoms.py:59`（`ast.parse`）、`:116`（`metadata` 强转）、`:134`（捕获元组）
+**Location**: `fnirs_flow/registry/local_atoms.py:59` (`ast.parse`), `:116` (`metadata` coercion), `:134` (caught tuple)
 
-**触发条件**：`~/.fnirsflow/atoms`（或 `FNIRS_LOCAL_ATOM_DIR`）下任一 `.py` 有语法错误；或 JSON 的 `"metadata"` 为整数等非 mapping。
+**Trigger**: any `.py` under `~/.fnirsflow/atoms` (or `FNIRS_LOCAL_ATOM_DIR`) has a syntax error; or a JSON `"metadata"` is a non-mapping such as an integer.
 
-**实际后果**：`ast.parse` 抛 `SyntaxError`，`dict(record.get("metadata") or {})` 抛 `TypeError`，二者都不在 `except (OSError, ValueError, json.JSONDecodeError)` 中。异常冒泡到 `refresh_method_atom_templates`；`fnirs_flow/api/app.py` 的 lifespan 启动时调用它，因此一个损坏的用户本地文件会让 API 无法启动。实测：
+**Impact**: `ast.parse` raises `SyntaxError` and `dict(record.get("metadata") or {})` raises `TypeError`; neither is covered by `except (OSError, ValueError, json.JSONDecodeError)`. The exception bubbles up to `refresh_method_atom_templates`; the lifespan startup of `fnirs_flow/api/app.py` calls it, so a single corrupted user local file prevents the API from starting. Measured:
 
-- `bad.py` 内容 `METHOD_ATOM = {this is not python` → `SyntaxError`；
-- `{"template_id":"x",...,"metadata":5}` → `TypeError: 'int' object is not iterable`。
+- `bad.py` with contents `METHOD_ATOM = {this is not python` → `SyntaxError`;
+- `{"template_id":"x",...,"metadata":5}` → `TypeError: 'int' object is not iterable`.
 
 ```python
 # local_atoms.py:59
@@ -114,20 +114,20 @@ except (OSError, ValueError, json.JSONDecodeError) as exc:
 metadata = dict(record.get("metadata") or {})
 ```
 
-**最小修复**：逐文件捕获 `SyntaxError`/`TypeError`（或 `Exception`）并附 path 记录到 `errors`；`metadata` 先校验 `isinstance(..., dict)`。
+**Minimal fix**: catch `SyntaxError`/`TypeError` (or `Exception`) per file and record it to `errors` with the path; validate `metadata` with `isinstance(..., dict)` first.
 
 ---
 
-## 5. [中高] 单个本地文件失败会丢弃所有有效本地原子，并把旧缓存继续留在注册表
+## 5. [Medium-High] One failing local file discards every valid local atom and leaves the stale cache in the registry
 
-**位置**：`fnirs_flow/registry/atom_templates.py:101-104`、`:124-125`
+**Location**: `fnirs_flow/registry/atom_templates.py:101-104`, `:124-125`
 
-**触发条件**：本地目录中任一文件 JSON/Pydantic 校验失败；尤其是之前成功加载过本地原子后，用户替换了其中一个文件为坏文件。
+**Trigger**: any file in the local directory fails JSON/Pydantic validation; especially when local atoms were loaded successfully before and the user replaces one of the files with a bad one.
 
-**实际后果**：`if local_discovery.errors:` 只赋值 `local_errors`，整个 `else` 分支（包括 `LOCAL_METHOD_ATOM_TEMPLATES[:] = local_templates` 和 `_LOCAL_LIBRARY_STATE = local_state`）被跳过。随后 `raw_combined` 仍使用旧 `LOCAL_METHOD_ATOM_TEMPLATES`：
+**Impact**: `if local_discovery.errors:` only sets `local_errors`, and the entire `else` branch (including `LOCAL_METHOD_ATOM_TEMPLATES[:] = local_templates` and `_LOCAL_LIBRARY_STATE = local_state`) is skipped. `raw_combined` then still uses the old `LOCAL_METHOD_ATOM_TEMPLATES`:
 
-- 首次启动：同目录中合法文件的原子也被全部忽略（实测 good.json + bad.json → `local_templates=0`）；
-- 已有旧状态：被删除/改坏的本地原子继续出现在 `ALL_METHOD_ATOM_TEMPLATES`、API 列表和执行中（实测先 good 后坏 → `local_demo` 仍在 ALL）。
+- First start: atoms from the valid files in the same directory are ignored as well (measured good.json + bad.json → `local_templates=0`);
+- Existing old state: a deleted/corrupted local atom keeps appearing in `ALL_METHOD_ATOM_TEMPLATES`, the API listing, and execution (measured good first, then bad → `local_demo` still in ALL).
 
 ```python
 # atom_templates.py:101-104 / 124-125
@@ -139,24 +139,24 @@ else:
     _LOCAL_LIBRARY_STATE = local_state
 ```
 
-**最小修复**：始终用本次成功解析出的 templates 更新 `LOCAL_METHOD_ATOM_TEMPLATES` 和 `_LOCAL_LIBRARY_STATE`，错误单独累加返回并清理失效 ID。
+**Minimal fix**: always update `LOCAL_METHOD_ATOM_TEMPLATES` and `_LOCAL_LIBRARY_STATE` with the templates successfully parsed in this pass, accumulate errors separately and return them, and purge stale IDs.
 
 ---
 
-## 6. [中] 本地原子会被静默合并进同 operation 的内建模板并“消失”
+## 6. [Medium] Local atoms are silently merged into the built-in template with the same operation and "disappear"
 
-**位置**：`fnirs_flow/registry/atom_templates.py:43-73`（调用点 `:126-131`）
+**Location**: `fnirs_flow/registry/atom_templates.py:43-73` (call sites `:126-131`)
 
-**触发条件**：本地模板与内建模板 `category` 相同、`operation` 相同、ports 相同、`default_config` 相同，例如用户复制/包装 TDDR。
+**Trigger**: a local template has the same `category`, the same `operation`, the same ports, and the same `default_config` as a built-in template, e.g., when the user copies/wraps TDDR.
 
-**实际后果**：`_merge_compatible_operation_templates` 不区分 `origin`，把本地模板当作“证据变体”并入 canonical；`merged_template_ids` 只是返回值，没有别名解析，本地 `template_id` 从 `ALL_METHOD_ATOM_TEMPLATES` 消失。实测本地 `my_tddr`（operation=`tddr`，端口/default 与 `tddr_motion_correction` 相同）刷新后：
+**Impact**: `_merge_compatible_operation_templates` does not distinguish `origin` and folds the local template into the canonical one as an "evidence variant"; `merged_template_ids` is only a return value with no alias resolution, so the local `template_id` disappears from `ALL_METHOD_ATOM_TEMPLATES`. Measured, with a local `my_tddr` (operation=`tddr`, ports/default identical to `tddr_motion_correction`) after refresh:
 
 ```
 merged_template_ids = {'my_tddr': 'tddr_motion_correction'}
 library.get('my_tddr') is None
 ```
 
-本地实现、来源和 readiness 不会生效；引用该 ID 的 flow 在创建时得到 `None`。
+The local implementation, provenance, and readiness never take effect; a flow referencing that ID gets `None` on creation.
 
 ```python
 # atom_templates.py:43-50 / 59-64
@@ -167,17 +167,17 @@ if ([port.model_dump(...) ...] != [...] or canonical.default_config != template.
     consolidated.append(template)
 ```
 
-**最小修复**：只对 `origin == MethodAtomOrigin.EVIDENCE_DERIVED` 合并；本地 `IMPORTED`/`USER_CREATED` 永不合并，或保留本地 ID 作为 alias 并让 `create_atom`/`get` 能解析。
+**Minimal fix**: merge only when `origin == MethodAtomOrigin.EVIDENCE_DERIVED`; never merge local `IMPORTED`/`USER_CREATED`, or keep the local ID as an alias and let `create_atom`/`get` resolve it.
 
 ---
 
-## 7. [中] 打包 CSV 缺失时静默返回空库/空证据，整套 literature 功能消失
+## 7. [Medium] Missing packaged CSVs silently return an empty library/empty evidence, and the whole literature feature disappears
 
-**位置**：`fnirs_flow/registry/methodatom_library.py:196-198`、`:81-82`
+**Location**: `fnirs_flow/registry/methodatom_library.py:196-198`, `:81-82`
 
-**触发条件**：`method_atoms.csv` 或 `atom_evidence_links.csv` 在打包/安装/自定义路径中缺失或被重命名。
+**Trigger**: `method_atoms.csv` or `atom_evidence_links.csv` is missing or renamed in packaging/installation/custom paths.
 
-**实际后果**：`load_literature_method_atom_templates` 对不存在的 CSV 直接 `return []`；`_load_evidence_link_refs` 对不存在的 links 直接 `return {}`；没有日志或异常。模块导入时的 `ensure_literature_method_atom_templates_current(force=True)` 仍成功，状态里 `loaded_templates=0`，但 API/UI 只看到空列表。若只有 links 缺失，所有 literature 模板的 `evidence_refs` 变为空（叠加 #8 的 fallback 缺陷），3222 条证据链接全部丢失。
+**Impact**: `load_literature_method_atom_templates` directly `return []`s for a non-existent CSV; `_load_evidence_link_refs` directly `return {}`s for non-existent links; there is no logging or exception. `ensure_literature_method_atom_templates_current(force=True)` at module import still succeeds, with `loaded_templates=0` in the state, but the API/UI only sees an empty list. If only the links are missing, the `evidence_refs` of all literature templates become empty (compounded by the fallback defect in #8), and all 3222 evidence links are lost.
 
 ```python
 # methodatom_library.py:196-198
@@ -189,20 +189,20 @@ if not path.exists():
     return {}
 ```
 
-**最小修复**：对包内默认路径缺失时 `raise FileNotFoundError`，至少在 state 中记录 error 并校验加载数量；仅对用户显式提供的可选路径允许缺失。
+**Minimal fix**: `raise FileNotFoundError` when a default in-package path is missing, or at least record an error in the state and validate the loaded count; only allow user-explicitly-supplied optional paths to be missing.
 
 ---
 
-## 8. [中低] `evidence_refs` 的回退逻辑不可达，且链接引用不去重
+## 8. [Medium-Low] The evidence_refs fallback is unreachable, and link references are not deduplicated
 
-**位置**：`fnirs_flow/registry/methodatom_library.py:71-76`、`:85-90`
+**Location**: `fnirs_flow/registry/methodatom_library.py:71-76`, `:85-90`
 
-**触发条件**：CSV 的 `evidence_refs` 不是合法 JSON 数组（当前 114/114 行都是普通文本，如 `synthesis_of_extracted_literature`、`Cohen1988`、`Homer3_hmrR_GLM`，无一行是 JSON 数组），或同一 atom 的 `evidence_ref` 在 links 中重复（当前有 7 对重复）。
+**Trigger**: the CSV `evidence_refs` is not a valid JSON array (currently all 114/114 rows are plain text, such as `synthesis_of_extracted_literature`, `Cohen1988`, `Homer3_hmrR_GLM` — not a single row is a JSON array), or the same atom's `evidence_ref` is duplicated in links (there are currently 7 duplicate pairs).
 
-**实际后果**：`_safe_json(value, [])` 解析失败时已返回 `[]`（list），下面 `if isinstance(refs, list): return [...]` 立即返回空列表，第 75-76 行“把原始文本当作一个 ref”的 fallback 永远不可达。因此：
+**Impact**: `_safe_json(value, [])` already returns `[]` (a list) when parsing fails, so the following `if isinstance(refs, list): return [...]` returns an empty list immediately, and the fallback on lines 75-76 that "treats the raw text as one ref" is never reachable. Therefore:
 
-- links 缺失/不完整时，新 atom 的 `evidence_refs` 静默为空；
-- links 存在时 `setdefault(...).append(...)` 不去重，`ATOM_data_import` 实测 224 个 refs 仅 221 个唯一，`ATOM_methods_report` 43→36，证据计数/审计被夸大。
+- when links are missing/incomplete, the new atom's `evidence_refs` are silently empty;
+- when links exist, `setdefault(...).append(...)` does not deduplicate; `ATOM_data_import` measured 224 refs with only 221 unique, `ATOM_methods_report` 43→36, so evidence counts/audit are inflated.
 
 ```python
 # methodatom_library.py:72-76
@@ -215,4 +215,4 @@ return [ref] if ref else []
 refs_by_atom.setdefault(target_id, []).append(evidence_ref)
 ```
 
-**最小修复**：用 `_safe_json(value, None)` 区分“解析失败”和“空列表”，失败时回退原始文本；链接写入用 `dict.fromkeys` 去重；可再按 `target_object_type == "method_atom"` 过滤。
+**Minimal fix**: use `_safe_json(value, None)` to distinguish "parse failure" from "empty list" and fall back to the raw text on failure; deduplicate link writes with `dict.fromkeys`; optionally also filter by `target_object_type == "method_atom"`.
