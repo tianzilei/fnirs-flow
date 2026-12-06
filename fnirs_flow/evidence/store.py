@@ -103,22 +103,26 @@ def _process_lock(path: Path):
     try:
         if os.name == "nt":
             import msvcrt
+
             handle.seek(0)
             windows_locking = cast(Any, msvcrt)
             windows_locking.locking(handle.fileno(), windows_locking.LK_LOCK, 1)
         else:
             import fcntl  # type: ignore[import-not-found]
+
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX)  # type: ignore[attr-defined]
         yield
     finally:
         try:
             if os.name == "nt":
                 import msvcrt
+
                 handle.seek(0)
                 windows_locking = cast(Any, msvcrt)
                 windows_locking.locking(handle.fileno(), windows_locking.LK_UNLCK, 1)
             else:
                 import fcntl  # type: ignore[import-not-found]
+
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)  # type: ignore[attr-defined]
         finally:
             handle.close()
@@ -376,8 +380,10 @@ class VersionedEvidenceStore:
                 payload = item["payload"]
                 if payload.get("automated", False):
                     required = (
-                        "proposal_ids", "deterministic_verification_id",
-                        "semantic_verification_id", "admission_run_id",
+                        "proposal_ids",
+                        "deterministic_verification_id",
+                        "semantic_verification_id",
+                        "admission_run_id",
                     )
                     for field in required:
                         if not payload.get(field):
@@ -537,7 +543,8 @@ class VersionedEvidenceStore:
             self._atomic_json(self.current_path, manifest.model_dump(mode="json"))
             audit_path = self.root / "snapshot_pointer_events.jsonl"
             audit = {
-                "reason": reason, "snapshot_id": snapshot_id,
+                "reason": reason,
+                "snapshot_id": snapshot_id,
                 "manifest_sha256": manifest.manifest_sha256,
                 "occurred_at": datetime.now(timezone.utc).isoformat(),
             }

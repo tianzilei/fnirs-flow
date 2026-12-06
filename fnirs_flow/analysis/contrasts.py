@@ -50,9 +50,7 @@ def estimate_contrast(
     dimension = c.shape[0]
     if np.linalg.matrix_rank(contrast_covariance) != dimension:
         raise ValueError("CONTRAST_COVARIANCE_SINGULAR")
-    inverse_estimate = np.einsum(
-        "ij,j->i", finite_pinv(contrast_covariance), estimate, optimize=True
-    )
+    inverse_estimate = np.einsum("ij,j->i", finite_pinv(contrast_covariance), estimate, optimize=True)
     statistic = float(np.einsum("i,i->", estimate, inverse_estimate, optimize=True) / dimension)
     return {
         "contrast_id": contrast_id,

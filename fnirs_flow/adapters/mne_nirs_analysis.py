@@ -399,8 +399,7 @@ def estimate_contrast(
         if source_conditions:
             if len(source_weights) != len(source_conditions):
                 raise ValueError(
-                    f"Contrast '{name}' has {len(source_weights)} weights for "
-                    f"{len(source_conditions)} named conditions"
+                    f"Contrast '{name}' has {len(source_weights)} weights for {len(source_conditions)} named conditions"
                 )
             missing = [condition for condition in source_conditions if condition not in regressor_names]
             if missing:
@@ -497,19 +496,13 @@ def roi_output(
     rois = []
     for roi_name, channel_indices in roi_mapping.items():
         selected_channels = [
-            channel
-            for channel in channel_results["channels"]
-            if int(channel.get("channel_idx", -1)) in channel_indices
+            channel for channel in channel_results["channels"] if int(channel.get("channel_idx", -1)) in channel_indices
         ]
         roi_data = {"roi_name": roi_name, "n_channels": len(selected_channels)}
         for key in channel_results["channels"][0]:
             if key == "channel_idx":
                 continue
-            values = [
-                channel[key]
-                for channel in selected_channels
-                if key in channel
-            ]
+            values = [channel[key] for channel in selected_channels if key in channel]
             roi_data[f"{key}_mean"] = float(np.mean(values)) if values else 0.0
         rois.append(roi_data)
 

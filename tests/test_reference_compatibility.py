@@ -23,22 +23,32 @@ def test_brainstorm_pos_without_eeg_counts_all_headpoints(tmp_path):
 
 
 def _nirs_channel(name, detector):
-    return {"Name": name, "Type": "NIRS", "Loc": np.column_stack([[0., 0., 0.], detector])}
+    return {"Name": name, "Type": "NIRS", "Loc": np.column_stack([[0.0, 0.0, 0.0], detector])}
 
 
 def test_brainstorm_nirs_mat_retains_both_optodes_and_landmarks(tmp_path):
     path = tmp_path / "channel.mat"
-    savemat(path, {
-        "Channel": [_nirs_channel("S1D1WL760", [0.03, 0, 0]),
-                    _nirs_channel("S1D1WL850", [0.03, 0, 0]),
-                    _nirs_channel("S1D2HbO", [0, 0.04, 0])],
-        "HeadPoints": [],
-        "SCS": {"NAS": [0, 0.1, 0], "LPA": [-0.07, 0, 0], "RPA": [0.07, 0, 0]},
-    })
+    savemat(
+        path,
+        {
+            "Channel": [
+                _nirs_channel("S1D1WL760", [0.03, 0, 0]),
+                _nirs_channel("S1D1WL850", [0.03, 0, 0]),
+                _nirs_channel("S1D2HbO", [0, 0.04, 0]),
+            ],
+            "HeadPoints": [],
+            "SCS": {"NAS": [0, 0.1, 0], "LPA": [-0.07, 0, 0], "RPA": [0.07, 0, 0]},
+        },
+    )
     points = read_digitize(path, source_frame="brainstorm_scs")
     channels = [{"channel_id": i, "source_id": "S1", "detector_id": f"D{i}"} for i in (1, 2)]
-    geometry = build_geometry(channels, points, distance_source="digitized",
-                              reference_labels=["NAS", "LPA", "RPA"], fiducial_convention="anatomical")
+    geometry = build_geometry(
+        channels,
+        points,
+        distance_source="digitized",
+        reference_labels=["NAS", "LPA", "RPA"],
+        fiducial_convention="anatomical",
+    )
     assert set(geometry["optodes"]) == {"S1", "D1", "D2"}
     assert [c["distance_mm"] for c in geometry["channels"]] == pytest.approx([30, 40])
     np.testing.assert_allclose([c["xyz_mm"] for c in geometry["channels"]], [[15, 0, 0], [0, 20, 0]])
@@ -47,8 +57,7 @@ def test_brainstorm_nirs_mat_retains_both_optodes_and_landmarks(tmp_path):
 
 def test_brainstorm_mat_rejects_inconsistent_optode_coordinates(tmp_path):
     path = tmp_path / "channel.mat"
-    savemat(path, {"Channel": [_nirs_channel("S1D1WL760", [0.03, 0, 0]),
-                              _nirs_channel("S1D1WL850", [0.04, 0, 0])]})
+    savemat(path, {"Channel": [_nirs_channel("S1D1WL760", [0.03, 0, 0]), _nirs_channel("S1D1WL850", [0.04, 0, 0])]})
     with pytest.raises(ValueError, match="NIRS_POSITION_CONFLICT"):
         read_digitize(path)
 
@@ -85,8 +94,13 @@ assert result['capabilities']['int2od']
 assert not result['capabilities']['channel_distances']
 assert not any(name == 'cedalion' or name.startswith('cedalion.') for name in sys.modules)
 """
-    subprocess.run([sys.executable, "-c", code, str(tmp_path)], cwd=Path(__file__).resolve().parents[1],
-                   check=True, capture_output=True, text=True)
+    subprocess.run(
+        [sys.executable, "-c", code, str(tmp_path)],
+        cwd=Path(__file__).resolve().parents[1],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
 
 
 def test_cedalion_dependency_profile_detects_wrong_mne_version(monkeypatch):
@@ -104,8 +118,9 @@ def test_mixed_cedalion_and_current_mne_cannot_be_fixed_by_install_approval():
     from fnirs_flow.dependencies.models import PlanStatus
     from fnirs_flow.dependencies.resolver import DependencyResolver
 
-    plan = DependencyResolver().resolve({"atoms": [{"atom_id": "ced", "backend_id": "cedalion"},
-                                                   {"atom_id": "mne", "backend_id": "mne_nirs"}]})
+    plan = DependencyResolver().resolve(
+        {"atoms": [{"atom_id": "ced", "backend_id": "cedalion"}, {"atom_id": "mne", "backend_id": "mne_nirs"}]}
+    )
     assert plan.status == PlanStatus.BLOCKED
     assert not plan.requires_user_approval and not plan.environment_actions
     assert any("CEDALION_MNE_VERSION_CONFLICT" in warning for warning in plan.warnings)
@@ -121,9 +136,16 @@ def test_previously_compiled_mixed_backend_dag_is_rejected_before_loading_data(t
     compiled = tmp_path / "compiled"
     compiled.mkdir()
     (compiled / "plan.json").write_text("{}")
-    (compiled / "execution_dag.json").write_text(json.dumps({"atoms": [
-        {"atom_id": "ced", "backend_id": "cedalion"}, {"atom_id": "mne", "backend_id": "mne_nirs"},
-    ]}))
+    (compiled / "execution_dag.json").write_text(
+        json.dumps(
+            {
+                "atoms": [
+                    {"atom_id": "ced", "backend_id": "cedalion"},
+                    {"atom_id": "mne", "backend_id": "mne_nirs"},
+                ]
+            }
+        )
+    )
     with pytest.raises(ValueError, match="CEDALION_MNE_VERSION_CONFLICT"):
         ExecutionService().execute(ExecutionRequest(project_dir=str(tmp_path)))
 
@@ -136,8 +158,9 @@ def test_mixed_backend_compile_does_not_publish_an_unrunnable_plan(tmp_path):
 
     demo = json.loads((Path(__file__).resolve().parents[1] / "configs/demo_task_flow.json").read_text())
     selected = {node["id"]: node for node in demo["nodes"] if node["id"] in {"read_run", "optical_density"}}
-    connection = next(edge for edge in demo["edges"] if edge["source"] == "read_run"
-                      and edge["target"] == "optical_density")
+    connection = next(
+        edge for edge in demo["edges"] if edge["source"] == "read_run" and edge["target"] == "optical_density"
+    )
     flow = {**demo, "nodes": [], "edges": []}
     for backend in ("cedalion", "mne_nirs"):
         for name, original in selected.items():
@@ -145,8 +168,12 @@ def test_mixed_backend_compile_does_not_publish_an_unrunnable_plan(tmp_path):
             node["id"] = f"{backend}-{name}"
             node["backend_binding"]["backend_id"] = backend
             flow["nodes"].append(node)
-        edge = {**connection, "id": f"edge-{backend}", "source": f"{backend}-read_run",
-                "target": f"{backend}-optical_density"}
+        edge = {
+            **connection,
+            "id": f"edge-{backend}",
+            "source": f"{backend}-read_run",
+            "target": f"{backend}-optical_density",
+        }
         flow["edges"].append(edge)
     with pytest.raises(ValueError, match="CEDALION_MNE_VERSION_CONFLICT"):
         compile_flow(flow, tmp_path)
@@ -161,8 +188,9 @@ def test_blocked_dependency_plan_cannot_record_approval(monkeypatch):
     from fnirs_flow.api.routers import dependencies
     from fnirs_flow.dependencies.resolver import DependencyResolver
 
-    plan = DependencyResolver().resolve({"atoms": [{"atom_id": "ced", "backend_id": "cedalion"},
-                                                   {"atom_id": "mne", "backend_id": "mne_nirs"}]})
+    plan = DependencyResolver().resolve(
+        {"atoms": [{"atom_id": "ced", "backend_id": "cedalion"}, {"atom_id": "mne", "backend_id": "mne_nirs"}]}
+    )
     monkeypatch.setattr(dependencies, "_find_plan", lambda plan_id: (plan.model_dump(), "project"))
     with pytest.raises(HTTPException) as error:
         asyncio.run(dependencies._record_approval(plan.plan_id))

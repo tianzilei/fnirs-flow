@@ -46,8 +46,12 @@ class AutomatedSynthesis(BaseModel):
 
 
 def synthesize(
-    *, synthesis_id: str, snapshot_id: str, policy_version: str,
-    evidence: tuple[AdmittedEvidence, ...], query_context: dict[str, str | int | float | bool | None] | None = None,
+    *,
+    synthesis_id: str,
+    snapshot_id: str,
+    policy_version: str,
+    evidence: tuple[AdmittedEvidence, ...],
+    query_context: dict[str, str | int | float | bool | None] | None = None,
 ) -> AutomatedSynthesis:
     """Deduplicate components and abstain unless every required fact is machine-verifiable."""
     excluded: dict[str, str] = {}
@@ -77,9 +81,15 @@ def synthesize(
         status, reasons = SynthesisStatus.DISCOURAGED, ("deterministic_policy_satisfied",)
     counts = Counter(item.direction for item in eligible)
     return AutomatedSynthesis(
-        synthesis_id=synthesis_id, snapshot_id=snapshot_id, policy_version=policy_version,
-        query_context=query_context or {}, status=status, supporting_components=supports,
-        discouraging_components=discourages, excluded_evidence=dict(sorted(excluded.items())),
+        synthesis_id=synthesis_id,
+        snapshot_id=snapshot_id,
+        policy_version=policy_version,
+        query_context=query_context or {},
+        status=status,
+        supporting_components=supports,
+        discouraging_components=discourages,
+        excluded_evidence=dict(sorted(excluded.items())),
         direction_counts=dict(sorted(counts.items())),
-        lineage=tuple(sorted(item.claim_id for item in eligible)), reason_codes=reasons,
+        lineage=tuple(sorted(item.claim_id for item in eligible)),
+        reason_codes=reasons,
     )

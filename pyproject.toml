@@ -102,6 +102,14 @@ markers = [
 target-version = "py310"
 line-length = 120
 
+[tool.ruff.format]
+# The project standardizes on Ruff's formatter so every Python file uses the
+# same quoting, indentation, and wrapping rules. Keep the line length in sync
+# with ``[tool.ruff]`` above.
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"
+
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP"]
 

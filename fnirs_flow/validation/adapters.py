@@ -29,7 +29,7 @@ def validate_adapters(flow: FlowGraph) -> list[RiskItem]:
             has_bridge = False
             if edge.adapter_id:
                 adapter = adapter_map.get(edge.adapter_id)
-                if adapter and hasattr(adapter, 'bridge_backends'):
+                if adapter and hasattr(adapter, "bridge_backends"):
                     has_bridge = True
 
             if not has_bridge:
@@ -40,10 +40,7 @@ def validate_adapters(flow: FlowGraph) -> list[RiskItem]:
                         severity="fatal",
                         domain="adapter",
                         affected_object=f"edge:{edge.id}",
-                        message=(
-                            f"Mixed backend connection without bridge: "
-                            f"{source_backend} -> {target_backend}"
-                        ),
+                        message=(f"Mixed backend connection without bridge: {source_backend} -> {target_backend}"),
                         suggested_action="Add an adapter that bridges these backends or use the same backend",
                     )
                 )

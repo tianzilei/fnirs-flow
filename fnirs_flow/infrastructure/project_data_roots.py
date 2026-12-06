@@ -28,9 +28,7 @@ class ProjectDataRootStore:
 
     def _save(self) -> None:
         self._base_dir.mkdir(parents=True, exist_ok=True)
-        self._roots_file.write_text(
-            json.dumps({"version": "1.0.0", "roots": self._roots}, indent=2), encoding="utf-8"
-        )
+        self._roots_file.write_text(json.dumps({"version": "1.0.0", "roots": self._roots}, indent=2), encoding="utf-8")
 
     def set(self, project_id: str, data_root: str) -> None:
         clean_root = data_root.strip()

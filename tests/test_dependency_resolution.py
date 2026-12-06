@@ -142,9 +142,7 @@ class TestDependencyModels:
             flow_id="f",
             requirements=[
                 ResolvedRequirement(
-                    package=PackageRequirement(
-                        distribution="t", import_name="t", version_specifier="", source=""
-                    ),
+                    package=PackageRequirement(distribution="t", import_name="t", version_specifier="", source=""),
                     profile_id="p",
                     status=RequirementStatus.SATISFIED,
                 )
@@ -158,16 +156,12 @@ class TestDependencyModels:
             flow_id="f",
             requirements=[
                 ResolvedRequirement(
-                    package=PackageRequirement(
-                        distribution="t", import_name="t", version_specifier="", source=""
-                    ),
+                    package=PackageRequirement(distribution="t", import_name="t", version_specifier="", source=""),
                     profile_id="p",
                     status=RequirementStatus.SATISFIED,
                 ),
                 ResolvedRequirement(
-                    package=PackageRequirement(
-                        distribution="x", import_name="x", version_specifier="", source=""
-                    ),
+                    package=PackageRequirement(distribution="x", import_name="x", version_specifier="", source=""),
                     profile_id="p",
                     status=RequirementStatus.MISSING,
                 ),
@@ -518,6 +512,7 @@ class TestNoBackendImportOnModuleLoad:
         import importlib
 
         import fnirs_flow.adapters.backend_registry
+
         importlib.reload(fnirs_flow.adapters.backend_registry)
 
         # Verify cedalion was NOT imported during registration
@@ -533,6 +528,7 @@ class TestNoBackendImportOnModuleLoad:
         import importlib
 
         import fnirs_flow.registry.dependency_profiles
+
         importlib.reload(fnirs_flow.registry.dependency_profiles)
 
         # Verify cedalion was NOT imported

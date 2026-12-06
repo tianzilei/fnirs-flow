@@ -36,9 +36,7 @@ def _declared_python_dependencies(document: dict[str, Any]) -> set[str]:
     for values in project.get("optional-dependencies", {}).values():
         requirements.extend(values)
     return {
-        name
-        for requirement in requirements
-        if (name := _dependency_name(str(requirement))) and name != "fnirs-flow"
+        name for requirement in requirements if (name := _dependency_name(str(requirement))) and name != "fnirs-flow"
     }
 
 
@@ -55,10 +53,7 @@ def _direct_web_dependencies(lock: dict[str, Any]) -> dict[str, str]:
     root = lock.get("packages", {}).get("", {})
     names = set(root.get("dependencies", {})) | set(root.get("devDependencies", {}))
     packages = lock.get("packages", {})
-    return {
-        name: str(packages.get(f"node_modules/{name}", {}).get("license", ""))
-        for name in sorted(names)
-    }
+    return {name: str(packages.get(f"node_modules/{name}", {}).get("license", "")) for name in sorted(names)}
 
 
 def main() -> None:
@@ -78,9 +73,7 @@ def main() -> None:
     declared = _declared_python_dependencies(pyproject)
     inventory = _load_python_inventory(args.python_inventory)
     missing = sorted(
-        name
-        for name in declared
-        if name not in inventory and name not in AUDIT_TOOLING and name not in notices
+        name for name in declared if name not in inventory and name not in AUDIT_TOOLING and name not in notices
     )
     if missing:
         raise SystemExit("Declared Python dependencies missing from license inventory: " + ", ".join(missing))

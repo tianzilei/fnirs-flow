@@ -38,14 +38,9 @@ class SemanticVerificationResult(BaseModel):
     checks: dict[str, SemanticVerdict] = Field(default_factory=dict)
 
 
-def semantic_result_is_admissible(
-    result: SemanticVerificationResult, *, segment_id: str, segment_length: int
-) -> bool:
+def semantic_result_is_admissible(result: SemanticVerificationResult, *, segment_id: str, segment_length: int) -> bool:
     if result.verdict is not SemanticVerdict.ENTAILED or not result.evidence_spans:
         return False
     if any(value is not SemanticVerdict.ENTAILED for value in result.checks.values()):
         return False
-    return all(
-        span.segment_id == segment_id and span.char_end <= segment_length
-        for span in result.evidence_spans
-    )
+    return all(span.segment_id == segment_id and span.char_end <= segment_length for span in result.evidence_spans)

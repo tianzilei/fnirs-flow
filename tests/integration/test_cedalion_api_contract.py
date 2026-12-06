@@ -1,6 +1,5 @@
 """Executable API contracts against the pinned Cedalion distribution."""
 
-
 import numpy as np
 import pytest
 
@@ -26,12 +25,16 @@ def recording():
     wave = 100 + np.sin(2 * np.pi * time) + 0.1 * np.sin(2 * np.pi * 0.1 * time)
     values = np.broadcast_to(wave, (2, 2, len(time))).copy()
     values[1, 1] += 0.1 * np.cos(2 * np.pi * time)
-    amp = cdc.build_timeseries(values, ["channel", "wavelength", "time"], time,
-                               ["S1D1", "S1D2"], "V", "s", {"wavelength": [760., 850.]})
+    amp = cdc.build_timeseries(
+        values, ["channel", "wavelength", "time"], time, ["S1D1", "S1D2"], "V", "s", {"wavelength": [760.0, 850.0]}
+    )
     amp = amp.assign_coords(source=("channel", ["S1", "S1"]), detector=("channel", ["D1", "D2"]))
-    geo = cdc.build_labeled_points([[0, 0, 0], [30, 0, 0], [10, 0, 0]], units="mm",
-                                   labels=["S1", "D1", "D2"],
-                                   types=[cdc.PointType.SOURCE, cdc.PointType.DETECTOR, cdc.PointType.DETECTOR])
+    geo = cdc.build_labeled_points(
+        [[0, 0, 0], [30, 0, 0], [10, 0, 0]],
+        units="mm",
+        labels=["S1", "D1", "D2"],
+        types=[cdc.PointType.SOURCE, cdc.PointType.DETECTOR, cdc.PointType.DETECTOR],
+    )
     rec = cdc.Recording(geo3d=geo)
     rec.set_timeseries("amp", amp)
     return rec
@@ -50,8 +53,9 @@ def test_tddr_and_sci_match_upstream(recording):
     from cedalion.sigproc.motion import tddr
     from cedalion.sigproc.quality import sci
 
-    for actual, expected in zip(steps.compute_sci(recording, 2, 0.8),
-                                sci(recording["amp"], 2 * units.s, 0.8), strict=True):
+    for actual, expected in zip(
+        steps.compute_sci(recording, 2, 0.8), sci(recording["amp"], 2 * units.s, 0.8), strict=True
+    ):
         xr.testing.assert_identical(actual, expected)
     steps.intensity_to_od(recording)
     expected = tddr(recording["od"])
@@ -61,7 +65,7 @@ def test_tddr_and_sci_match_upstream(recording):
 def test_data_contract_reads_recording_coordinates(recording):
     steps.od_to_concentration(steps.intensity_to_od(recording))
     assert CedalionDataContract.get_chromophores(recording) == ["HbO", "HbR"]
-    assert CedalionDataContract.get_wavelengths(recording) == [760., 850.]
+    assert CedalionDataContract.get_wavelengths(recording) == [760.0, 850.0]
     assert CedalionDataContract.get_channel_labels(recording) == ["S1D1", "S1D2"]
     assert CedalionDataContract.get_sampling_frequency(recording) == pytest.approx(10)
 
@@ -79,11 +83,18 @@ def test_ica_requires_an_explicit_wavelength_selection(recording):
 @pytest.mark.parametrize("length_unit", ["mm", "m"])
 def test_project_snirf_export_and_cedalion_file_roundtrip(recording, tmp_path, length_unit):
     data = recording["amp"].pint.dequantify().transpose("time", "channel", "wavelength").values
-    signal = OpticalSignal(data, recording["amp"].time.values,
-                           [{"channel_id": i, "source_id": "S1", "detector_id": f"D{i}"} for i in (1, 2)],
-                           np.array([760., 850.]), metadata={})
-    geometry = {"unit": "mm", "source_frame": "device",
-                "optodes": {"S1": [0, 0, 0], "D1": [30, 0, 0], "D2": [10, 0, 0]}}
+    signal = OpticalSignal(
+        data,
+        recording["amp"].time.values,
+        [{"channel_id": i, "source_id": "S1", "detector_id": f"D{i}"} for i in (1, 2)],
+        np.array([760.0, 850.0]),
+        metadata={},
+    )
+    geometry = {
+        "unit": "mm",
+        "source_frame": "device",
+        "optodes": {"S1": [0, 0, 0], "D1": [30, 0, 0], "D2": [10, 0, 0]},
+    }
     path = write_snirf(signal, tmp_path / "input.snirf", geometry=geometry, length_unit=length_unit)
     assert CedalionDataContract.validate_snirf_input(path) == []
     read = CedalionDataContract.create_recording_from_snirf(path)
@@ -103,9 +114,8 @@ def test_glm_design_and_fit_use_current_argument_order(recording):
 
     rec = steps.od_to_concentration(steps.intensity_to_od(recording))
     ts = rec["conc"]
-    stim = pd.DataFrame({"onset": [10., 40.], "duration": [5., 5.],
-                         "trial_type": ["A", "A"], "value": [1., 1.]})
-    basis = steps.create_glm_basis_function("gamma", tau_s=0., sigma_s=3., T_s=3.)
+    stim = pd.DataFrame({"onset": [10.0, 40.0], "duration": [5.0, 5.0], "trial_type": ["A", "A"], "value": [1.0, 1.0]})
+    basis = steps.create_glm_basis_function("gamma", tau_s=0.0, sigma_s=3.0, T_s=3.0)
     expected = hrf_regressors(ts, stim, basis) & drift_regressors(ts, 1)
     actual = steps.create_glm_design_matrix(stim, basis, 1, timeseries=ts)
     xr.testing.assert_identical(actual.common, expected.common)
@@ -124,8 +134,9 @@ def test_spoc_matches_the_upstream_estimator():
     from cedalion.sigdecomp.unimodal.spoc import SPoC
 
     rng = np.random.default_rng(42)
-    ts = cdc.build_timeseries(rng.normal(size=(2, 1000)), ["channel", "time"],
-                              np.arange(1000) / 10, ["C1", "C2"], "V", "s")
+    ts = cdc.build_timeseries(
+        rng.normal(size=(2, 1000)), ["channel", "time"], np.arange(1000) / 10, ["C1", "C2"], "V", "s"
+    )
     target = xr.DataArray(rng.normal(size=10), dims="time", coords={"time": np.arange(10) * 10})
     expected = SPoC(n_comp=1).fit(ts.pint.dequantify(), target)
     np.testing.assert_allclose(steps.spoc_decomposition(ts, target, n_components=1), expected)
@@ -134,11 +145,13 @@ def test_spoc_matches_the_upstream_estimator():
 def test_artifact_wrapper_uses_explicit_event_timing(recording):
     from cedalion.sim.synthetic_artifact import add_artifact_direct, gen_spike
 
-    timing = pd.DataFrame({"onset": [10.], "duration": [1.], "trial_type": ["spike"],
-                           "value": [1.], "channel": [None]})
-    actual = steps.generate_synthetic_artifacts(recording["amp"], artifact_types=["spike"],
-                                                timing=timing, mode="manual")
-    expected = add_artifact_direct(recording["amp"], (10., 1.), gen_spike)
+    timing = pd.DataFrame(
+        {"onset": [10.0], "duration": [1.0], "trial_type": ["spike"], "value": [1.0], "channel": [None]}
+    )
+    actual = steps.generate_synthetic_artifacts(
+        recording["amp"], artifact_types=["spike"], timing=timing, mode="manual"
+    )
+    expected = add_artifact_direct(recording["amp"], (10.0, 1.0), gen_spike)
     xr.testing.assert_identical(actual, expected)
 
 
@@ -146,9 +159,15 @@ def test_reconstruction_matches_current_cpu_api():
     from cedalion.dot.image_recon import ImageRecon
 
     rng = np.random.default_rng(42)
-    sensitivity = xr.DataArray(rng.uniform(0.1, 2, (4, 3, 2)), dims=["channel", "vertex", "wavelength"],
-                               coords={"channel": ["C1", "C2", "C3", "C4"], "wavelength": [760., 850.],
-                                       "is_brain": ("vertex", [True, True, False])})
+    sensitivity = xr.DataArray(
+        rng.uniform(0.1, 2, (4, 3, 2)),
+        dims=["channel", "vertex", "wavelength"],
+        coords={
+            "channel": ["C1", "C2", "C3", "C4"],
+            "wavelength": [760.0, 850.0],
+            "is_brain": ("vertex", [True, True, False]),
+        },
+    )
     od = sensitivity.sum("vertex")
     expected = ImageRecon(sensitivity, alpha_meas=0.001, alpha_spatial=0.01).reconstruct(od)
     actual = steps.reconstruct_image(sensitivity, od)

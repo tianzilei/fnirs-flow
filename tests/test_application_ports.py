@@ -1,5 +1,3 @@
-
-
 from pathlib import Path
 
 from fnirs_flow.application.ports.project_repository import ProjectRepository

@@ -445,9 +445,7 @@ def _import_package_into(
 
     manifest_path = extract_dir / "data_manifest.json"
     manifest = (
-        json.loads(manifest_path.read_text(encoding="utf-8"))
-        if manifest_path.exists()
-        else {"dataset_id": "dataset"}
+        json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {"dataset_id": "dataset"}
     )
 
     # Relink data if requested
@@ -705,8 +703,7 @@ def rerun_package(
 
     if data_root is None or not data_root.exists():
         raise ValueError(
-            "data_manifest.json has no valid local_root or external-data binding. "
-            "Relink data paths before rerunning."
+            "data_manifest.json has no valid local_root or external-data binding. Relink data paths before rerunning."
         )
 
     # Check for quarantined atoms

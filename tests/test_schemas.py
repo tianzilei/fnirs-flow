@@ -128,9 +128,7 @@ class TestValidateFlowDict:
                         "post_readiness_status": "ready",
                         "post_execution_status": "executed",
                     },
-                    "ports": [
-                        {"name": "participant_table", "direction": "out", "schema": "ParticipantTable"}
-                    ],
+                    "ports": [{"name": "participant_table", "direction": "out", "schema": "ParticipantTable"}],
                 }
             ],
             "edges": [],

@@ -71,16 +71,15 @@ def write_snirf(
         probe = nirs.create_group("probe")
         probe.create_dataset("wavelengths", data=signal.wavelengths.astype("f8"))
         for role, labels in (("source", sources), ("detector", detectors)):
-            positions = np.asarray(
-                [geometry.get("optodes", {}).get(label, [np.nan] * 3) for label in labels], dtype=float
-            ) * scale
+            positions = (
+                np.asarray([geometry.get("optodes", {}).get(label, [np.nan] * 3) for label in labels], dtype=float)
+                * scale
+            )
             probe.create_dataset(f"{role}Pos3D", data=positions)
             probe.create_dataset(f"{role}Labels", data=np.asarray(labels, dtype=h5py.string_dtype("utf-8")))
         if landmarks:
             probe.create_dataset("landmarkPos3D", data=np.asarray(list(landmarks.values()), dtype="f8"))
-            probe.create_dataset(
-                "landmarkLabels", data=np.asarray(list(landmarks), dtype=h5py.string_dtype("utf-8"))
-            )
+            probe.create_dataset("landmarkLabels", data=np.asarray(list(landmarks), dtype=h5py.string_dtype("utf-8")))
         data = nirs.create_group("data1")
         data.create_dataset("time", data=signal.time.astype("f8"))
         data.create_dataset("dataTimeSeries", data=signal.data.reshape(len(signal.time), -1).astype("f8"))
@@ -187,9 +186,11 @@ def write_nirs_spm(signal, directory, *, formats=None):
                 "nirs_data": data,
                 "time": time[:, None],
                 "task": task[:, None],
-                **{key: getattr(signal, name)[:, None]
-                   for name, key in (("flags", "record_flags"), ("marks", "mark_count"), ("errors", "record_errors"))
-                   if getattr(signal, name) is not None},
+                **{
+                    key: getattr(signal, name)[:, None]
+                    for name, key in (("flags", "record_flags"), ("marks", "mark_count"), ("errors", "record_errors"))
+                    if getattr(signal, name) is not None
+                },
                 "hb_unit": signal.unit,
                 "hb_quantity": signal.metadata["quantity"],
             },

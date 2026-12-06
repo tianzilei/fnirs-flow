@@ -16,9 +16,7 @@ def test_environment_paths_stay_within_cache_root(tmp_path):
     manager = EnvironmentManager(cache_root=tmp_path)
 
     assert manager.get_environment_path("mne-nirs-1.0", "1.0.0") == tmp_path / "mne-nirs-1.0" / "1.0.0"
-    assert manager.get_quarantine_path("mne-nirs-1.0", "1.0.0") == (
-        tmp_path / ".quarantine" / "mne-nirs-1.0" / "1.0.0"
-    )
+    assert manager.get_quarantine_path("mne-nirs-1.0", "1.0.0") == (tmp_path / ".quarantine" / "mne-nirs-1.0" / "1.0.0")
 
 
 @pytest.mark.parametrize(

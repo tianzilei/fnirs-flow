@@ -246,7 +246,7 @@ def convert_flow_to_analyzir(
     if data_path:
         script.data_load_cmd = f'data <- load("{data_path}")'
     else:
-        script.data_load_cmd = "# TODO: Set data path\ndata <- load(\"your_data.snirf\")"
+        script.data_load_cmd = '# TODO: Set data path\ndata <- load("your_data.snirf")'
 
     for atom in flow_atoms:
         atom_type = atom.get("atom_type") or atom.get("type", "")
@@ -283,7 +283,7 @@ def convert_flow_to_analyzir(
     # Output commands
     if output_dir:
         script.output_cmds = [
-            f'# Save results to {output_dir}',
+            f"# Save results to {output_dir}",
             f'dir.create("{output_dir}", showWarnings = FALSE, recursive = TRUE)',
             f'save(data, file = file.path("{output_dir}", "analyzir_result.RData"))',
         ]

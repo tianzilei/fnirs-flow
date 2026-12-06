@@ -154,7 +154,7 @@ class TestPackageVerifier:
             zf.writestr("plan.json", "{}")
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", UserWarning)
-                zf.writestr("plan.json", "{\"duplicate\": true}")
+                zf.writestr("plan.json", '{"duplicate": true}')
             zf.writestr("manifest.json", json.dumps({"schema_version": "1.0.0", "files": {}}))
 
         result = verify_package(pkg_path)
@@ -204,13 +204,9 @@ class TestPackageVerifier:
         result = verify_package(pkg_path)
 
         assert not result.valid
-        assert result.errors == [
-            "Machine-local absolute path in data_manifest.json: $.local_root"
-        ]
+        assert result.errors == ["Machine-local absolute path in data_manifest.json: $.local_root"]
 
-    def test_verify_and_print_uses_ascii_status_labels(
-        self, tmp_path: Path, capsys
-    ) -> None:
+    def test_verify_and_print_uses_ascii_status_labels(self, tmp_path: Path, capsys) -> None:
         exit_code = verify_and_print(tmp_path / "missing.fnirsflow.zip")
 
         output = capsys.readouterr().out
@@ -221,9 +217,11 @@ class TestPackageVerifier:
     def _compute_hash(self, data: dict) -> str:
         """Compute hash of JSON data."""
         import hashlib
+
         return hashlib.sha256(json.dumps(data).encode()).hexdigest()
 
     def _compute_hash_bytes(self, data: bytes) -> str:
         """Compute hash of bytes."""
         import hashlib
+
         return hashlib.sha256(data).hexdigest()

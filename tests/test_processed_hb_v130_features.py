@@ -195,9 +195,10 @@ def test_freeze_identity_changes_for_every_frozen_input(tmp_path, changed):
         mapping.write_text("channel\nch2\n", encoding="utf-8")
     second = freeze("2.0" if changed == "software" else "1.0")
     assert first != second
-    assert json.loads(first.read_text(encoding="utf-8"))["freeze_identity_sha256"] != json.loads(
-        second.read_text(encoding="utf-8")
-    )["freeze_identity_sha256"]
+    assert (
+        json.loads(first.read_text(encoding="utf-8"))["freeze_identity_sha256"]
+        != json.loads(second.read_text(encoding="utf-8"))["freeze_identity_sha256"]
+    )
 
 
 def test_nonfinite_samples_can_pass_when_valid_fraction_meets_threshold():

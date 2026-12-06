@@ -103,6 +103,7 @@ class DependencyProfile(BaseModel):
     probe_module: str
     probe_callable: str | None = None
 
+
 # ============================================================================
 # Resolution Models
 # ============================================================================
@@ -212,10 +213,7 @@ class DependencyPlan(BaseModel):
         # Build reverse index: profile_id -> atom_ids
         for profile_id, atom_ids in self.affected_atoms.items():
             # Find blocked requirements for this profile
-            blocked = [
-                r for r in self.blocked_requirements()
-                if r.profile_id == profile_id
-            ]
+            blocked = [r for r in self.blocked_requirements() if r.profile_id == profile_id]
 
             if not blocked:
                 continue
@@ -250,9 +248,7 @@ class DependencyPlan(BaseModel):
             # Summary line
             if blocked:
                 status_desc = ", ".join(set(r.status.value for r in blocked))
-                lines.append(
-                    f"Dependency profile `{profile_name}` status: {status_desc}."
-                )
+                lines.append(f"Dependency profile `{profile_name}` status: {status_desc}.")
 
         # Next steps
         if self.requires_user_approval:
@@ -264,9 +260,7 @@ class DependencyPlan(BaseModel):
             )
         else:
             lines.append("")
-            lines.append(
-                "Check the dependency plan for details, or replace the affected MethodAtom implementations."
-            )
+            lines.append("Check the dependency plan for details, or replace the affected MethodAtom implementations.")
 
         return "\n".join(lines)
 

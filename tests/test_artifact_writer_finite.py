@@ -38,9 +38,7 @@ def test_non_finite_values_are_rejected_before_writing(tmp_path, row):
 
 
 def test_finite_rows_are_written_as_strict_json(tmp_path):
-    run_result = _run_result(
-        [{"subject": "sub-01", "beta": 0.5, "metadata": {"weights": [0.1, 0.2]}}]
-    )
+    run_result = _run_result([{"subject": "sub-01", "beta": 0.5, "metadata": {"weights": [0.1, 0.2]}}])
 
     write_run_result_tables(run_result, tmp_path)
 

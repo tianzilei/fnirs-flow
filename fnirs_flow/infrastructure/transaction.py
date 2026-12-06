@@ -30,6 +30,7 @@ class ProjectStoreProtocol(Protocol):
 
     def unregister_transaction(self, project_id: str) -> None: ...
 
+
 logger = logging.getLogger(__name__)
 
 
@@ -249,9 +250,7 @@ class ProjectTransaction:
         workspace = bundles.workspace_path(self._project_id)
         metadata_path = workspace / "project.json"
         if metadata_path.exists():
-            self._store._projects[self._project_id] = json.loads(
-                metadata_path.read_text(encoding="utf-8")
-            )
+            self._store._projects[self._project_id] = json.loads(metadata_path.read_text(encoding="utf-8"))
 
         self._committed = True
         return cast(dict[str, Any], manifest)
@@ -270,9 +269,7 @@ class ProjectTransaction:
         from fnirs_flow.history.zip_json_store import ZipJsonHistoryStore
 
         if self._expected_head_commit_id is None:
-            raise ProjectTransactionError(
-                "Cannot check HEAD: no expected commit ID set"
-            )
+            raise ProjectTransactionError("Cannot check HEAD: no expected commit ID set")
         workspace = self._store._bundles.workspace_path(self._project_id)
         store = ZipJsonHistoryStore(workspace)
         if not store.is_initialized():

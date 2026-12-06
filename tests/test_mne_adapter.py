@@ -190,9 +190,7 @@ class TestMneNirsStepsMocked:
         raw = MagicMock()
         raw.get_data.return_value = np.arange(80, dtype=float).reshape(2, 40)
         design = {
-            "design_matrix": np.column_stack(
-                [np.linspace(0, 1, 40), np.linspace(1, 0, 40), np.ones(40)]
-            ),
+            "design_matrix": np.column_stack([np.linspace(0, 1, 40), np.linspace(1, 0, 40), np.ones(40)]),
             "conditions": ["Left", "Right"],
             "regressor_names": ["Left", "Right", "constant"],
         }

@@ -16,8 +16,7 @@ from fnirs_flow.history.zip_json_store import ZipJsonHistoryStore
 def test_missing_field_count_exact_for_non_integral_fraction():
     auditor = InclusionAuditor()
     subjects = [
-        SubjectDemographics(subject_id=f"s{index}", fields={"age": 20 + index, "sex": "male"})
-        for index in range(9)
+        SubjectDemographics(subject_id=f"s{index}", fields={"age": 20 + index, "sex": "male"}) for index in range(9)
     ]
     subjects.append(SubjectDemographics(subject_id="s9", fields={"sex": "male"}))
 

@@ -34,9 +34,7 @@ class MemoryHistoryStore:
         if self._state is None:
             raise HistoryNotInitialized("History has not been initialized")
         if int(self._state.revision) != int(state.revision):
-            raise BranchHeadConflict(
-                "History state changed concurrently; reload before saving"
-            )
+            raise BranchHeadConflict("History state changed concurrently; reload before saving")
         updated = state.model_copy(deep=True)
         updated.revision = int(state.revision) + 1
         self._state = updated

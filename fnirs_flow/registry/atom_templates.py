@@ -56,11 +56,9 @@ def _merge_compatible_operation_templates(
         # Different port contracts or executable defaults are distinct atoms,
         # even when they share an operation name. They must remain selectable
         # separately and are only linked through the operation alias.
-        if (
-            [port.model_dump(mode="json", by_alias=True) for port in canonical.ports]
-            != [port.model_dump(mode="json", by_alias=True) for port in template.ports]
-            or canonical.default_config != template.default_config
-        ):
+        if [port.model_dump(mode="json", by_alias=True) for port in canonical.ports] != [
+            port.model_dump(mode="json", by_alias=True) for port in template.ports
+        ] or canonical.default_config != template.default_config:
             consolidated.append(template)
             continue
         # Preserve a complete definition snapshot for evidence/audit views.
@@ -103,8 +101,7 @@ def refresh_method_atom_templates(
             local_errors = list(local_discovery.errors)
         local_templates: list[MethodAtomTemplate] = []
         reserved_ids = {
-            template.template_id
-            for template in [*HANDWRITTEN_ATOM_TEMPLATES, *LITERATURE_METHOD_ATOM_TEMPLATES]
+            template.template_id for template in [*HANDWRITTEN_ATOM_TEMPLATES, *LITERATURE_METHOD_ATOM_TEMPLATES]
         }
         for template in local_discovery.templates:
             if template.template_id in reserved_ids:

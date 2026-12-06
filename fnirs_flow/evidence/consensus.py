@@ -68,11 +68,13 @@ def decide_consensus(
     if outcome is AdmissionOutcome.ADMITTED:
         fingerprint = hashlib.sha256(canonical_json_bytes(normalized_critical_fields(a))).hexdigest()
     return ConsensusDecision(
-        admission_run_id=admission_run_id, outcome=outcome,
+        admission_run_id=admission_run_id,
+        outcome=outcome,
         reason_codes=tuple(sorted(set(reasons))) or ("all_automated_admission_gates_passed",),
         proposal_ids=(a.proposal_id, b.proposal_id),
         deterministic_verification_ids=(
-            deterministic_a.verification_run_id, deterministic_b.verification_run_id,
+            deterministic_a.verification_run_id,
+            deterministic_b.verification_run_id,
         ),
         semantic_verification_id=semantic.verification_run_id,
         claim_fingerprint=fingerprint,

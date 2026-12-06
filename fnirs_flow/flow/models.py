@@ -134,6 +134,7 @@ class FlowGraph(BaseModel):
     data_semantics: DataSemantics = Field(default_factory=DataSemantics)
     solver: SolverContract = Field(default_factory=SolverContract)
     processed_hb: dict[str, Any] = Field(default_factory=dict)
+
     @property
     def nodes(self) -> list[FlowAtom]:
         """Deprecated read-only alias for source compatibility."""

@@ -178,9 +178,7 @@ class ExecutionJobManager:
         try:
             from fnirs_flow.api.transaction import ProjectTransaction
 
-            with ProjectTransaction(
-                self.store, project_id, reason=f"execute_{attempt_id}"
-            ) as tx:
+            with ProjectTransaction(self.store, project_id, reason=f"execute_{attempt_id}") as tx:
                 result = self.runner(
                     self.store,
                     project_id,

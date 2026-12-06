@@ -85,9 +85,7 @@ def _bids_label(field: str, value: Any) -> str:
     """Validate a BIDS entity label before it becomes part of a path."""
     text = str(value)
     if not _BIDS_LABEL.fullmatch(text):
-        raise ValueError(
-            f"Invalid BIDS {field} label {value!r}: labels may contain only letters and digits"
-        )
+        raise ValueError(f"Invalid BIDS {field} label {value!r}: labels may contain only letters and digits")
     return text
 
 
@@ -131,7 +129,7 @@ def normalize_entity_labels(field: str, labels: list[str] | None) -> list[str]:
     normalized = []
     for label in labels or []:
         value = str(label)
-        normalized.append(value[len(prefix):] if prefix and value.startswith(prefix) else value)
+        normalized.append(value[len(prefix) :] if prefix and value.startswith(prefix) else value)
     return normalized
 
 

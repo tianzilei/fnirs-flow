@@ -56,6 +56,5 @@ def assert_atom_security(payload: dict[str, Any]) -> None:
     ]
     if blocked:
         raise ValueError(
-            "QUARANTINED_ATOMS: explicitly review and trust these atoms before execution: "
-            + ", ".join(blocked)
+            "QUARANTINED_ATOMS: explicitly review and trust these atoms before execution: " + ", ".join(blocked)
         )

@@ -18,9 +18,7 @@ from fnirs_flow.execution.run_executor import RunExecutor
 
 def test_execution_dag_security_gate_blocks_quarantined_atom():
     with pytest.raises(ValueError, match="QUARANTINED_ATOMS.*local-1"):
-        assert_atom_security(
-            {"atoms": [{"atom_id": "local-1", "security_status": "quarantined"}]}
-        )
+        assert_atom_security({"atoms": [{"atom_id": "local-1", "security_status": "quarantined"}]})
 
 
 def test_execution_dag_security_gate_allows_trusted_atom():
@@ -185,12 +183,14 @@ def test_edge_dependency_resolver_uses_actual_predecessor_and_rejects_ambiguity(
 
 
 def test_execution_dag_accepts_legacy_nodes_but_serializes_atoms_only():
-    dag = ExecutionDag.model_validate(normalize_execution_dag_payload(
-        {
-            "flow_id": "legacy",
-            "nodes": [{"step_id": "a", "node_type": "read_run"}],
-        }
-    ))
+    dag = ExecutionDag.model_validate(
+        normalize_execution_dag_payload(
+            {
+                "flow_id": "legacy",
+                "nodes": [{"step_id": "a", "node_type": "read_run"}],
+            }
+        )
+    )
     dumped = dag.model_dump()
     assert [atom.atom_id for atom in dag.atoms] == ["a"]
     assert "nodes" not in dumped

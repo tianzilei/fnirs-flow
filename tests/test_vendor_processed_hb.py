@@ -34,9 +34,7 @@ def _write(
     if end_time is not None:
         header += f"End Time(sec)={end_time}\n"
     path.write_text(
-        header + condition_block + "\t".join(fields) + "\n"
-        + "\n".join(rows)
-        + "\n",
+        header + condition_block + "\t".join(fields) + "\n" + "\n".join(rows) + "\n",
         encoding="utf-8",
     )
 
@@ -84,9 +82,11 @@ def test_header_point_and_end_time_mismatches_are_audited(tmp_path):
     [
         (lambda text: text.replace("\tCH1 deoxyHb", ""), "missing HbO/HbR"),
         (
-            lambda text: text.replace("CH1 oxyHb", "CH0 oxyHb")
-            .replace("CH1 deoxyHb", "CH0 deoxyHb")
-            .replace("CH1 totalHb", "CH0 totalHb"),
+            lambda text: (
+                text.replace("CH1 oxyHb", "CH0 oxyHb")
+                .replace("CH1 deoxyHb", "CH0 deoxyHb")
+                .replace("CH1 totalHb", "CH0 totalHb")
+            ),
             "start at 1 and be contiguous",
         ),
         (lambda text: text.replace("\t3\t4\t7\n", "\t3\t4\n", 1), "columns; expected"),
@@ -145,12 +145,7 @@ def test_gain_only_condition_is_not_mislabeled_as_voltage(tmp_path):
     path = tmp_path / "gain_RE.TXT"
     _write(
         path,
-        condition_block=(
-            "[Condition-1]\n"
-            "Gain(X1,X4,X16,X64)\n"
-            "R1,R2,R3\n"
-            "1,4,16\n"
-        ),
+        condition_block=("[Condition-1]\nGain(X1,X4,X16,X64)\nR1,R2,R3\n1,4,16\n"),
     )
     recording, _qc = parse_vendor_processed_hb(path)
     metadata = recording.header.sections["Parsed Condition Metadata"]
@@ -161,14 +156,7 @@ def test_voltage_and_gain_conditions_remain_separate(tmp_path):
     path = tmp_path / "conditions_RE.TXT"
     _write(
         path,
-        condition_block=(
-            "[Condition-1]\n"
-            "R1,R2,R3\n"
-            "606,596,1000\n"
-            "Gain(X1,X4,X16,X64)\n"
-            "R1,R2,R3\n"
-            "1,4,16\n"
-        ),
+        condition_block=("[Condition-1]\nR1,R2,R3\n606,596,1000\nGain(X1,X4,X16,X64)\nR1,R2,R3\n1,4,16\n"),
     )
     recording, _qc = parse_vendor_processed_hb(path)
     metadata = recording.header.sections["Parsed Condition Metadata"]
@@ -186,10 +174,7 @@ def test_conflicting_repeated_condition_rows_fail_closed(tmp_path):
     path = tmp_path / "ambiguous_condition_RE.TXT"
     _write(
         path,
-        condition_block=(
-            "[Condition-1]\nR1,R2,R3\n606,596,1000\n"
-            "[Condition-2]\nR1,R2,R3\n600,590,990\n"
-        ),
+        condition_block=("[Condition-1]\nR1,R2,R3\n606,596,1000\n[Condition-2]\nR1,R2,R3\n600,590,990\n"),
     )
     with pytest.raises(ProcessedHbParseError, match="ambiguous repeated Shimadzu voltage"):
         parse_vendor_processed_hb(path)

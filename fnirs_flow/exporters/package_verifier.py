@@ -170,23 +170,29 @@ def _get_required_files(profile: str) -> list[str]:
 
     # Profile-specific requirements
     if profile == "reproducibility_package":
-        required.extend([
-            "execution_dag.json",
-            "adapter_manifest.json",
-            "risk_register.json",
-            "reproducibility_manifest.json",
-        ])
+        required.extend(
+            [
+                "execution_dag.json",
+                "adapter_manifest.json",
+                "risk_register.json",
+                "reproducibility_manifest.json",
+            ]
+        )
     elif profile == "reviewer_package":
-        required.extend([
-            "execution_dag.json",
-            "adapter_manifest.json",
-            "risk_register.json",
-            "reproducibility_manifest.json",
-        ])
+        required.extend(
+            [
+                "execution_dag.json",
+                "adapter_manifest.json",
+                "risk_register.json",
+                "reproducibility_manifest.json",
+            ]
+        )
     elif profile == "submission_package":
-        required.extend([
-            "risk_register.json",
-        ])
+        required.extend(
+            [
+                "risk_register.json",
+            ]
+        )
 
     return required
 
@@ -199,11 +205,7 @@ def _is_safe_member_path(name: str) -> bool:
     path = PurePosixPath(name.rstrip("/"))
     if is_macos_metadata_path(path):
         return False
-    return (
-        not path.is_absolute()
-        and bool(path.parts)
-        and not any(part in {"", ".", ".."} for part in path.parts)
-    )
+    return not path.is_absolute() and bool(path.parts) and not any(part in {"", ".", ".."} for part in path.parts)
 
 
 def _validate_archive_bounds(zf: zipfile.ZipFile, result: VerificationResult) -> bool:

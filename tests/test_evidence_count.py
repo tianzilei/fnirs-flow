@@ -2,9 +2,18 @@ from fnirs_flow.recommendation.evidence_count import CountEvidence, rank_by_evid
 
 
 def _e(eid, candidate, study, direction="supports", level="verbatim"):
-    return CountEvidence(eid, candidate, study_id=study, direction=direction,
-                         source_content_level="full_text", evidence_level=level,
-                         source_valid=True, has_locator=True, has_claim=True, has_target=True)
+    return CountEvidence(
+        eid,
+        candidate,
+        study_id=study,
+        direction=direction,
+        source_content_level="full_text",
+        evidence_level=level,
+        source_valid=True,
+        has_locator=True,
+        has_claim=True,
+        has_target=True,
+    )
 
 
 def test_counts_independent_studies_once_and_exposes_conflict() -> None:

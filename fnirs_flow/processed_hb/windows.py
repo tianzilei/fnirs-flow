@@ -454,13 +454,7 @@ def extract_processed_hb_channel_window_features(
                             values[f] = float(np.polyfit(t, x, 1)[0]) if len(x) > 1 and np.ptp(t) > 0 else float("nan")
                         elif f == "auc_abs_signal":
                             values[f] = (
-                                float(
-                                    np.sum(
-                                        np.diff(t)
-                                        * (np.abs(x[:-1]) + np.abs(x[1:]))
-                                        * 0.5
-                                    )
-                                )
+                                float(np.sum(np.diff(t) * (np.abs(x[:-1]) + np.abs(x[1:])) * 0.5))
                                 if len(x) > 1
                                 else 0.0
                             )

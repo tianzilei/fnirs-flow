@@ -200,8 +200,7 @@ def _columns(rows: list[dict[str, Any]], fieldnames: list[str]) -> list[TableCol
                 missing_count=sum(1 for value in values if value == ""),
                 unique_count=len({str(value) for value in values if value != ""}),
                 possible_sensitive=(
-                    lowered in SENSITIVE_NAME_HINTS
-                    or any(hint in lowered for hint in SENSITIVE_NAME_HINTS)
+                    lowered in SENSITIVE_NAME_HINTS or any(hint in lowered for hint in SENSITIVE_NAME_HINTS)
                 ),
             )
         )
@@ -229,23 +228,17 @@ def read_participant_table(
         raise ValueError(f"Participant table must be one of: {allowed}")
     size_bytes = table_path.stat().st_size
     if size_bytes > max_bytes:
-        raise ValueError(
-            f"Participant table is too large ({size_bytes} bytes, max {max_bytes} bytes)"
-        )
+        raise ValueError(f"Participant table is too large ({size_bytes} bytes, max {max_bytes} bytes)")
     actual_delimiter = detect_delimiter(table_path, encoding=encoding, requested=delimiter)
     with table_path.open(newline="", encoding=encoding) as stream:
         reader = csv.DictReader(stream, delimiter=actual_delimiter)
         fieldnames = list(reader.fieldnames or [])
         if len(fieldnames) > max_columns:
-            raise ValueError(
-                f"Participant table has too many columns ({len(fieldnames)}, max {max_columns})"
-            )
+            raise ValueError(f"Participant table has too many columns ({len(fieldnames)}, max {max_columns})")
         rows = []
         for index, row in enumerate(reader, start=1):
             if index > max_rows:
-                raise ValueError(
-                    f"Participant table has too many rows (max {max_rows})"
-                )
+                raise ValueError(f"Participant table has too many rows (max {max_rows})")
             rows.append({key: _coerce_cell(value or "") for key, value in row.items()})
 
     roles = column_role_map or ColumnRoleMap(id_column=id_column, include_column=include_column)
@@ -257,9 +250,7 @@ def read_participant_table(
         encoding=encoding,
         delimiter="tab" if actual_delimiter == "\t" else actual_delimiter,
         size_bytes=size_bytes,
-        modified_at=datetime.fromtimestamp(
-            table_path.stat().st_mtime, timezone.utc
-        ).isoformat(),
+        modified_at=datetime.fromtimestamp(table_path.stat().st_mtime, timezone.utc).isoformat(),
     )
     model = ObservationTable if table_kind == "observation" else ParticipantTable
     return model(
@@ -432,16 +423,11 @@ def join_participant_metadata(
             annotated.append(row)
         elif _is_included(metadata, roles.include_column):
             annotated.append({**row, **metadata, "participant_id": participant_id})
-    result_ids = {
-        (str(row.get(subject_column, row.get("participant_id", ""))).strip())
-        for row in subject_rows
-    }
+    result_ids = {(str(row.get(subject_column, row.get("participant_id", ""))).strip()) for row in subject_rows}
     normalized_result_ids = {item if item.startswith("sub-") else f"sub-{item}" for item in result_ids if item}
     metadata_ids = set(metadata_by_id)
     excluded = [
-        participant_id
-        for participant_id, row in metadata_by_id.items()
-        if not _is_included(row, roles.include_column)
+        participant_id for participant_id, row in metadata_by_id.items() if not _is_included(row, roles.include_column)
     ]
     return {
         "annotated_rows": annotated,

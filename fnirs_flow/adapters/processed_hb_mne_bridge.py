@@ -3,6 +3,7 @@
 This module does not infer events and never replaces the delivered native
 timestamps. It creates a separate runtime view after all thresholds pass.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass

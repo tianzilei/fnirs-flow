@@ -40,7 +40,7 @@ class ProgressBuffer:
             enriched = {"project_id": project_id, "attempt_id": attempt_id, "sequence": sequence, **event}
             self.events.setdefault(project_id, []).append(enriched)
             if len(self.events[project_id]) > self.limit:
-                self.events[project_id] = self.events[project_id][-self.limit:]
+                self.events[project_id] = self.events[project_id][-self.limit :]
             if len(self.events) > _MAX_PROJECTS:
                 oldest = next(iter(self.events))
                 del self.events[oldest]

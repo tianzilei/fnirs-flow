@@ -91,8 +91,7 @@ def rank_by_evidence_count(
         current = grouped[item.candidate_id][item.direction].get(cluster)
         weight = _SOURCE_WEIGHT.get(item.source_content_level, 0.1) * _LEVEL_WEIGHT[item.evidence_level]
         current_weight = (
-            _SOURCE_WEIGHT.get(current.source_content_level, 0.1)
-            * _LEVEL_WEIGHT.get(current.evidence_level, 0.0)
+            _SOURCE_WEIGHT.get(current.source_content_level, 0.1) * _LEVEL_WEIGHT.get(current.evidence_level, 0.0)
             if current
             else -1.0
         )
@@ -104,12 +103,10 @@ def rank_by_evidence_count(
         supports = grouped[candidate_id].get("supports", {})
         opposes = grouped[candidate_id].get("opposes", {})
         sw = sum(
-            _SOURCE_WEIGHT.get(x.source_content_level, 0.1) * _LEVEL_WEIGHT[x.evidence_level]
-            for x in supports.values()
+            _SOURCE_WEIGHT.get(x.source_content_level, 0.1) * _LEVEL_WEIGHT[x.evidence_level] for x in supports.values()
         )
         ow = sum(
-            _SOURCE_WEIGHT.get(x.source_content_level, 0.1) * _LEVEL_WEIGHT[x.evidence_level]
-            for x in opposes.values()
+            _SOURCE_WEIGHT.get(x.source_content_level, 0.1) * _LEVEL_WEIGHT[x.evidence_level] for x in opposes.values()
         )
         clusters = tuple(sorted(set(supports) | set(opposes)))
         # A candidate with no eligible evidence has no estimable score.  Keep

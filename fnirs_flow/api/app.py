@@ -87,9 +87,7 @@ app.state.store_provider = lambda: get_store()
 app.state.service_provider = lambda: get_project_service()
 app.state.job_manager_provider = lambda: get_job_manager()
 app.state.validation_provider = lambda store, project_id: validate_project_execution(store, project_id)
-app.state.path_resolver = lambda value, project_id, label: _resolve_allowed_local_file(
-    value, project_id, label=label
-)
+app.state.path_resolver = lambda value, project_id, label: _resolve_allowed_local_file(value, project_id, label=label)
 app.include_router(registry_router)
 app.include_router(progress_router)
 app.include_router(diagnostics_router)

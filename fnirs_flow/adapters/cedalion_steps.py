@@ -50,17 +50,13 @@ def read_snirf(filepath: str, recording_index: int | None = None) -> Any:
         recordings = cedalion.io.read_snirf(filepath)
         if recording_index is None:
             if len(recordings) != 1:
-                raise ValueError(
-                    f"SNIRF file contains {len(recordings)} recordings; "
-                    "set recording_index explicitly"
-                )
+                raise ValueError(f"SNIRF file contains {len(recordings)} recordings; set recording_index explicitly")
             recording_index = 0
         try:
             return recordings[recording_index]
         except IndexError as exc:
             raise IndexError(
-                f"recording_index={recording_index} is out of range for "
-                f"{len(recordings)} recordings"
+                f"recording_index={recording_index} is out of range for {len(recordings)} recordings"
             ) from exc
     except ImportError:
         raise ImportError("Cedalion is required. Install with: pip install cedalion") from None
@@ -92,8 +88,7 @@ def intensity_to_od(
         if nonpositive_count:
             if nonpositive_policy == "raise":
                 raise ValueError(
-                    f"{nonpositive_count} non-positive intensity samples cannot be "
-                    "converted to optical density"
+                    f"{nonpositive_count} non-positive intensity samples cannot be converted to optical density"
                 )
             amplitudes = amplitudes.where(amplitudes > 0)
 
@@ -135,9 +130,7 @@ def od_to_concentration(
         elif isinstance(ppf, Sequence) and not isinstance(ppf, (str, bytes)):
             dpf_values = [float(value) for value in ppf]
             if len(dpf_values) != len(wavelengths):
-                raise ValueError(
-                    "ppf sequence length must match the number of wavelengths"
-                )
+                raise ValueError("ppf sequence length must match the number of wavelengths")
         else:
             dpf_values = [float(ppf)] * len(wavelengths)
 
@@ -284,6 +277,7 @@ def get_extinction_coefficients(wavelengths: list[float], spectrum: str = "prahl
     """
     try:
         import cedalion.nirs.common
+
         return cedalion.nirs.common.get_extinction_coefficients(spectrum, wavelengths)
     except ImportError:
         raise ImportError("Cedalion is required. Install with: pip install cedalion") from None
@@ -302,6 +296,7 @@ def compute_channel_distances(amplitudes: Any, geo3d: Any) -> Any:
     """
     try:
         import cedalion.nirs.common
+
         return cedalion.nirs.common.channel_distances(amplitudes, geo3d)
     except ImportError:
         raise ImportError("Cedalion is required. Install with: pip install cedalion") from None
@@ -335,8 +330,9 @@ def split_long_short_channels(amplitudes: Any, geo3d: Any, threshold_mm: float =
         raise RuntimeError(f"Failed to split channels: {e}") from e
 
 
-def create_head_model(segmentation_dir: str, mask_files: dict[str, str] | None = None,
-                      landmarks_file: str | None = None, **kwargs) -> Any:
+def create_head_model(
+    segmentation_dir: str, mask_files: dict[str, str] | None = None, landmarks_file: str | None = None, **kwargs
+) -> Any:
     """Create a two-surface head model from segmentation masks.
 
     Args:
@@ -350,9 +346,8 @@ def create_head_model(segmentation_dir: str, mask_files: dict[str, str] | None =
     """
     try:
         from cedalion.dot.head_model import TwoSurfaceHeadModel
-        return TwoSurfaceHeadModel.from_segmentation(
-            segmentation_dir, mask_files, landmarks_file, **kwargs
-        )
+
+        return TwoSurfaceHeadModel.from_segmentation(segmentation_dir, mask_files, landmarks_file, **kwargs)
     except ImportError:
         raise ImportError("Cedalion is required. Install with: pip install cedalion") from None
     except Exception as e:
@@ -371,8 +366,16 @@ def get_tissue_properties(segmentation_masks: Any, wavelengths: list[float]) -> 
         raise RuntimeError(f"Failed to get tissue properties: {e}") from e
 
 
-def run_forward_model(head_model: Any, geo3d: Any, measurement_list: Any,
-                      n_photons: int = 1000000, method: str = "MCX", *, fluence_path: str, **kwargs) -> Any:
+def run_forward_model(
+    head_model: Any,
+    geo3d: Any,
+    measurement_list: Any,
+    n_photons: int = 1000000,
+    method: str = "MCX",
+    *,
+    fluence_path: str,
+    **kwargs,
+) -> Any:
     """Run forward model simulation for light transport.
 
     Args:
@@ -389,6 +392,7 @@ def run_forward_model(head_model: Any, geo3d: Any, measurement_list: Any,
     """
     try:
         from cedalion.dot.forward_model import ForwardModel
+
         if method.upper() not in {"MCX", "NIRFASTER"}:
             raise ValueError("Forward method must be MCX or NIRFASTer")
         fm = ForwardModel(head_model, geo3d, measurement_list, log_file=kwargs.pop("log_file", None))
@@ -403,8 +407,14 @@ def run_forward_model(head_model: Any, geo3d: Any, measurement_list: Any,
         raise RuntimeError(f"Failed to run forward model: {e}") from e
 
 
-def reconstruct_image(sensitivity: Any, od_data: Any, method: str = "Tikhonov",
-                      alpha_meas: float = 0.001, alpha_spatial: float = 0.01, **kwargs) -> Any:
+def reconstruct_image(
+    sensitivity: Any,
+    od_data: Any,
+    method: str = "Tikhonov",
+    alpha_meas: float = 0.001,
+    alpha_spatial: float = 0.01,
+    **kwargs,
+) -> Any:
     """Perform DOT image reconstruction.
 
     Args:
@@ -420,6 +430,7 @@ def reconstruct_image(sensitivity: Any, od_data: Any, method: str = "Tikhonov",
     """
     try:
         from cedalion.dot.image_recon import ImageRecon
+
         if method not in {"Tikhonov", "SBF_gaussians"}:
             raise ValueError("Reconstruction method must be Tikhonov or SBF_gaussians")
         if method == "SBF_gaussians" and kwargs.get("spatial_basis_functions") is None:
@@ -432,8 +443,9 @@ def reconstruct_image(sensitivity: Any, od_data: Any, method: str = "Tikhonov",
         raise RuntimeError(f"Failed to reconstruct image: {e}") from e
 
 
-def spoc_decomposition(fnirs_data: Any, target_signal: Any, n_components: int = 5,
-                       method: str = "spoc", **kwargs) -> Any:
+def spoc_decomposition(
+    fnirs_data: Any, target_signal: Any, n_components: int = 5, method: str = "spoc", **kwargs
+) -> Any:
     """Perform SpOC (Spatial Patterns of Covariance) decomposition.
 
     Args:
@@ -459,8 +471,7 @@ def spoc_decomposition(fnirs_data: Any, target_signal: Any, n_components: int = 
         raise RuntimeError(f"Failed to perform SpOC decomposition: {e}") from e
 
 
-def ica_decomposition(fnirs_data: Any, method: str = "EBM", n_components: int | None = None,
-                      **kwargs) -> Any:
+def ica_decomposition(fnirs_data: Any, method: str = "EBM", n_components: int | None = None, **kwargs) -> Any:
     """Perform ICA-based signal decomposition.
 
     Args:
@@ -489,8 +500,9 @@ def ica_decomposition(fnirs_data: Any, method: str = "EBM", n_components: int | 
         raise RuntimeError(f"Failed to perform ICA decomposition: {e}") from e
 
 
-def multimodal_decomposition(fnirs_data: Any, auxiliary_data: Any, method: str = "MSPoC",
-                             n_components: int | None = None, **kwargs) -> Any:
+def multimodal_decomposition(
+    fnirs_data: Any, auxiliary_data: Any, method: str = "MSPoC", n_components: int | None = None, **kwargs
+) -> Any:
     """Perform multimodal signal decomposition.
 
     Args:
@@ -526,9 +538,9 @@ def multimodal_decomposition(fnirs_data: Any, auxiliary_data: Any, method: str =
         raise RuntimeError(f"Failed to perform multimodal decomposition: {e}") from e
 
 
-def generate_synthetic_hrf(brain_surface: Any, seed_vertices: list[int],
-                           spatial_scale_cm: float = 1.0, intensity_uM: float = 1.0,
-                           **kwargs) -> Any:
+def generate_synthetic_hrf(
+    brain_surface: Any, seed_vertices: list[int], spatial_scale_cm: float = 1.0, intensity_uM: float = 1.0, **kwargs
+) -> Any:
     """Generate synthetic hemodynamic response functions.
 
     Args:
@@ -544,11 +556,13 @@ def generate_synthetic_hrf(brain_surface: Any, seed_vertices: list[int],
     try:
         from cedalion import units
         from cedalion.sim.synthetic_hrf import build_spatial_activation
+
         activation = build_spatial_activation(
-            brain_surface, seed_vertices,
+            brain_surface,
+            seed_vertices,
             spatial_scale=spatial_scale_cm * units.cm,
             intensity_scale=intensity_uM * units.micromolar,
-            **kwargs
+            **kwargs,
         )
         return activation
     except ImportError:
@@ -557,8 +571,9 @@ def generate_synthetic_hrf(brain_surface: Any, seed_vertices: list[int],
         raise RuntimeError(f"Failed to generate synthetic HRF: {e}") from e
 
 
-def generate_synthetic_artifacts(clean_signal: Any, n_artifacts: int = 5,
-                                 artifact_types: list[str] | None = None, **kwargs) -> Any:
+def generate_synthetic_artifacts(
+    clean_signal: Any, n_artifacts: int = 5, artifact_types: list[str] | None = None, **kwargs
+) -> Any:
     """Generate synthetic motion artifacts in clean signals.
 
     Args:
@@ -609,7 +624,10 @@ def generate_synthetic_artifacts(clean_signal: Any, n_artifacts: int = 5,
                 if kind not in artifact_types:
                     raise ValueError(f"Unknown artifact type {kind}")
                 result.loc[{"channel": selected}] = add_artifact_direct(
-                    result.sel(channel=selected), (onset, duration), generators[kind], scale=scale,
+                    result.sel(channel=selected),
+                    (onset, duration),
+                    generators[kind],
+                    scale=scale,
                 )
             return result
         return add_artifacts(clean_signal, timing, {name: generators[name] for name in artifact_types}, **kwargs)
@@ -619,8 +637,9 @@ def generate_synthetic_artifacts(clean_signal: Any, n_artifacts: int = 5,
         raise RuntimeError(f"Failed to generate synthetic artifacts: {e}") from e
 
 
-def extract_epoch_features(epochs: Any, feature_types: list[str] | None = None,
-                           reltime_slices: dict | None = None) -> Any:
+def extract_epoch_features(
+    epochs: Any, feature_types: list[str] | None = None, reltime_slices: dict | None = None
+) -> Any:
     """Extract features from epoched data for ML.
 
     Args:
@@ -633,6 +652,7 @@ def extract_epoch_features(epochs: Any, feature_types: list[str] | None = None,
     """
     try:
         from cedalion.mlutils.features import epoch_features
+
         if feature_types is None:
             feature_types = ["slope", "mean", "max", "min", "auc"]
         return epoch_features(epochs, feature_types, reltime_slices)
@@ -642,8 +662,7 @@ def extract_epoch_features(epochs: Any, feature_types: list[str] | None = None,
         raise RuntimeError(f"Failed to extract epoch features: {e}") from e
 
 
-def compute_psp(amplitudes: Any, window_length_s: float = 10.0,
-                psp_threshold: float = 0.1, **kwargs) -> Any:
+def compute_psp(amplitudes: Any, window_length_s: float = 10.0, psp_threshold: float = 0.1, **kwargs) -> Any:
     """Compute Peak Spectral Power quality metric.
 
     Args:
@@ -658,6 +677,7 @@ def compute_psp(amplitudes: Any, window_length_s: float = 10.0,
     try:
         from cedalion import units
         from cedalion.sigproc.quality import psp
+
         window_length = window_length_s * units.seconds
         return psp(amplitudes, window_length, psp_threshold, **kwargs)
     except ImportError:
@@ -679,6 +699,7 @@ def motion_correction_spline(ts: Any, t_inc_ch: Any, p: float = 0.99) -> Any:
     """
     try:
         from cedalion.sigproc.motion import spline
+
         return spline(ts, t_inc_ch, p)
     except ImportError:
         raise ImportError("Cedalion is required. Install with: pip install cedalion") from None
@@ -700,6 +721,7 @@ def create_glm_basis_function(basis_type: str = "gamma", **kwargs) -> Any:
     try:
         from cedalion import units
         from cedalion.models.glm.basis_functions import DiracDelta, Gamma, GaussianKernels
+
         parameters = {
             key[:-2] if key.endswith("_s") else key: value * units.s if key.endswith("_s") else value
             for key, value in kwargs.items()
@@ -719,8 +741,9 @@ def create_glm_basis_function(basis_type: str = "gamma", **kwargs) -> Any:
         raise RuntimeError(f"Failed to create basis function: {e}") from e
 
 
-def create_glm_design_matrix(stimulus_df: Any, basis_functions: Any,
-                             drift_order: int | None = 3, *, timeseries: Any, **kwargs) -> Any:
+def create_glm_design_matrix(
+    stimulus_df: Any, basis_functions: Any, drift_order: int | None = 3, *, timeseries: Any, **kwargs
+) -> Any:
     """Create GLM design matrix.
 
     Args:
@@ -746,8 +769,7 @@ def create_glm_design_matrix(stimulus_df: Any, basis_functions: Any,
         raise RuntimeError(f"Failed to create design matrix: {e}") from e
 
 
-def fit_glm(design_matrix: Any, data: Any, method: str = "OLS",
-            confidence_level: float | None = None, **kwargs) -> Any:
+def fit_glm(design_matrix: Any, data: Any, method: str = "OLS", confidence_level: float | None = None, **kwargs) -> Any:
     """Fit GLM model to data.
 
     Args:
@@ -774,8 +796,7 @@ def fit_glm(design_matrix: Any, data: Any, method: str = "OLS",
         raise RuntimeError(f"Failed to fit GLM: {e}") from e
 
 
-def photogrammetry_coregistration(scan_file: str, head_model: Any,
-                                  method: str = "colored_sticker", **kwargs) -> Any:
+def photogrammetry_coregistration(scan_file: str, head_model: Any, method: str = "colored_sticker", **kwargs) -> Any:
     """Perform photogrammetric optode co-registration.
 
     Args:

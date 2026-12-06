@@ -35,9 +35,7 @@ _BLOCKED_CLOSE_RE = re.compile(
 )
 # A zero-width boundary allows the malicious attribute to follow "/" as in
 # <a/onmouseover=...>, which the previous \s+ requirement missed.
-_EVENT_HANDLER_ATTR_RE = re.compile(
-    r"(?<![\w:-])on[a-zA-Z]+\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s\"'=<>`]+)"
-)
+_EVENT_HANDLER_ATTR_RE = re.compile(r"(?<![\w:-])on[a-zA-Z]+\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s\"'=<>`]+)")
 _STYLE_ATTR_RE = re.compile(
     r"(?<![\w:-])style\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s\"'=<>`]+)",
     re.IGNORECASE,

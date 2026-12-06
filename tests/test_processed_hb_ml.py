@@ -68,6 +68,7 @@ def test_inner_folds_and_transforms_are_subject_disjoint_and_fold_local():
         [{"name": "vas_t7", "kind": "target"}],
         [{"name": "future_signal_t8", "kind": "signal", "relative_step": 1}],
         [{"name": "future_qc_t8", "kind": "qc", "relative_step": 1}],
+        [{"name": "hbo_next_window", "relative_step": 1}],
         [{"name": "canary_future", "kind": "feature"}],
         [{"name": "subject_id", "kind": "id"}],
         [{"name": "capture_date", "kind": "date"}],

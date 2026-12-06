@@ -32,50 +32,58 @@ def _source_payload(source_id: str = "S1") -> dict[str, object]:
 
 def test_store_is_versioned_append_only_and_checks_optimistic_version(tmp_path: Path) -> None:
     store = VersionedEvidenceStore(tmp_path / "evidence")
-    first = store.append(EvidenceWrite(
-        object_type=EvidenceObjectType.SOURCE_DOCUMENT,
-        object_id="S1",
-        payload=_source_payload(),
-        actor_id="curator-1",
-        actor_role=EvidenceRole.CURATOR,
-        reason_code=EvidenceReasonCode.CREATED,
-        occurred_at=datetime(2026, 8, 28, tzinfo=timezone.utc),
-    ))
-    assert first.object_version == 1
-    with pytest.raises(ValueError, match="Version conflict"):
-        store.append(EvidenceWrite(
+    first = store.append(
+        EvidenceWrite(
             object_type=EvidenceObjectType.SOURCE_DOCUMENT,
             object_id="S1",
             payload=_source_payload(),
+            actor_id="curator-1",
+            actor_role=EvidenceRole.CURATOR,
+            reason_code=EvidenceReasonCode.CREATED,
+            occurred_at=datetime(2026, 8, 28, tzinfo=timezone.utc),
+        )
+    )
+    assert first.object_version == 1
+    with pytest.raises(ValueError, match="Version conflict"):
+        store.append(
+            EvidenceWrite(
+                object_type=EvidenceObjectType.SOURCE_DOCUMENT,
+                object_id="S1",
+                payload=_source_payload(),
+                actor_id="curator-2",
+                actor_role=EvidenceRole.CURATOR,
+                reason_code=EvidenceReasonCode.CORRECTED,
+            )
+        )
+    revised = dict(_source_payload())
+    revised["title"] = "Corrected title"
+    second = store.append(
+        EvidenceWrite(
+            object_type=EvidenceObjectType.SOURCE_DOCUMENT,
+            object_id="S1",
+            payload=revised,
             actor_id="curator-2",
             actor_role=EvidenceRole.CURATOR,
             reason_code=EvidenceReasonCode.CORRECTED,
-        ))
-    revised = dict(_source_payload())
-    revised["title"] = "Corrected title"
-    second = store.append(EvidenceWrite(
-        object_type=EvidenceObjectType.SOURCE_DOCUMENT,
-        object_id="S1",
-        payload=revised,
-        actor_id="curator-2",
-        actor_role=EvidenceRole.CURATOR,
-        reason_code=EvidenceReasonCode.CORRECTED,
-        expected_version=1,
-    ))
+            expected_version=1,
+        )
+    )
     assert second.object_version == 2
     assert len(store.events()) == 2
 
 
 def test_tombstone_preserves_history_and_snapshot_is_deterministic(tmp_path: Path) -> None:
     store = VersionedEvidenceStore(tmp_path / "evidence")
-    store.append(EvidenceWrite(
-        object_type=EvidenceObjectType.SOURCE_DOCUMENT,
-        object_id="S1",
-        payload=_source_payload(),
-        actor_id="curator",
-        actor_role=EvidenceRole.CURATOR,
-        reason_code=EvidenceReasonCode.CREATED,
-    ))
+    store.append(
+        EvidenceWrite(
+            object_type=EvidenceObjectType.SOURCE_DOCUMENT,
+            object_id="S1",
+            payload=_source_payload(),
+            actor_id="curator",
+            actor_role=EvidenceRole.CURATOR,
+            reason_code=EvidenceReasonCode.CREATED,
+        )
+    )
     first = store.publish_snapshot(input_sha256="a" * 64)
     store.tombstone(
         object_type=EvidenceObjectType.SOURCE_DOCUMENT,
@@ -94,23 +102,27 @@ def test_tombstone_preserves_history_and_snapshot_is_deterministic(tmp_path: Pat
 
 def test_failed_snapshot_keeps_previous_current_snapshot(tmp_path: Path) -> None:
     store = VersionedEvidenceStore(tmp_path / "evidence")
-    store.append(EvidenceWrite(
-        object_type=EvidenceObjectType.SOURCE_DOCUMENT,
-        object_id="S1",
-        payload=_source_payload(),
-        actor_id="curator",
-        actor_role=EvidenceRole.CURATOR,
-        reason_code=EvidenceReasonCode.CREATED,
-    ))
+    store.append(
+        EvidenceWrite(
+            object_type=EvidenceObjectType.SOURCE_DOCUMENT,
+            object_id="S1",
+            payload=_source_payload(),
+            actor_id="curator",
+            actor_role=EvidenceRole.CURATOR,
+            reason_code=EvidenceReasonCode.CREATED,
+        )
+    )
     valid = store.publish_snapshot(input_sha256="a" * 64)
-    store.append(EvidenceWrite(
-        object_type=EvidenceObjectType.SYNTHESIS,
-        object_id="SYN1",
-        payload={"claim_id": "C1"},
-        actor_id="policy",
-        actor_role=EvidenceRole.POLICY_MAINTAINER,
-        reason_code=EvidenceReasonCode.CREATED,
-    ))
+    store.append(
+        EvidenceWrite(
+            object_type=EvidenceObjectType.SYNTHESIS,
+            object_id="SYN1",
+            payload={"claim_id": "C1"},
+            actor_id="policy",
+            actor_role=EvidenceRole.POLICY_MAINTAINER,
+            reason_code=EvidenceReasonCode.CREATED,
+        )
+    )
     rejected = store.publish_snapshot(input_sha256="b" * 64)
     assert rejected.status == "rejected"
     assert store.current_snapshot() == valid
@@ -119,14 +131,16 @@ def test_failed_snapshot_keeps_previous_current_snapshot(tmp_path: Path) -> None
 
 def test_event_hash_chain_detects_tampering(tmp_path: Path) -> None:
     store = VersionedEvidenceStore(tmp_path / "evidence")
-    store.append(EvidenceWrite(
-        object_type=EvidenceObjectType.SOURCE_DOCUMENT,
-        object_id="S1",
-        payload=_source_payload(),
-        actor_id="curator",
-        actor_role=EvidenceRole.CURATOR,
-        reason_code=EvidenceReasonCode.CREATED,
-    ))
+    store.append(
+        EvidenceWrite(
+            object_type=EvidenceObjectType.SOURCE_DOCUMENT,
+            object_id="S1",
+            payload=_source_payload(),
+            actor_id="curator",
+            actor_role=EvidenceRole.CURATOR,
+            reason_code=EvidenceReasonCode.CREATED,
+        )
+    )
     row = json.loads(store.events_path.read_text(encoding="utf-8"))
     row["payload"]["title"] = "tampered"
     store.events_path.write_text(json.dumps(row) + "\n", encoding="utf-8")
@@ -160,27 +174,33 @@ def test_derived_objects_require_lineage_for_snapshot_publication(tmp_path: Path
         created_at=datetime(2026, 8, 28, tzinfo=timezone.utc),
         updated_at=datetime(2026, 8, 28, tzinfo=timezone.utc),
     )
-    store.append(EvidenceWrite(
-        object_type=EvidenceObjectType.EVIDENCE_CLAIM,
-        object_id="C1",
-        payload=claim.model_dump(mode="json"),
-        actor_id="reviewer",
-        actor_role=EvidenceRole.REVIEWER,
-        reason_code=EvidenceReasonCode.REVIEWED,
-    ))
-    store.append(EvidenceWrite(
-        object_type=EvidenceObjectType.SYNTHESIS,
-        object_id="SYN1",
-        payload={"claim_id": "C1"},
-        lineage=(LineageReference(
+    store.append(
+        EvidenceWrite(
             object_type=EvidenceObjectType.EVIDENCE_CLAIM,
             object_id="C1",
-            object_version=1,
-        ),),
-        actor_id="policy",
-        actor_role=EvidenceRole.POLICY_MAINTAINER,
-        reason_code=EvidenceReasonCode.CREATED,
-    ))
+            payload=claim.model_dump(mode="json"),
+            actor_id="reviewer",
+            actor_role=EvidenceRole.REVIEWER,
+            reason_code=EvidenceReasonCode.REVIEWED,
+        )
+    )
+    store.append(
+        EvidenceWrite(
+            object_type=EvidenceObjectType.SYNTHESIS,
+            object_id="SYN1",
+            payload={"claim_id": "C1"},
+            lineage=(
+                LineageReference(
+                    object_type=EvidenceObjectType.EVIDENCE_CLAIM,
+                    object_id="C1",
+                    object_version=1,
+                ),
+            ),
+            actor_id="policy",
+            actor_role=EvidenceRole.POLICY_MAINTAINER,
+            reason_code=EvidenceReasonCode.CREATED,
+        )
+    )
     snapshot = store.publish_snapshot(input_sha256="c" * 64)
     assert snapshot.status == "published"
     assert (store.snapshots_dir / snapshot.snapshot_id / "qa.md").exists()
@@ -188,32 +208,38 @@ def test_derived_objects_require_lineage_for_snapshot_publication(tmp_path: Path
 
 def test_snapshot_rejects_unresolved_lineage(tmp_path: Path) -> None:
     store = VersionedEvidenceStore(tmp_path / "evidence")
-    store.append(EvidenceWrite(
-        object_type=EvidenceObjectType.SYNTHESIS,
-        object_id="SYN1",
-        payload={"claim_id": "missing"},
-        lineage=(LineageReference(
-            object_type=EvidenceObjectType.EVIDENCE_CLAIM,
-            object_id="missing",
-            object_version=1,
-        ),),
-        actor_id="policy",
-        actor_role=EvidenceRole.POLICY_MAINTAINER,
-        reason_code=EvidenceReasonCode.CREATED,
-    ))
+    store.append(
+        EvidenceWrite(
+            object_type=EvidenceObjectType.SYNTHESIS,
+            object_id="SYN1",
+            payload={"claim_id": "missing"},
+            lineage=(
+                LineageReference(
+                    object_type=EvidenceObjectType.EVIDENCE_CLAIM,
+                    object_id="missing",
+                    object_version=1,
+                ),
+            ),
+            actor_id="policy",
+            actor_role=EvidenceRole.POLICY_MAINTAINER,
+            reason_code=EvidenceReasonCode.CREATED,
+        )
+    )
     assert store.publish_snapshot(input_sha256="d" * 64).status == "rejected"
 
 
 def test_snapshot_integrity_is_checked_before_rollback(tmp_path: Path) -> None:
     store = VersionedEvidenceStore(tmp_path / "evidence")
-    store.append(EvidenceWrite(
-        object_type=EvidenceObjectType.SOURCE_DOCUMENT,
-        object_id="S1",
-        payload=_source_payload(),
-        actor_id="curator",
-        actor_role=EvidenceRole.CURATOR,
-        reason_code=EvidenceReasonCode.CREATED,
-    ))
+    store.append(
+        EvidenceWrite(
+            object_type=EvidenceObjectType.SOURCE_DOCUMENT,
+            object_id="S1",
+            payload=_source_payload(),
+            actor_id="curator",
+            actor_role=EvidenceRole.CURATOR,
+            reason_code=EvidenceReasonCode.CREATED,
+        )
+    )
     snapshot = store.publish_snapshot(input_sha256="e" * 64)
     objects = store.snapshots_dir / snapshot.snapshot_id / "objects.json"
     objects.write_text("[]\n", encoding="utf-8")
@@ -223,17 +249,21 @@ def test_snapshot_integrity_is_checked_before_rollback(tmp_path: Path) -> None:
 
 def test_snapshot_manifest_tampering_is_detected(tmp_path: Path) -> None:
     store = VersionedEvidenceStore(tmp_path / "evidence")
-    store.append(EvidenceWrite(
-        object_type=EvidenceObjectType.SOURCE_DOCUMENT,
-        object_id="S1",
-        payload=_source_payload(),
-        actor_id="curator",
-        actor_role=EvidenceRole.CURATOR,
-        reason_code=EvidenceReasonCode.CREATED,
-    ))
+    store.append(
+        EvidenceWrite(
+            object_type=EvidenceObjectType.SOURCE_DOCUMENT,
+            object_id="S1",
+            payload=_source_payload(),
+            actor_id="curator",
+            actor_role=EvidenceRole.CURATOR,
+            reason_code=EvidenceReasonCode.CREATED,
+        )
+    )
     snapshot = store.publish_snapshot(
-        input_sha256="9" * 64, release_gate_passed=True,
-        slot_id="motion_correction_slot", benchmark_version="bench-1",
+        input_sha256="9" * 64,
+        release_gate_passed=True,
+        slot_id="motion_correction_slot",
+        benchmark_version="bench-1",
         release_metrics_sha256="8" * 64,
     )
     path = store.snapshots_dir / snapshot.snapshot_id / "manifest.json"
@@ -247,14 +277,16 @@ def test_snapshot_manifest_tampering_is_detected(tmp_path: Path) -> None:
 def test_payload_without_schema_requires_identity(tmp_path: Path) -> None:
     store = VersionedEvidenceStore(tmp_path / "evidence")
     with pytest.raises(ValueError, match="missing identity field"):
-        store.append(EvidenceWrite(
-            object_type=EvidenceObjectType.SYNTHESIS,
-            object_id="SYN1",
-            payload={"status": "supported"},
-            actor_id="policy",
-            actor_role=EvidenceRole.POLICY_MAINTAINER,
-            reason_code=EvidenceReasonCode.CREATED,
-        ))
+        store.append(
+            EvidenceWrite(
+                object_type=EvidenceObjectType.SYNTHESIS,
+                object_id="SYN1",
+                payload={"status": "supported"},
+                actor_id="policy",
+                actor_role=EvidenceRole.POLICY_MAINTAINER,
+                reason_code=EvidenceReasonCode.CREATED,
+            )
+        )
 
 
 def test_snapshot_id_traversal_is_rejected(tmp_path: Path) -> None:
@@ -267,14 +299,16 @@ def test_snapshot_id_traversal_is_rejected(tmp_path: Path) -> None:
 
 def test_current_snapshot_verifies_pointer_and_contents(tmp_path: Path) -> None:
     store = VersionedEvidenceStore(tmp_path / "evidence")
-    store.append(EvidenceWrite(
-        object_type=EvidenceObjectType.SOURCE_DOCUMENT,
-        object_id="S1",
-        payload=_source_payload(),
-        actor_id="curator",
-        actor_role=EvidenceRole.CURATOR,
-        reason_code=EvidenceReasonCode.CREATED,
-    ))
+    store.append(
+        EvidenceWrite(
+            object_type=EvidenceObjectType.SOURCE_DOCUMENT,
+            object_id="S1",
+            payload=_source_payload(),
+            actor_id="curator",
+            actor_role=EvidenceRole.CURATOR,
+            reason_code=EvidenceReasonCode.CREATED,
+        )
+    )
     snapshot = store.publish_snapshot(input_sha256="1" * 64)
     store.current_path.write_text(
         snapshot.model_copy(update={"objects_sha256": "2" * 64}).model_dump_json(),
@@ -299,26 +333,30 @@ def test_tombstone_requires_existing_object(tmp_path: Path) -> None:
 def test_analyst_cannot_write_evidence(tmp_path: Path) -> None:
     store = VersionedEvidenceStore(tmp_path / "evidence")
     with pytest.raises(PermissionError):
-        store.append(EvidenceWrite(
-            object_type=EvidenceObjectType.SOURCE_DOCUMENT,
-            object_id="S1",
-            payload=_source_payload(),
-            actor_id="analyst",
-            actor_role=EvidenceRole.ANALYST,
-            reason_code=EvidenceReasonCode.CREATED,
-        ))
+        store.append(
+            EvidenceWrite(
+                object_type=EvidenceObjectType.SOURCE_DOCUMENT,
+                object_id="S1",
+                payload=_source_payload(),
+                actor_id="analyst",
+                actor_role=EvidenceRole.ANALYST,
+                reason_code=EvidenceReasonCode.CREATED,
+            )
+        )
 
 
 def test_republishing_same_content_reuses_immutable_manifest(tmp_path: Path) -> None:
     store = VersionedEvidenceStore(tmp_path / "evidence")
-    store.append(EvidenceWrite(
-        object_type=EvidenceObjectType.SOURCE_DOCUMENT,
-        object_id="S1",
-        payload=_source_payload(),
-        actor_id="curator",
-        actor_role=EvidenceRole.CURATOR,
-        reason_code=EvidenceReasonCode.CREATED,
-    ))
+    store.append(
+        EvidenceWrite(
+            object_type=EvidenceObjectType.SOURCE_DOCUMENT,
+            object_id="S1",
+            payload=_source_payload(),
+            actor_id="curator",
+            actor_role=EvidenceRole.CURATOR,
+            reason_code=EvidenceReasonCode.CREATED,
+        )
+    )
     first = store.publish_snapshot(
         input_sha256="f" * 64,
         generated_at=datetime(2026, 8, 28, tzinfo=timezone.utc),

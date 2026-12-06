@@ -22,8 +22,11 @@ def output(tmp_path):
     root = tmp_path / "flow"
     root.mkdir()
     for name in (
-        "plan.json", "execution_dag.json", "adapter_manifest.json",
-        "risk_register.json", "reproducibility_manifest.json",
+        "plan.json",
+        "execution_dag.json",
+        "adapter_manifest.json",
+        "risk_register.json",
+        "reproducibility_manifest.json",
     ):
         (root / name).write_text("{}", encoding="utf-8")
     return root
@@ -81,7 +84,9 @@ def test_default_ten_mib_limit_reports_largest_five_members(large_output, tmp_pa
 def test_larger_policy_exports_verifies_and_imports(large_output, tmp_path):
     package = export_package(large_output, tmp_path / "large.fnirsflow.zip", max_package_bytes=16 * MIB)
     assert _manifest(package)["size_policy"] == {
-        "max_package_bytes": 16 * MIB, "max_member_bytes": 8 * MIB, "max_uncompressed_bytes": 16 * MIB,
+        "max_package_bytes": 16 * MIB,
+        "max_member_bytes": 8 * MIB,
+        "max_uncompressed_bytes": 16 * MIB,
     }
     verification = verify_package(package)
     assert verification.valid, verification
@@ -161,8 +166,10 @@ def test_legacy_packages_keep_default_limits(tmp_path, payload_mib, limit):
 
 def test_large_declared_policy_keeps_compression_ratio_guard(tmp_path):
     package = _write_archive(
-        tmp_path / "ratio.fnirsflow.zip", policy=SizePolicy(32 * MIB, 16 * MIB, 32 * MIB).to_dict(),
-        payload=b"a" * (2 * MIB), compression=zipfile.ZIP_DEFLATED,
+        tmp_path / "ratio.fnirsflow.zip",
+        policy=SizePolicy(32 * MIB, 16 * MIB, 32 * MIB).to_dict(),
+        payload=b"a" * (2 * MIB),
+        compression=zipfile.ZIP_DEFLATED,
     )
     _assert_rejected(package, tmp_path, "compression ratio is too high")
 
@@ -177,11 +184,25 @@ def test_cli_size_options_and_repeatable_exclusions(output, tmp_path, capsys):
         source = output / "derivatives" / name
         source.parent.mkdir(exist_ok=True)
         source.write_text("value\n1\n", encoding="utf-8")
-    assert main([
-        "export", str(output), "--outdir", str(tmp_path / "export"),
-        "--max-size-mb", "20.5", "--max-member-mb", "9.5",
-        "--exclude-name", "one.csv", "--exclude-name", "*.tsv",
-    ]) == 0
+    assert (
+        main(
+            [
+                "export",
+                str(output),
+                "--outdir",
+                str(tmp_path / "export"),
+                "--max-size-mb",
+                "20.5",
+                "--max-member-mb",
+                "9.5",
+                "--exclude-name",
+                "one.csv",
+                "--exclude-name",
+                "*.tsv",
+            ]
+        )
+        == 0
+    )
     package = next((tmp_path / "export").glob("*.zip"))
     manifest = _manifest(package)
     assert manifest["size_policy"] == SizePolicy(int(20.5 * MIB), int(9.5 * MIB), int(20.5 * MIB)).to_dict()

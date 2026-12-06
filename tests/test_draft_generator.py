@@ -43,14 +43,10 @@ class TestDraftGenerator:
         assert flow["edges"]
         for edge in flow["edges"]:
             source_ports = {
-                port["name"]: port["schema"]
-                for port in nodes[edge["source"]]["ports"]
-                if port["direction"] == "out"
+                port["name"]: port["schema"] for port in nodes[edge["source"]]["ports"] if port["direction"] == "out"
             }
             target_ports = {
-                port["name"]: port["schema"]
-                for port in nodes[edge["target"]]["ports"]
-                if port["direction"] == "in"
+                port["name"]: port["schema"] for port in nodes[edge["target"]]["ports"] if port["direction"] == "in"
             }
             assert source_ports[edge["source_handle"]] == target_ports[edge["target_handle"]]
 

@@ -81,13 +81,13 @@ class DependencyResolver:
                 continue
 
             # Find the dependency profile for this backend
-            profile = (self._profiles.get(declared_profile) if declared_profile
-                       else self._profiles.get_by_backend(str(backend_id or "")))
+            profile = (
+                self._profiles.get(declared_profile)
+                if declared_profile
+                else self._profiles.get_by_backend(str(backend_id or ""))
+            )
             if profile is None:
-                plan.warnings.append(
-                    f"No dependency profile found for backend '{backend_id}' "
-                    f"(atom '{atom_id}')"
-                )
+                plan.warnings.append(f"No dependency profile found for backend '{backend_id}' (atom '{atom_id}')")
                 continue
 
             # Track affected atoms
@@ -128,19 +128,13 @@ class DependencyResolver:
 
         # Build affected atoms mapping
         affected_atoms_str: dict[str, list[str]] = {
-            profile_id: atom_ids
-            for profile_id, atom_ids in affected_atoms.items()
+            profile_id: atom_ids for profile_id, atom_ids in affected_atoms.items()
         }
 
         # Determine plan status
-        all_satisfied = all(
-            r.status == RequirementStatus.SATISFIED for r in resolved_requirements
-        )
+        all_satisfied = all(r.status == RequirementStatus.SATISFIED for r in resolved_requirements)
         requires_approval = not all_satisfied and len(environment_actions) > 0
-        network_required = any(
-            a.action_type == EnvironmentActionType.INSTALL_PACKAGE
-            for a in environment_actions
-        )
+        network_required = any(a.action_type == EnvironmentActionType.INSTALL_PACKAGE for a in environment_actions)
 
         plan.requirements = resolved_requirements
         plan.affected_atoms = affected_atoms_str
@@ -176,9 +170,7 @@ class DependencyResolver:
         if not self._check_python_version(profile.python_requires):
             result.status = RequirementStatus.INCOMPATIBLE_PYTHON
             result.python_compatible = False
-            result.error_message = (
-                f"Python {sys.version} does not satisfy {profile.python_requires}"
-            )
+            result.error_message = f"Python {sys.version} does not satisfy {profile.python_requires}"
             return result
 
         # Check if distribution is installed
@@ -189,18 +181,13 @@ class DependencyResolver:
             # Check version specifier
             if not self._check_version_match(version, package.version_specifier):
                 result.status = RequirementStatus.INCOMPATIBLE_VERSION
-                result.error_message = (
-                    f"Installed version {version} does not match "
-                    f"{package.version_specifier}"
-                )
+                result.error_message = f"Installed version {version} does not match {package.version_specifier}"
                 return result
 
         except importlib.metadata.PackageNotFoundError:
             result.status = RequirementStatus.MISSING
             result.installed_version = None
-            result.error_message = (
-                f"Package '{package.distribution}' is not installed"
-            )
+            result.error_message = f"Package '{package.distribution}' is not installed"
             return result
 
         # Check if import entry point exists
@@ -208,8 +195,7 @@ class DependencyResolver:
         if spec is None:
             result.status = RequirementStatus.BROKEN_IMPORT
             result.error_message = (
-                f"Package '{package.distribution}' is installed but "
-                f"import '{package.import_name}' not found"
+                f"Package '{package.distribution}' is installed but import '{package.import_name}' not found"
             )
             return result
 
@@ -226,23 +212,23 @@ class DependencyResolver:
             spec = spec.strip()
             if spec.startswith(">="):
                 min_ver = tuple(int(x) for x in spec[2:].strip().split("."))
-                if current[:len(min_ver)] < min_ver:
+                if current[: len(min_ver)] < min_ver:
                     return False
             elif spec.startswith("<="):
                 max_ver = tuple(int(x) for x in spec[2:].strip().split("."))
-                if current[:len(max_ver)] > max_ver:
+                if current[: len(max_ver)] > max_ver:
                     return False
             elif spec.startswith("<"):
                 max_ver = tuple(int(x) for x in spec[1:].strip().split("."))
-                if current[:len(max_ver)] >= max_ver:
+                if current[: len(max_ver)] >= max_ver:
                     return False
             elif spec.startswith(">"):
                 min_ver = tuple(int(x) for x in spec[1:].strip().split("."))
-                if current[:len(min_ver)] <= min_ver:
+                if current[: len(min_ver)] <= min_ver:
                     return False
             elif spec.startswith("=="):
                 exact = tuple(int(x) for x in spec[2:].strip().split("."))
-                if current[:len(exact)] != exact:
+                if current[: len(exact)] != exact:
                     return False
         return True
 
@@ -277,7 +263,7 @@ class DependencyResolver:
             operator = next((op for op in ("==", ">=", "<=", ">", "<") if spec.startswith(op)), None)
             if operator is None:
                 return False
-            required = self._parse_version(spec[len(operator):])
+            required = self._parse_version(spec[len(operator) :])
             if required is None:
                 return False
             prefix = installed_parts[: len(required)]
@@ -308,8 +294,7 @@ class DependencyResolver:
         elif resolved.status == RequirementStatus.INCOMPATIBLE_VERSION:
             action_type = EnvironmentActionType.UPGRADE_PACKAGE
             description = (
-                f"Upgrade {package.distribution} from {resolved.installed_version} "
-                f"to {package.version_specifier}"
+                f"Upgrade {package.distribution} from {resolved.installed_version} to {package.version_specifier}"
             )
         else:
             action_type = EnvironmentActionType.CHECK_CAPABILITY

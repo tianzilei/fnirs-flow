@@ -271,7 +271,7 @@ class TestHomer3Import:
 
     def test_import_homer3_cfg(self):
         """Test import_homer3 with .cfg file."""
-        cfg_content = '[data] = hmrR_Intensity2OD(data)\n'
+        cfg_content = "[data] = hmrR_Intensity2OD(data)\n"
         with tempfile.TemporaryDirectory() as tmpdir:
             cfg_path = Path(tmpdir) / "process.cfg"
             cfg_path.write_text(cfg_content, encoding="utf-8")

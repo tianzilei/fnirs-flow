@@ -56,8 +56,7 @@ class GroupExecutor:
         group_atoms = [
             atom
             for atom in atoms
-            if atom.get("execution_scope") == "group"
-            and (atom.get("operation") or atom.get("atom_type"))
+            if atom.get("execution_scope") == "group" and (atom.get("operation") or atom.get("atom_type"))
         ]
         if not group_atoms:
             return []
@@ -70,20 +69,20 @@ class GroupExecutor:
         declared_layers = [layer for layer in declared_layers if layer]
         covered_ids = {atom_id for layer in declared_layers for atom_id in layer}
         if covered_ids != group_ids:
-            declared_layers.append([
-                str(atom.get("atom_id", ""))
-                for atom in group_atoms
-                if str(atom.get("atom_id", "")) not in covered_ids
-            ])
+            declared_layers.append(
+                [
+                    str(atom.get("atom_id", ""))
+                    for atom in group_atoms
+                    if str(atom.get("atom_id", "")) not in covered_ids
+                ]
+            )
         group_edges = [
             edge
             for edge in dag.get("edges", [])
             if str(edge.get("source", "")) in group_ids and str(edge.get("target", "")) in group_ids
         ]
         ordered_ids = [
-            atom_id
-            for layer in DAGScheduler.normalize_layers(declared_layers, group_edges)
-            for atom_id in layer
+            atom_id for layer in DAGScheduler.normalize_layers(declared_layers, group_edges) for atom_id in layer
         ]
         group_atoms = [group_atom_map[atom_id] for atom_id in ordered_ids]
         results: list[AtomExecutionResult] = []
@@ -572,7 +571,6 @@ class GroupExecutor:
         return csv_path
 
     @staticmethod
-
     def _subject_from_run_id(run_id: str) -> str:
         subject = run_id.split("_")[0] if "_" in run_id else run_id
         return subject if subject.startswith("sub-") else f"sub-{subject}"
@@ -726,7 +724,6 @@ class GroupExecutor:
         )
 
     @staticmethod
-
     def _write_rows(path: Path, rows: list[dict[str, Any]]) -> None:
         if not rows:
             return
@@ -737,14 +734,12 @@ class GroupExecutor:
             writer.writerows(rows)
 
     @staticmethod
-
     def _write_json_rows(path: Path, rows: list[dict[str, Any]]) -> None:
         if not rows:
             return
         path.write_text(json.dumps({"rows": rows}, indent=2), encoding="utf-8")
 
     @staticmethod
-
     def _write_contrast_effects_svg(path: Path, rows: list[dict[str, Any]], *, limit: int = 20) -> None:
         if not rows:
             return
@@ -775,13 +770,7 @@ class GroupExecutor:
         zero_x = left + plot_width / 2
 
         def esc(value: Any) -> str:
-            return (
-                str(value)
-                .replace("&", "&amp;")
-                .replace("<", "&lt;")
-                .replace(">", "&gt;")
-                .replace('"', "&quot;")
-            )
+            return str(value).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
         parts = [
             (
@@ -969,14 +958,16 @@ def extract_group_config(plan: dict[str, Any], dag: dict[str, Any]) -> dict[str,
                 or contrast_params.get("weights")
                 or contrast_params.get("weight_matrix")
             ):
-                contrast_params["contrasts"] = [{
-                    "name": contrast_params.get("contrast_name") or contrast_params.get("name") or "Group contrast",
-                    "type": contrast_params.get("contrast_type") or contrast_params.get("type") or "T",
-                    "expression": contrast_params.get("contrast_expression", ""),
-                    "weights": contrast_params.get("weights"),
-                    "weight_matrix": contrast_params.get("weight_matrix"),
-                    "terms": contrast_params.get("terms"),
-                }]
+                contrast_params["contrasts"] = [
+                    {
+                        "name": contrast_params.get("contrast_name") or contrast_params.get("name") or "Group contrast",
+                        "type": contrast_params.get("contrast_type") or contrast_params.get("type") or "T",
+                        "expression": contrast_params.get("contrast_expression", ""),
+                        "weights": contrast_params.get("weights"),
+                        "weight_matrix": contrast_params.get("weight_matrix"),
+                        "terms": contrast_params.get("terms"),
+                    }
+                ]
             config.update({key: value for key, value in contrast_params.items() if value not in (None, "")})
         else:
             config.update(params)

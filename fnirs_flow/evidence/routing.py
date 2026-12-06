@@ -33,8 +33,12 @@ class RoutedCandidate(BaseModel):
 
 
 def route_proposal(
-    proposal: ExtractionProposal, *, claim_id: str, candidate_id: str,
-    synthesis_support: str = "insufficient", execution: str = "unavailable",
+    proposal: ExtractionProposal,
+    *,
+    claim_id: str,
+    candidate_id: str,
+    synthesis_support: str = "insufficient",
+    execution: str = "unavailable",
 ) -> RoutedCandidate:
     routes = {
         TargetType.METHOD_ATOM: RoutedObjectType.METHOD_ATOM,
@@ -53,24 +57,35 @@ def route_proposal(
     else:
         route = routes[proposal.target_type]
     payload: dict[str, Any] = {
-        "source_version_id": proposal.source_version_id, "segment_id": proposal.segment_id,
-        "locator": proposal.locator.model_dump(mode="json"), "direction": proposal.direction.value,
+        "source_version_id": proposal.source_version_id,
+        "segment_id": proposal.segment_id,
+        "locator": proposal.locator.model_dump(mode="json"),
+        "direction": proposal.direction.value,
         "synthesis_support": synthesis_support,
     }
     if route is RoutedObjectType.PARAMETER_CANDIDATE:
         if proposal.numeric is None:
             raise ValueError("parameter_candidate_requires_numeric_value")
-        payload.update({
-            "value": proposal.numeric.value, "raw_value": proposal.numeric.raw,
-            "unit": proposal.numeric.unit, "applicable_stage": proposal.qualifiers.get("stage", "unknown"),
-            "context_conditions": proposal.numeric.context, "verification_run": proposal.extractor_run_id,
-        })
+        payload.update(
+            {
+                "value": proposal.numeric.value,
+                "raw_value": proposal.numeric.raw,
+                "unit": proposal.numeric.unit,
+                "applicable_stage": proposal.qualifiers.get("stage", "unknown"),
+                "context_conditions": proposal.numeric.context,
+                "verification_run": proposal.extractor_run_id,
+            }
+        )
     if route is RoutedObjectType.METHOD_ATOM:
         payload["execution"] = execution
     high_risk = route in {RoutedObjectType.PARAMETER_CANDIDATE, RoutedObjectType.RISK_RULE_CANDIDATE}
     high_risk = high_risk or "short_channel" in proposal.target_id or "machine_learning" in proposal.target_id
     return RoutedCandidate(
-        candidate_id=candidate_id, object_type=route, target_id=proposal.target_id,
-        claim_id=claim_id, payload=payload, verification_required=high_risk,
+        candidate_id=candidate_id,
+        object_type=route,
+        target_id=proposal.target_id,
+        claim_id=claim_id,
+        payload=payload,
+        verification_required=high_risk,
         promoted_to_runtime_default=False,
     )

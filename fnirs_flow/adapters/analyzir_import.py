@@ -359,7 +359,7 @@ def parse_analyzir_r_script(r_path: str | Path) -> AnalyzIRImportResult:
     for match in pattern.finditer(content):
         # Skip matches inside comments (# ...)
         line_start = content.rfind("\n", 0, match.start()) + 1
-        line_prefix = content[line_start:match.start()].lstrip()
+        line_prefix = content[line_start : match.start()].lstrip()
         if line_prefix.startswith("#"):
             continue
 

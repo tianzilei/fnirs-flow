@@ -48,16 +48,33 @@ async def dry_run_endpoint(project_id: str) -> Any:
     try:
         result = await run_in_threadpool(_service().dry_run, project_id)
     except StaleCompiledPlanError as exc:
-        raise api_error(409, "STALE_COMPILED_PLAN", str(exc), "dry_run", recoverable=True,
-                        suggested_action="Compile the current Flow again") from exc
+        raise api_error(
+            409,
+            "STALE_COMPILED_PLAN",
+            str(exc),
+            "dry_run",
+            recoverable=True,
+            suggested_action="Compile the current Flow again",
+        ) from exc
     except (OSError, KeyError, ValueError) as exc:
-        raise api_error(422, "DRY_RUN_FAILED", str(exc), "dry_run", recoverable=True,
-                        suggested_action="Check the compiled plan and data manifest") from exc
+        raise api_error(
+            422,
+            "DRY_RUN_FAILED",
+            str(exc),
+            "dry_run",
+            recoverable=True,
+            suggested_action="Check the compiled plan and data manifest",
+        ) from exc
     if result is None:
         status = 404 if _store().get(project_id) is None else 409
-        raise api_error(status, "PROJECT_NOT_FOUND" if status == 404 else "PLAN_NOT_COMPILED",
-                        "Compiled plan not found", "dry_run", recoverable=status == 409,
-                        suggested_action="Compile the Flow first")
+        raise api_error(
+            status,
+            "PROJECT_NOT_FOUND" if status == 404 else "PLAN_NOT_COMPILED",
+            "Compiled plan not found",
+            "dry_run",
+            recoverable=status == 409,
+            suggested_action="Compile the Flow first",
+        )
     return result
 
 
@@ -66,26 +83,61 @@ async def execute_endpoint(project_id: str) -> Any:
     try:
         ready = _validate_execution(_store(), project_id)
     except StaleCompiledPlanError as exc:
-        raise api_error(409, "STALE_COMPILED_PLAN", str(exc), "execute", recoverable=True,
-                        suggested_action="Compile the current Flow again") from exc
+        raise api_error(
+            409,
+            "STALE_COMPILED_PLAN",
+            str(exc),
+            "execute",
+            recoverable=True,
+            suggested_action="Compile the current Flow again",
+        ) from exc
     except ProjectQuarantineError as exc:
-        raise api_error(409, "QUARANTINED_ATOMS", str(exc), "execute", recoverable=True,
-                        suggested_action="Review and explicitly trust quarantined atoms") from exc
+        raise api_error(
+            409,
+            "QUARANTINED_ATOMS",
+            str(exc),
+            "execute",
+            recoverable=True,
+            suggested_action="Review and explicitly trust quarantined atoms",
+        ) from exc
     except ProjectDataNotReadyError as exc:
-        raise api_error(409, "DATA_NOT_READY", str(exc), "execute", recoverable=True,
-                        suggested_action="Discover or relink at least one existing data run") from exc
+        raise api_error(
+            409,
+            "DATA_NOT_READY",
+            str(exc),
+            "execute",
+            recoverable=True,
+            suggested_action="Discover or relink at least one existing data run",
+        ) from exc
     except ImportError as exc:
-        raise api_error(503, "BACKEND_UNAVAILABLE", str(exc), "execute", recoverable=True,
-                        suggested_action="Install or repair the required backend") from exc
+        raise api_error(
+            503,
+            "BACKEND_UNAVAILABLE",
+            str(exc),
+            "execute",
+            recoverable=True,
+            suggested_action="Install or repair the required backend",
+        ) from exc
     except (OSError, KeyError, ValueError, RuntimeError) as exc:
         logger.exception("Execution request failed for project %s", project_id)
-        raise api_error(500, "EXECUTION_FAILED", str(exc), "execute", recoverable=True,
-                        suggested_action="Inspect execution logs and retry") from exc
+        raise api_error(
+            500,
+            "EXECUTION_FAILED",
+            str(exc),
+            "execute",
+            recoverable=True,
+            suggested_action="Inspect execution logs and retry",
+        ) from exc
     if not ready:
         status = 404 if _store().get(project_id) is None else 409
-        raise api_error(status, "PROJECT_NOT_FOUND" if status == 404 else "PLAN_NOT_COMPILED",
-                        "Project or compiled plan not found", "execute", recoverable=status == 409,
-                        suggested_action="Compile the Flow and discover data first")
+        raise api_error(
+            status,
+            "PROJECT_NOT_FOUND" if status == 404 else "PLAN_NOT_COMPILED",
+            "Project or compiled plan not found",
+            "execute",
+            recoverable=status == 409,
+            suggested_action="Compile the Flow and discover data first",
+        )
     return _jobs().create(project_id)
 
 

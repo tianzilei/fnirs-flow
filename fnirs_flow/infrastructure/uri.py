@@ -55,20 +55,36 @@ class ProjectURI:
             self._uri = f"external-data://{self._dataset_id}/{self._path.as_posix()}"
 
     @property
-    def scheme(self) -> str: return self._scheme
+    def scheme(self) -> str:
+        return self._scheme
+
     @property
-    def authority(self) -> str: return self._authority
+    def authority(self) -> str:
+        return self._authority
+
     @property
-    def dataset_id(self) -> str | None: return self._dataset_id
+    def dataset_id(self) -> str | None:
+        return self._dataset_id
+
     @property
-    def path(self) -> PurePosixPath: return self._path
+    def path(self) -> PurePosixPath:
+        return self._path
+
     @property
-    def uri(self) -> str: return self._uri
-    def __str__(self) -> str: return self._uri
-    def __repr__(self) -> str: return f"ProjectURI({self._uri!r})"
+    def uri(self) -> str:
+        return self._uri
+
+    def __str__(self) -> str:
+        return self._uri
+
+    def __repr__(self) -> str:
+        return f"ProjectURI({self._uri!r})"
+
     def __eq__(self, other: object) -> bool:
         return self._uri == other._uri if isinstance(other, ProjectURI) else NotImplemented
-    def __hash__(self) -> int: return hash(self._uri)
+
+    def __hash__(self) -> int:
+        return hash(self._uri)
 
 
 def create_project_uri(relative_path: str) -> ProjectURI:

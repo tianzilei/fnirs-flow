@@ -47,7 +47,8 @@ def test_boundary_counts_one_based_labels_empty_sphere_and_exports(reference_dir
     first, empty = result["channels"]
     assert first["channel_id"] == 42 and first["sample_count"] == 4
     assert [(r["label"], r["point_count"], r["fraction"]) for r in first["atlases"]["aal"]] == [
-        ("A, left", 2, 0.5), ("B", 2, 0.5),
+        ("A, left", 2, 0.5),
+        ("B", 2, 0.5),
     ]
     assert [r["fraction"] for r in first["atlases"]["brodmann_mricro"]] == [0.25, 0.75]
     assert first["atlases"]["brodmann_talairach"][0]["fraction"] == 1
@@ -72,8 +73,11 @@ def test_requires_explicit_valid_radius(reference_dir, radius):
 
 
 def test_no_implicit_head_conversion_template_or_atlas_fallback(reference_dir):
-    for key, value, message in [("stage", "mni_head", "CORTEX_MM"), ("unit", "m", "CORTEX_MM"),
-                                 ("template_id", "", "TEMPLATE")]:
+    for key, value, message in [
+        ("stage", "mni_head", "CORTEX_MM"),
+        ("unit", "m", "CORTEX_MM"),
+        ("template_id", "", "TEMPLATE"),
+    ]:
         source = {**_registration(), key: value}
         with pytest.raises(ValueError, match=message):
             label_channels(source, reference_dir, atlases=["aal"], radius_mm=10)
@@ -110,25 +114,44 @@ def test_compiled_registration_to_labeling_runs_in_python(reference_dir, tmp_pat
     path.write_text(json.dumps(_registration()))
     library = create_method_atom_library()
     register = library.create_atom(
-        "nirs_spm_spatial_registration", atom_id="register",
+        "nirs_spm_spatial_registration",
+        atom_id="register",
         config_override={"method": "direct_mni", "readiness_status": "ready"},
     )
     label = library.create_atom(
-        "nirs_spm_anatomical_labeling", atom_id="label",
-        config_override={"reference_dir": str(reference_dir), "atlases": list(ATLASES), "radius_mm": 5,
-                         "readiness_status": "ready"},
+        "nirs_spm_anatomical_labeling",
+        atom_id="label",
+        config_override={
+            "reference_dir": str(reference_dir),
+            "atlases": list(ATLASES),
+            "radius_mm": 5,
+            "readiness_status": "ready",
+        },
     )
     flow = FlowGraph(
-        flow_id="labeling", name="MNI registration and labeling",
+        flow_id="labeling",
+        name="MNI registration and labeling",
         flow_atoms=[label] if standalone else [register, label],
-        edges=[] if standalone else [FlowEdge(id="registration-labels", source="register", target="label",
-                                              source_handle="registration", target_handle="registration")],
+        edges=[]
+        if standalone
+        else [
+            FlowEdge(
+                id="registration-labels",
+                source="register",
+                target="label",
+                source_handle="registration",
+                target_handle="registration",
+            )
+        ],
     )
     compiled = compile_flow(flow.model_dump(mode="json", by_alias=True, exclude_none=True), tmp_path / "project")
     result = RunExecutionResult(run_id="test", status="running")
     out = tmp_path / "out"
     ExecutionService()._execute_dag(
-        RunContext(run_id="test", data_path=str(path)), compiled.execution_dag.model_dump(), out, result,
+        RunContext(run_id="test", data_path=str(path)),
+        compiled.execution_dag.model_dump(),
+        out,
+        result,
     )
     assert result.status == "completed", [(a.atom_id, a.error) for a in result.atom_results]
     report_path = next(p for p in out.rglob("anatomical_labels.json") if not p.name.startswith("._"))
@@ -142,8 +165,14 @@ def test_standalone_handler_reads_saved_json_and_records_hash(reference_dir, tmp
     path = tmp_path / "registration.json"
     path.write_text(json.dumps({"registration": _registration()}))
     out = tmp_path / "out"
-    parameters = {"_base_dir": str(tmp_path), "_outdir": str(out), "registration_path": path.name,
-                  "reference_dir": str(reference_dir), "atlases": ["aal"], "radius_mm": 5}
+    parameters = {
+        "_base_dir": str(tmp_path),
+        "_outdir": str(out),
+        "registration_path": path.name,
+        "reference_dir": str(reference_dir),
+        "atlases": ["aal"],
+        "radius_mm": 5,
+    }
     result = nirs_spm_anatomical_labeling(OperationContext(AcquisitionAdapter(out), None, parameters))
     assert len(result["labels"]["registration_sha256"]) == 64
     parameters["_inputs"] = {"registration": _registration()}
@@ -160,8 +189,12 @@ def test_original_reference_data_matches_source_formula_for_58_sample_channels()
     for name in ["channel_nfri_mni_estimation_sample.mat", "channel_NIRS_fMRI.mat"]:
         info = loadmat(root / "Sample_data/Registration" / name, simplify_cells=True)["preproc_info"]
         xyz = info["ch_MNI_mm"][:3].T
-        source = {"stage": "mni_cortex", "unit": "mm", "template_id": "NIRS-SPM_sample",
-                  "channels": [{"channel_id": i + 1, "cortex_mni_mm": p.tolist()} for i, p in enumerate(xyz)]}
+        source = {
+            "stage": "mni_cortex",
+            "unit": "mm",
+            "template_id": "NIRS-SPM_sample",
+            "channels": [{"channel_id": i + 1, "cortex_mni_mm": p.tolist()} for i, p in enumerate(xyz)],
+        }
         result = label_channels(source, root, atlases=list(ATLASES), radius_mm=10)
         for point, channel in zip(xyz, result["channels"], strict=True):
             # Independent full-table selection following SphPoints.m's expression.

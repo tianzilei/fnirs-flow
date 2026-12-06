@@ -83,7 +83,7 @@ def drift_columns(timestamps_s: np.ndarray, order: int) -> tuple[list[np.ndarray
     if not np.isfinite(span) or span <= 0:
         raise ValueError("drift regressors require a strictly increasing time axis")
     u = (t - (t[0] + t[-1]) / 2.0) / span
-    return [u ** power for power in range(1, order + 1)], [f"drift_{power}" for power in range(1, order + 1)]
+    return [u**power for power in range(1, order + 1)], [f"drift_{power}" for power in range(1, order + 1)]
 
 
 def _bundle(

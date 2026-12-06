@@ -131,10 +131,17 @@ def build_evidence_decision(
 
 
 def build_automated_evidence_decision(
-    *, scenario: str, slot_id: str, candidates: tuple[MethodFit, ...],
-    appraisals: tuple[EvidenceAppraisal, ...], syntheses: tuple[EvidenceSynthesis, ...],
-    snapshot_id: str, release_gate_passed: bool, independent_fnirs_benchmark: bool,
-    execution: tuple[ExecutionFeasibility, ...] = (), reasons: tuple[str, ...] = (),
+    *,
+    scenario: str,
+    slot_id: str,
+    candidates: tuple[MethodFit, ...],
+    appraisals: tuple[EvidenceAppraisal, ...],
+    syntheses: tuple[EvidenceSynthesis, ...],
+    snapshot_id: str,
+    release_gate_passed: bool,
+    independent_fnirs_benchmark: bool,
+    execution: tuple[ExecutionFeasibility, ...] = (),
+    reasons: tuple[str, ...] = (),
     evidence_store: VersionedEvidenceStore | str | Path | None = None,
 ) -> RecommendationDecision:
     """Expose automated evidence only after both snapshot and domain-gold gates.
@@ -158,8 +165,11 @@ def build_automated_evidence_decision(
             raise ValueError("automated_evidence_snapshot_not_eligible")
         release_gate_passed = manifest.release_gate_passed
     enabled = (
-        release_gate_passed and independent_fnirs_benchmark and evidence_store is not None
-        and manifest is not None and manifest.release_metrics_sha256 is not None
+        release_gate_passed
+        and independent_fnirs_benchmark
+        and evidence_store is not None
+        and manifest is not None
+        and manifest.release_metrics_sha256 is not None
         and manifest.benchmark_version is not None
     )
     ordered = order_method_fit(candidates)
@@ -170,36 +180,49 @@ def build_automated_evidence_decision(
     selected_status = selected_execution.status if selected_execution else ExecutionStatus.READY
     mode = SourceMode.AUTOMATED_EVIDENCE if enabled else SourceMode.SHADOW
     tier, status = apply_policy(
-        source_mode=mode, method_fit=chosen,
+        source_mode=mode,
+        method_fit=chosen,
         execution_status=selected_status,
-        evidence_ready=enabled, has_conflict=conflict,
+        evidence_ready=enabled,
+        has_conflict=conflict,
     )
     # Automated evidence is machine verified, not expert validated; ``best``
     # remains unavailable even after release gates pass.
     if tier is not None and tier.value == "best":
         tier = None
     return RecommendationDecision(
-        decision_id=f"automated-{uuid4().hex[:16]}", rules_version="2.0.0-automated",
-        evidence_store_snapshot=snapshot_id, context=RecommendationContext(scenario=scenario),
+        decision_id=f"automated-{uuid4().hex[:16]}",
+        rules_version="2.0.0-automated",
+        evidence_store_snapshot=snapshot_id,
+        context=RecommendationContext(scenario=scenario),
         candidate_scope=CandidateScope(slot_id=slot_id, candidate_ids=tuple(item.candidate_id for item in ordered)),
-        appraisals=appraisals, syntheses=syntheses, method_fit=ordered, execution=execution,
-        tier=tier, decision_status=status,
+        appraisals=appraisals,
+        syntheses=syntheses,
+        method_fit=ordered,
+        execution=execution,
+        tier=tier,
+        decision_status=status,
         execution_status=selected_status,
         source_mode=mode,
         reasons=reasons
         or (("machine_verified_not_expert_validated",) if enabled else ("release_gate_failed_shadow_only",)),
-        required_user_confirmation=True, generated_at=datetime.now(timezone.utc),
+        required_user_confirmation=True,
+        generated_at=datetime.now(timezone.utc),
     )
+
+
 def confirm_decision(decision: RecommendationDecision, *, confirmed_by: str) -> RecommendationDecision:
     reviewer = confirmed_by.strip()
     if not reviewer:
         raise ValueError("confirmed_by is required")
-    return decision.model_copy(update={
-        "decision_id": f"confirm-{uuid4().hex[:16]}",
-        "rules_version": f"{decision.rules_version}-confirmed",
-        "user_override": reviewer,
-        "required_user_confirmation": False,
-        "supersedes_decision_id": decision.decision_id,
-        "reasons": tuple((*decision.reasons, f"confirmed_by:{reviewer}")),
-        "generated_at": datetime.now(timezone.utc),
-    })
+    return decision.model_copy(
+        update={
+            "decision_id": f"confirm-{uuid4().hex[:16]}",
+            "rules_version": f"{decision.rules_version}-confirmed",
+            "user_override": reviewer,
+            "required_user_confirmation": False,
+            "supersedes_decision_id": decision.decision_id,
+            "reasons": tuple((*decision.reasons, f"confirmed_by:{reviewer}")),
+            "generated_at": datetime.now(timezone.utc),
+        }
+    )

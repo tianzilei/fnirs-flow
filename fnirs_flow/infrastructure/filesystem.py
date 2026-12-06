@@ -11,10 +11,7 @@ MACOS_METADATA_NAMES = {".DS_Store", ".AppleDouble", ".LSOverride", "__MACOSX"}
 def is_macos_metadata_path(path: str | Path | PurePosixPath) -> bool:
     """Return True for macOS Finder/AppleDouble metadata paths."""
     normalized = str(path).replace("\\", "/")
-    return any(
-        part.startswith("._") or part in MACOS_METADATA_NAMES
-        for part in PurePosixPath(normalized).parts
-    )
+    return any(part.startswith("._") or part in MACOS_METADATA_NAMES for part in PurePosixPath(normalized).parts)
 
 
 def is_visible_data_file(path: Path, *, root: Path | None = None) -> bool:

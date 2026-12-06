@@ -61,3 +61,16 @@ def test_fresh_lock_is_not_taken_over(tmp_path):
 
     assert lock._take_over_stale() is False
     assert lock.read_holder()["holder_id"] == "alive"
+
+
+def test_release_preserves_an_unreadable_lock(tmp_path):
+    path = tmp_path / "project.lock"
+    lock = CrossProcessLock(path)
+    lock.acquire(operation="only")
+
+    # A successor can create the file before its holder JSON is fully written.
+    # Losing the ability to prove ownership must not delete the file.
+    path.write_text("", encoding="utf-8")
+    lock.release()
+
+    assert path.exists()

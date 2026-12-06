@@ -53,6 +53,11 @@ PROCESSED_HB_MODEL_IDS = {
     "fir_post_event_0_30_10s_v1",
     "glm_event_order_linear_canonical_td_v1",
 }
+PROCESSED_HB_MODEL_ORDER = (
+    "glm_conditions_canonical_td_v1",
+    "fir_post_event_0_30_10s_v1",
+    "glm_event_order_linear_canonical_td_v1",
+)
 
 
 def _load_manifest(compiled_dir: str | Path) -> DataManifest:
@@ -84,7 +89,7 @@ def _resolve(value: str, data_root: str | Path | None) -> Path:
     if value.startswith("external-data://"):
         if not data_root:
             raise FileNotFoundError(value)
-        remainder = value[len("external-data://"):]
+        remainder = value[len("external-data://") :]
         dataset_id, _, relative = remainder.partition("/")
         if not dataset_id or not relative:
             raise FileNotFoundError(value)
@@ -115,6 +120,15 @@ def _resolve_manifest_artifact(value: str, compiled_dir: Path, data_root: str | 
         if candidate is not None:
             return candidate
     return _resolve(value, data_root)
+
+
+def _verify_frozen_input_hash(path: Path, expected: str, label: str) -> None:
+    """Fail closed when a frozen event/contrast table changed after freezing."""
+    if not expected:
+        return
+    actual = hashlib.sha256(path.read_bytes()).hexdigest()
+    if actual != expected:
+        raise ValueError(f"FROZEN_INPUT_HASH_MISMATCH:{label}")
 
 
 def _load_preset(compiled_dir: Path) -> tuple[dict[str, Any], Path]:
@@ -157,9 +171,9 @@ def _unfrozen_preset_values(preset: dict[str, Any]) -> list[str]:
     return missing
 
 
-def _contrast_definitions(path: Path, bundles: list[Any]) -> dict[str, list[dict[str, Any]]]:
+def _contrast_definitions(path: Path | None, bundles: list[Any]) -> dict[str, list[dict[str, Any]]]:
     by_model: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    if path.exists():
+    if path is not None and path.exists():
         with path.open(newline="", encoding="utf-8-sig") as stream:
             rows = list(csv.DictReader(stream))
         grouped: dict[tuple[str, str, str], dict[str, float]] = defaultdict(dict)
@@ -383,12 +397,25 @@ def run_processed_hb(
     started = datetime.now(timezone.utc)
     rows: dict[str, list[dict[str, Any]]] = defaultdict(list)
     solver = preset["solver"]
+    # An explicit, non-empty ``models`` list in the frozen preset limits
+    # compilation to those estimands; an empty/absent list compiles every
+    # supported model. Keep the expected list at function scope so the final
+    # success count and manifest use the same contract.
+    requested_models = tuple(preset.get("models") or ())
+    expected_model_ids = requested_models or PROCESSED_HB_MODEL_ORDER
     events_path = _resolve_manifest_artifact(manifest.events_uri, compiled, data_root)
+    _verify_frozen_input_hash(events_path, manifest.frozen_input_sha256.get("events", ""), "events")
     contrast_path = (
         _resolve_manifest_artifact(manifest.contrast_matrix_uri, compiled, data_root)
         if manifest.contrast_matrix_uri
-        else Path()
+        else None
     )
+    if contrast_path is not None:
+        _verify_frozen_input_hash(
+            contrast_path,
+            manifest.frozen_input_sha256.get("contrast_matrix", ""),
+            "contrast_matrix",
+        )
     successful_pairs: set[str] = set()
     eligible_pairs: set[str] = set()
     requested_estimands: set[tuple[str, str, str]] = set()
@@ -704,10 +731,6 @@ def run_processed_hb(
                 raise ValueError("DESIGN_DRIFT_ORDER_OUT_OF_RANGE")
             bundles = []
             compilers: tuple[Any, ...] = (compile_condition_glm, compile_post_event_fir, compile_event_order_glm)
-            # An explicit, non-empty ``models`` list in the frozen preset limits
-            # compilation to those estimands; an empty/absent list preserves the
-            # historical behaviour of compiling every supported model.
-            requested_models = tuple(preset.get("models") or ())
             if requested_models:
                 supported = {
                     "compile_condition_glm": "glm_conditions_canonical_td_v1",
@@ -788,7 +811,9 @@ def run_processed_hb(
                 for chromophore in ("hbo", "hbr")
             )
             contrast_input_sha256 = (
-                hashlib.sha256(contrast_path.read_bytes()).hexdigest() if contrast_path.is_file() else ""
+                hashlib.sha256(contrast_path.read_bytes()).hexdigest()
+                if contrast_path is not None and contrast_path.is_file()
+                else ""
             )
             bundles = [
                 bind_design_contrasts(
@@ -893,7 +918,7 @@ def run_processed_hb(
                 )
             if hbt_failed:
                 continue
-            record_pair_success = len(bundles) == 3
+            record_pair_success = len(bundles) == len(expected_model_ids)
             for bundle in bundles:
                 matrix_uri = write_design_matrix(derivatives, run.fnirs_record_id, bundle)
                 rows["designs"].append(
@@ -1270,7 +1295,7 @@ def run_processed_hb(
                     and row["calculation_status"] == "success"
                 }
             )
-            for model in preset["models"]
+            for model in expected_model_ids
             for chromophore in ("hbo", "hbr")
         },
         "record_pairs_by_contrast_chromophore": contrast_counts,

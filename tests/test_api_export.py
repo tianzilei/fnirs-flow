@@ -292,13 +292,25 @@ def test_imported_project_is_read_only_and_fork_owns_package(tmp_path):
     assert imported.status_code == 200
     assert client.get(f"/api/projects/{target_id}/flow").json()["flow_id"]
     assert (
-        _put_flow(client,
+        _put_flow(
+            client,
             f"/api/projects/{target_id}/flow",
             json={"flow": {"flow_id": "forbidden"}},
         ).status_code
         == 409
     )
     assert client.post(f"/api/projects/{target_id}/compile").status_code == 409
+
+    import fnirs_flow.api.app as api_module
+    from fnirs_flow.application.project_use_cases import ProjectReadOnlyError
+
+    store = api_module.get_store()
+    with pytest.raises(ProjectReadOnlyError):
+        store.save_draft(target_id, {"flow_id": "forbidden-draft"})
+    with pytest.raises(ProjectReadOnlyError):
+        store.update_flow(target_id, {"flow_id": "forbidden"})
+    with pytest.raises(ProjectReadOnlyError):
+        store.switch_design_branch(target_id, "main")
 
     forked = client.post(
         f"/api/projects/{target_id}/fork",
@@ -308,9 +320,7 @@ def test_imported_project_is_read_only_and_fork_owns_package(tmp_path):
     fork_id = forked.json()["fork_project_id"]
     fork_flow = client.get(f"/api/projects/{fork_id}/flow").json()
     assert fork_flow["flow_id"]
-    import fnirs_flow.api.app as api_module
-
-    fork_output = api_module.get_store().get_output_dir(fork_id)
+    fork_output = store.get_output_dir(fork_id)
     assert (fork_output / "compiled" / "plan.json").exists()
     fork_status = client.get(f"/api/projects/{fork_id}/import-status").json()
     assert not fork_status["read_only"]
@@ -431,11 +441,7 @@ def test_results_endpoint_bounds_csv_preview(tmp_path):
     project = client.post("/api/projects", json={"name": "Bounded Results"}).json()
     import fnirs_flow.api.app as api_module
 
-    table_dir = (
-        api_module.get_store().get_output_dir(project["id"])
-        / "derivatives"
-        / "processed_hb_first_level"
-    )
+    table_dir = api_module.get_store().get_output_dir(project["id"]) / "derivatives" / "processed_hb_first_level"
     table_dir.mkdir(parents=True)
     rows = ["metric,value", *(f"m{index},{index}" for index in range(12))]
     (table_dir / "residual_qc.csv").write_text("\n".join(rows), encoding="utf-8")

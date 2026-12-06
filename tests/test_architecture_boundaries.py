@@ -14,8 +14,15 @@ PACKAGE_ROOT = PROJECT_ROOT / "fnirs_flow"
 # on ``api`` or ``cli``.
 ALLOWED_INTERNAL_DEPENDENCIES: dict[str, set[str]] = {
     "application": {
-        "compiler", "data", "execution", "exporters", "flow", "history",
-        "infrastructure", "validation", "recommendation",
+        "compiler",
+        "data",
+        "execution",
+        "exporters",
+        "flow",
+        "history",
+        "infrastructure",
+        "validation",
+        "recommendation",
     },
     "flow": {"validation"},  # migration compatibility only; removed with schema v0.1
     "validation": {"flow", "registry", "security"},
@@ -27,8 +34,16 @@ ALLOWED_INTERNAL_DEPENDENCIES: dict[str, set[str]] = {
     "compiler": {"dependencies", "execution", "flow", "infrastructure", "validation"},
     # Processed-Hb orchestration consumes the dedicated scientific-analysis
     # kernel; execution remains the owner of I/O and task fan-out.
-    "execution": {"acquisition", "adapters", "analysis", "data", "infrastructure", "processed_hb",
-                  "registry", "settings"},
+    "execution": {
+        "acquisition",
+        "adapters",
+        "analysis",
+        "data",
+        "infrastructure",
+        "processed_hb",
+        "registry",
+        "settings",
+    },
     "acquisition": {"adapters"},
     "exporters": {"execution", "infrastructure", "validation"},
 }

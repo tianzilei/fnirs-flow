@@ -51,13 +51,15 @@ def generate_methods_section(
 
     # Add evidence references if provided
     if evidence_refs:
-        lines.extend([
-            "",
-            "### Evidence References",
-            "",
-            "The following evidence sources informed the analysis methodology:",
-            "",
-        ])
+        lines.extend(
+            [
+                "",
+                "### Evidence References",
+                "",
+                "The following evidence sources informed the analysis methodology:",
+                "",
+            ]
+        )
         for ref in evidence_refs:
             lines.append(f"- {ref}")
 

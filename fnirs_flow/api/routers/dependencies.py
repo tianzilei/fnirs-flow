@@ -89,8 +89,13 @@ async def _record_approval(plan_id: str) -> dict[str, Any]:
             approval.model_dump_json(indent=2), encoding="utf-8"
         )
         tx.commit()
-    return {"status": "approval_recorded", "plan_id": plan_id, "revision": plan.revision,
-            "installation_started": False, "message": "Approval was recorded; no download or installation was started."}
+    return {
+        "status": "approval_recorded",
+        "plan_id": plan_id,
+        "revision": plan.revision,
+        "installation_started": False,
+        "message": "Approval was recorded; no download or installation was started.",
+    }
 
 
 @router.post("/api/dependencies/plans/{plan_id}/record-approval")
@@ -119,6 +124,7 @@ async def reject_dependency_plan(plan_id: str) -> dict[str, Any]:
 @router.get("/api/dependencies/installations/{task_id}")
 async def get_installation_status(task_id: str) -> dict[str, Any]:
     from fnirs_flow.dependencies.installer import get_installation_orchestrator
+
     for task in get_installation_orchestrator().list_tasks():
         if task.task_id == task_id:
             return cast(dict[str, Any], task.model_dump())
@@ -128,6 +134,7 @@ async def get_installation_status(task_id: str) -> dict[str, Any]:
 @router.post("/api/dependencies/installations/{task_id}/cancel")
 async def cancel_installation(task_id: str) -> dict[str, Any]:
     from fnirs_flow.dependencies.installer import get_installation_orchestrator
+
     if get_installation_orchestrator().cancel(task_id):
         return {"status": "cancelled", "task_id": task_id}
     raise HTTPException(status_code=404, detail="Task not found or already completed")
@@ -136,12 +143,14 @@ async def cancel_installation(task_id: str) -> dict[str, Any]:
 @router.get("/api/dependency-environments")
 async def list_dependency_environments() -> Any:
     from fnirs_flow.dependencies.installer import get_installation_orchestrator
+
     return get_installation_orchestrator().list_environments()
 
 
 @router.delete("/api/dependency-environments/{environment_id:path}")
 async def delete_dependency_environment(environment_id: str) -> dict[str, Any]:
     from fnirs_flow.dependencies.installer import get_installation_orchestrator
+
     parts = environment_id.split("/", 1)
     if len(parts) != 2:
         raise HTTPException(status_code=400, detail="Invalid environment_id format")

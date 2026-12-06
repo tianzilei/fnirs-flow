@@ -88,9 +88,7 @@ def parse_vendor_processed_hb(
                 pending_condition_kind = "gain" if condition_kind_hint == "gain" else "voltage"
                 pending_condition_count = len(labels)
                 condition_kind_hint = ""
-            elif pending_condition_kind and re.fullmatch(
-                r"[-+0-9.eE]+(?:\s*,\s*[-+0-9.eE]+){2,}", stripped
-            ):
+            elif pending_condition_kind and re.fullmatch(r"[-+0-9.eE]+(?:\s*,\s*[-+0-9.eE]+){2,}", stripped):
                 try:
                     parsed_condition_values = [float(item.strip()) for item in stripped.split(",")]
                 except ValueError as exc:
@@ -134,12 +132,8 @@ def parse_vendor_processed_hb(
         channel_labels = [part.strip() for part in re.split(r"[\t,]", lines[header_index - 1].rstrip())]
         if len(channel_labels) == len(header_names):
             for i, chrom_name in enumerate(header_names):
-                aligned_chrom = {"oxyhb": "hbo", "deoxyhb": "hbr", "totalhb": "hbt"}.get(
-                    _norm(chrom_name)
-                )
-                channel_match = re.search(
-                    r"(?:ch(?:annel)?)[ _-]*(\d+)", channel_labels[i], flags=re.IGNORECASE
-                )
+                aligned_chrom = {"oxyhb": "hbo", "deoxyhb": "hbr", "totalhb": "hbt"}.get(_norm(chrom_name))
+                channel_match = re.search(r"(?:ch(?:annel)?)[ _-]*(\d+)", channel_labels[i], flags=re.IGNORECASE)
                 if aligned_chrom and channel_match:
                     fields[(int(channel_match.group(1)), aligned_chrom)] = i
     channels_numbers = sorted({n for n, _ in fields})

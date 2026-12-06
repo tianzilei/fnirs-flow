@@ -18,26 +18,45 @@ def _library(root: Path) -> None:
     _write(
         root / "sources.csv",
         ["source_id", "study_id", "title", "year", "source_type", "source_path_or_url"],
-        [{
-            "source_id": "S1", "study_id": "ST1", "title": "Paper", "year": "2025",
-            "source_type": "paper", "source_path_or_url": "paper.md",
-        }],
+        [
+            {
+                "source_id": "S1",
+                "study_id": "ST1",
+                "title": "Paper",
+                "year": "2025",
+                "source_type": "paper",
+                "source_path_or_url": "paper.md",
+            }
+        ],
     )
     _write(
         root / "atom_evidence_links.csv",
         [
-            "link_id", "source_id", "target_object_type", "target_object_id", "evidence_use",
-            "confidence", "quote_or_summary",
+            "link_id",
+            "source_id",
+            "target_object_type",
+            "target_object_id",
+            "evidence_use",
+            "confidence",
+            "quote_or_summary",
         ],
         [
             {
-                "link_id": "L1", "source_id": "S1", "target_object_type": "method_atom",
-                "target_object_id": "A1", "evidence_use": "method_atom", "confidence": "high",
+                "link_id": "L1",
+                "source_id": "S1",
+                "target_object_type": "method_atom",
+                "target_object_id": "A1",
+                "evidence_use": "method_atom",
+                "confidence": "high",
                 "quote_or_summary": "summary",
             },
             {
-                "link_id": "L2", "source_id": "MISSING", "target_object_type": "",
-                "target_object_id": "", "evidence_use": "background_only", "confidence": "direct",
+                "link_id": "L2",
+                "source_id": "MISSING",
+                "target_object_type": "",
+                "target_object_id": "",
+                "evidence_use": "background_only",
+                "confidence": "direct",
                 "quote_or_summary": "background",
             },
         ],

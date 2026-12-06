@@ -97,9 +97,7 @@ def write_run_result_tables(run_result: RunResultLike, outdir: Path) -> None:
             for key, value in row.items():
                 bad_paths = _non_finite_paths(value)
                 if bad_paths:
-                    raise ValueError(
-                        f"Non-finite {kind} result at row {row_index}, field '{key}' ({bad_paths[0]})"
-                    )
+                    raise ValueError(f"Non-finite {kind} result at row {row_index}, field '{key}' ({bad_paths[0]})")
         result_dir = outdir / "derivatives" / kind
         result_dir.mkdir(parents=True, exist_ok=True)
         stem = f"{run_result.run_id}_{kind}_results"
@@ -119,9 +117,12 @@ def write_run_result_tables(run_result: RunResultLike, outdir: Path) -> None:
         for path in (json_path, csv_path):
             source_atom_ids = sorted({str(row.get("source_atom_id", "")) for row in rows if row.get("source_atom_id")})
             artifact = path_artifact_summary(
-                path, outdir, artifact_type=f"{kind.title()}Results",
+                path,
+                outdir,
+                artifact_type=f"{kind.title()}Results",
                 artifact_id=f"{run_result.run_id}-{kind}-{path.suffix.lstrip('.')}",
-                atom_id=",".join(source_atom_ids), step_id=f"{kind}_output",
+                atom_id=",".join(source_atom_ids),
+                step_id=f"{kind}_output",
             )
             run_result.artifacts.append(artifact)
             for atom_id in source_atom_ids:

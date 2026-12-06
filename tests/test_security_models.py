@@ -72,9 +72,7 @@ class TestDependencyManifest:
 
 
 def test_capability_manifest_preserves_schema_checksum():
-    manifest = CapabilityManifest.model_validate(
-        {"allowed_operations": ["bandpass_filter"], "checksum": "sha256:abc"}
-    )
+    manifest = CapabilityManifest.model_validate({"allowed_operations": ["bandpass_filter"], "checksum": "sha256:abc"})
 
     assert manifest.model_dump()["checksum"] == "sha256:abc"
     assert "checksum" not in CapabilityManifest().model_dump()

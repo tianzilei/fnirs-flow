@@ -245,9 +245,7 @@ def run_benchmark(
     required_free = largest_size * (revision_count + 2)
     free_bytes = shutil.disk_usage(work_dir or tempfile.gettempdir()).free
     if free_bytes < required_free:
-        raise RuntimeError(
-            f"Insufficient free space: need approximately {required_free / 1024**3:.1f} GiB"
-        )
+        raise RuntimeError(f"Insufficient free space: need approximately {required_free / 1024**3:.1f} GiB")
 
     results: dict[str, Any] = {
         "valid": True,
@@ -335,10 +333,12 @@ def main() -> None:
     parser.add_argument("--revisions", type=int, default=10)
     parser.add_argument("--work-dir", type=Path)
     parser.add_argument("--output", type=Path, default=Path("benchmark_results.json"))
-    parser.add_argument("--cold-start", type=int, default=0, metavar="N",
-                        help="Run cold start benchmark with N projects (0 to skip)")
-    parser.add_argument("--cold-start-size", type=int, default=1, metavar="MIB",
-                        help="MiB per project for cold start benchmark")
+    parser.add_argument(
+        "--cold-start", type=int, default=0, metavar="N", help="Run cold start benchmark with N projects (0 to skip)"
+    )
+    parser.add_argument(
+        "--cold-start-size", type=int, default=1, metavar="MIB", help="MiB per project for cold start benchmark"
+    )
     args = parser.parse_args()
 
     results = run_benchmark(

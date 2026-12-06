@@ -180,11 +180,7 @@ def freeze_processed_hb_feature_artifacts(
     }
     if not software_version or not git_commit:
         raise ValueError("software_version and git_commit are required for a freeze")
-    missing_hashes = [
-        key
-        for key in ("config_sha256", "input_manifest_sha256", "mapping_sha256")
-        if not manifest[key]
-    ]
+    missing_hashes = [key for key in ("config_sha256", "input_manifest_sha256", "mapping_sha256") if not manifest[key]]
     if missing_hashes:
         raise ValueError(f"freeze inputs are required and must exist: {', '.join(missing_hashes)}")
     identity_fields = (

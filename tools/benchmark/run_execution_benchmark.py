@@ -186,10 +186,7 @@ def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
         **deterministic,
         "timing": {
             "compute_seconds": sum(item["wall_seconds"] for item in runs),
-            "io_seconds": sum(
-                item["stages"]["read_seconds"] + item["stages"]["artifact_io_seconds"]
-                for item in runs
-            ),
+            "io_seconds": sum(item["stages"]["read_seconds"] + item["stages"]["artifact_io_seconds"] for item in runs),
             "summary_seconds": max(0.0, time.perf_counter() - started_wall),
             "cpu_seconds": time.process_time() - started_cpu,
             "stages": [item["stages"] for item in runs],

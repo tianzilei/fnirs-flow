@@ -23,6 +23,7 @@ __all__ = [
     "validate_subject_split_no_leakage",
 ]
 
+
 @dataclass(frozen=True)
 class GroupDesignResult:
     analysis_table: list[dict[str, Any]]
@@ -142,10 +143,7 @@ def _treatment_interaction_columns(
                 for index, row in enumerate(rows):
                     matrix[index].append(
                         1.0
-                        if all(
-                            str(row.get(factor, "")) == level
-                            for factor, level in zip(combo, levels, strict=True)
-                        )
+                        if all(str(row.get(factor, "")) == level for factor, level in zip(combo, levels, strict=True))
                         else 0.0
                     )
     return column_names, matrix
@@ -247,10 +245,7 @@ def build_group_design_matrix(
             max_order=len(design_factors) if design_type == "full_factorial" else int(len(design_factors) >= 2) + 1,
         )
         column_names = ["intercept", *main_columns, *interaction_columns]
-        matrix = [
-            [1.0, *main_matrix[index], *interaction_matrix[index]]
-            for index in range(len(included))
-        ]
+        matrix = [[1.0, *main_matrix[index], *interaction_matrix[index]] for index in range(len(included))]
     elif design_type in {"repeated_measures", "mixed_effects"}:
         design_factors = [*(factors or [group_column]), *within_subject_factors]
         design_factors = list(dict.fromkeys(factor for factor in design_factors if factor))
@@ -293,8 +288,7 @@ def build_group_design_matrix(
     return GroupDesignResult(
         analysis_table=included,
         design_matrix=[
-            {column: float(value) for column, value in zip(column_names, row, strict=True)}
-            for row in matrix
+            {column: float(value) for column, value in zip(column_names, row, strict=True)} for row in matrix
         ],
         column_names=column_names,
         rank=rank,
@@ -316,7 +310,7 @@ def compile_contrast_expression(expression: str, column_names: list[str]) -> lis
     position = 0
     matched = False
     for match in pattern.finditer(expr):
-        skipped = expr[position:match.start()].strip()
+        skipped = expr[position : match.start()].strip()
         if skipped:
             raise ValueError(f"CONTRAST_NOT_ESTIMABLE: unsupported contrast syntax near '{skipped}'")
         sign_text, scalar_text, name = match.groups()
@@ -701,7 +695,7 @@ def _estimate_cov_beta(
     if covariance == "ols":
         return mse * xtx_inv
     if covariance in {"hc0", "heteroscedastic", "robust"}:
-        meat: np.ndarray = x.T @ np.diag(residuals ** 2) @ x
+        meat: np.ndarray = x.T @ np.diag(residuals**2) @ x
         result_robust: np.ndarray = xtx_inv @ meat @ xtx_inv
         return result_robust
     if covariance in {"cluster", "cluster_robust"}:
@@ -801,10 +795,7 @@ def summarize_cluster_inference(
     intentionally auditable and conservative, not a replacement for spatial
     adjacency-aware permutation engines.
     """
-    significant = [
-        row for row in contrast_rows
-        if row.get("p_value", "") != "" and float(row["p_value"]) <= alpha
-    ]
+    significant = [row for row in contrast_rows if row.get("p_value", "") != "" and float(row["p_value"]) <= alpha]
     grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     for row in significant:
         key = (
@@ -849,11 +840,7 @@ def _cluster_summary_row(
     adjacency_column: str,
 ) -> dict[str, Any]:
     p_values = [float(row["p_value"]) for row in rows]
-    permutation_values = [
-        float(row["permutation_p_value"])
-        for row in rows
-        if row.get("permutation_p_value", "") != ""
-    ]
+    permutation_values = [float(row["permutation_p_value"]) for row in rows if row.get("permutation_p_value", "") != ""]
     return {
         "source_atom_id": source_atom_id,
         "contrast_name": contrast_name,

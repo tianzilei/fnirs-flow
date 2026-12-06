@@ -26,6 +26,7 @@ __all__ = [
     "wavelet_motion_correction",
 ]
 
+
 def optical_density(raw: Any) -> Any:
     """Convert raw intensity to optical density.
 
@@ -103,6 +104,7 @@ def beer_lambert_law(raw: Any, ppf: Any = 6.0, sd_distances: Any = None) -> Any:
 
         if sd_distances is not None:
             from fnirs_flow.acquisition.mbll import explicit_distance_mbll
+
             return explicit_distance_mbll(raw, ppf, sd_distances)
         return _bll(raw, ppf=ppf)
     except ImportError:
@@ -187,6 +189,7 @@ def filter_raw(
         raw.set_annotations(source.annotations.copy())
         if hasattr(source, "_fnirs_flow_acquisition"):
             from copy import deepcopy
+
             raw._fnirs_flow_acquisition = deepcopy(source._fnirs_flow_acquisition)
     elif method == "fir":
         raw.filter(l_freq=l_freq, h_freq=h_freq, **kwargs)

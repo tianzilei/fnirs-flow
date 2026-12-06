@@ -104,9 +104,7 @@ class ZipJsonHistoryStore:
     def save_state(self, state: HistoryState) -> None:
         current = self.get_state()
         if int(current.revision) != int(state.revision):
-            raise BranchHeadConflict(
-                "History state changed concurrently; reload before saving"
-            )
+            raise BranchHeadConflict("History state changed concurrently; reload before saving")
         updated = state.model_copy(deep=True)
         updated.revision = int(state.revision) + 1
         self._write_json(self._state_path(), updated.model_dump())

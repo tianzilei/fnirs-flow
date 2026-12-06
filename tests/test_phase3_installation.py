@@ -315,6 +315,7 @@ class TestDependencyInstaller:
         )
         # Approve plan
         from fnirs_flow.dependencies.policies import get_policy_manager
+
         policy_manager = get_policy_manager()
         policy_manager.approve_plan(f"{plan.plan_id}:{plan.revision}")
 
@@ -337,6 +338,7 @@ class TestDependencyInstaller:
 
         # Create a mock task
         from fnirs_flow.dependencies.models import InstallationTask
+
         task = InstallationTask(
             task_id="test-task",
             plan_id="test-plan",
@@ -360,8 +362,10 @@ class TestDependencyInstaller:
 
         # Command with potential credentials
         cmd = [
-            "pip", "install",
-            "--index-url", "https://user:token@private.pypi.com/simple",
+            "pip",
+            "install",
+            "--index-url",
+            "https://user:token@private.pypi.com/simple",
             "package",
         ]
 
@@ -447,6 +451,7 @@ class TestPhase3Integration:
         )
         # Approve plan
         from fnirs_flow.dependencies.policies import get_policy_manager
+
         policy_manager = get_policy_manager()
         policy_manager.approve_plan(f"{plan.plan_id}:{plan.revision}")
 
@@ -499,6 +504,7 @@ class TestDesignDocumentCompliance:
         # Verify _install_package builds command as array
         # (This is a structural test - the actual method uses subprocess.run with list)
         import inspect
+
         source = inspect.getsource(installer._install_package)
         assert "pip_cmd" in source
         assert "subprocess.run" in source

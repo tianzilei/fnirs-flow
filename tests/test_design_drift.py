@@ -27,7 +27,12 @@ class _Event:
 
 def _events(count: int = 5, spacing: float = 60.0, duration: float = 30.0, start: float = 120.0):
     return [
-        _Event(onset=start + i * spacing, duration=duration, trial_type=f"manipulation_{i + 1}", event_number=str(i + 1))
+        _Event(
+            onset=start + i * spacing,
+            duration=duration,
+            trial_type=f"manipulation_{i + 1}",
+            event_number=str(i + 1),
+        )
         for i in range(count)
     ]
 
@@ -72,7 +77,7 @@ def test_drift_order_recovers_event_amplitude_under_quadratic_drift():
     design0 = compile_condition_glm(t, events, drift_order=0)
     design2 = compile_condition_glm(t, events, drift_order=2)
     u = (t - t.mean()) / (t[-1] - t[0])
-    drift = 4.0 * u ** 2 - 2.0 * u
+    drift = 4.0 * u**2 - 2.0 * u
 
     truth = 0.8
     response = design0.matrix[:, 0] * truth

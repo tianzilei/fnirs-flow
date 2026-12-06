@@ -74,11 +74,7 @@ def write_continuous_vas_derivatives(outdir: str | Path, result: Mapping[str, An
         "execution_command",
         "input_sha256",
     )
-    missing_provenance = [
-        key
-        for key in required_provenance
-        if not provenance.get(key)
-    ]
+    missing_provenance = [key for key in required_provenance if not provenance.get(key)]
     if missing_provenance:
         raise ValueError(f"FORMAL_DERIVATIVE_PROVENANCE_MISSING: {', '.join(missing_provenance)}")
     root = Path(outdir)
@@ -94,8 +90,7 @@ def write_continuous_vas_derivatives(outdir: str | Path, result: Mapping[str, An
         "duplicate_audit": _write_json(root / "continuous_vas_duplicate_audit.json", result["duplicate_audit"]),
     }
     artifact_hashes = {
-        path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in paths.values()
+        path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths.values()
     }
     manifest = {
         "schema_version": "1.0.0",
@@ -379,9 +374,7 @@ def run_continuous_vas_models(
         ar_groups,
         target_mask=ar_mask[:, None],
         inner_folds=inner_folds,
-        modality_groups=["static"] * static.shape[1]
-        + ["history", "history", "design"]
-        + physiology_modalities,
+        modality_groups=["static"] * static.shape[1] + ["history", "history", "design"] + physiology_modalities,
         pca_variance={group: modality_pca_variance for group in set(physiology_modalities)},
         feature_selection_k=feature_selection_k,
     )
@@ -496,12 +489,8 @@ def run_continuous_vas_models(
         ),
     ):
         comparisons[name] = {
-            "permutation": _permutation_delta(
-                a, b, groups, evaluation_mask, n_permutations=n_permutations, rng=rng
-            ),
-            "cluster_bootstrap": _cluster_bootstrap(
-                a, b, groups, evaluation_mask, n_bootstrap=n_bootstrap, rng=rng
-            ),
+            "permutation": _permutation_delta(a, b, groups, evaluation_mask, n_permutations=n_permutations, rng=rng),
+            "cluster_bootstrap": _cluster_bootstrap(a, b, groups, evaluation_mask, n_bootstrap=n_bootstrap, rng=rng),
             "fairness_audit": {
                 "same_target": True,
                 "same_evaluation_mask": True,
@@ -543,8 +532,7 @@ def run_continuous_vas_models(
             "restart_policy": "never_restart_after_interruption",
         },
         "folds": {
-            key: value.get("folds", [])
-            for key, value in {"M0-static": m0, "M3": m3, "M0-AR": m0_ar, "M4": m4}.items()
+            key: value.get("folds", []) for key, value in {"M0-static": m0, "M3": m3, "M0-AR": m0_ar, "M4": m4}.items()
         },
         "duplicate_audit": duplicate_audit,
         "resampling_standard_met": standard_met,

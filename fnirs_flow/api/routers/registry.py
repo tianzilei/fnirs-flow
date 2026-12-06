@@ -108,9 +108,7 @@ async def list_atom_templates() -> list[dict[str, Any]]:
                 "implementation_callable": template.implementation_callable,
                 "implementation_status": template.implementation_status,
                 "capability_manifest": (
-                    template.capability_manifest.model_dump(mode="json")
-                    if template.capability_manifest
-                    else None
+                    template.capability_manifest.model_dump(mode="json") if template.capability_manifest else None
                 ),
                 "operation_contract": (
                     {

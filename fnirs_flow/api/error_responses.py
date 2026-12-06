@@ -14,15 +14,23 @@ from fnirs_flow.api.exceptions import (
     ProjectRevisionConflictError,
     ProjectTransactionError,
 )
+from fnirs_flow.application.project_use_cases import ProjectReadOnlyError
 
 
 async def flow_version_conflict_handler(_request: Request, error: Exception) -> JSONResponse:
     exc = cast(FlowVersionConflictError, error)
-    return JSONResponse(status_code=409, content={
-        "code": "FLOW_VERSION_CONFLICT", "message": str(exc), "stage": "save", "recoverable": True,
-        "suggested_action": "Keep your draft; reload the saved Flow or save the draft in a fork",
-        "current_version": exc.current_version, "requested_version": exc.requested_version,
-    })
+    return JSONResponse(
+        status_code=409,
+        content={
+            "code": "FLOW_VERSION_CONFLICT",
+            "message": str(exc),
+            "stage": "save",
+            "recoverable": True,
+            "suggested_action": "Keep your draft; reload the saved Flow or save the draft in a fork",
+            "current_version": exc.current_version,
+            "requested_version": exc.requested_version,
+        },
+    )
 
 
 def api_error(
@@ -43,6 +51,19 @@ def api_error(
             "stage": stage,
             "recoverable": recoverable,
             "suggested_action": suggested_action,
+        },
+    )
+
+
+async def project_read_only_handler(_request: Request, error: Exception) -> JSONResponse:
+    return JSONResponse(
+        status_code=409,
+        content={
+            "code": "PROJECT_READ_ONLY",
+            "message": str(error),
+            "stage": "edit",
+            "recoverable": True,
+            "suggested_action": "Fork the imported project before editing",
         },
     )
 
@@ -112,3 +133,4 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(ProjectBusyError, project_busy_handler)
     app.add_exception_handler(ProjectLockTimeoutError, lock_timeout_handler)
     app.add_exception_handler(ProjectTransactionError, transaction_error_handler)
+    app.add_exception_handler(ProjectReadOnlyError, project_read_only_handler)

@@ -1194,15 +1194,22 @@ def main(argv: list[str] | None = None) -> int:
         help="Package profile (default: reproducibility_package)",
     )
     p_export.add_argument(
-        "--max-size-mb", type=_positive_package_mb, metavar="FLOAT",
+        "--max-size-mb",
+        type=_positive_package_mb,
+        metavar="FLOAT",
         help="Maximum compressed and extracted package size in MiB (default: 10)",
     )
     p_export.add_argument(
-        "--max-member-mb", type=_positive_package_mb, metavar="FLOAT",
+        "--max-member-mb",
+        type=_positive_package_mb,
+        metavar="FLOAT",
         help="Maximum extracted member size in MiB (default: 8)",
     )
     p_export.add_argument(
-        "--exclude-name", action="append", default=[], metavar="NAME",
+        "--exclude-name",
+        action="append",
+        default=[],
+        metavar="NAME",
         help="Exclude a member basename or fnmatch pattern; repeat to exclude more members",
     )
     p_export.set_defaults(func=cmd_export)

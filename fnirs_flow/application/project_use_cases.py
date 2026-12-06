@@ -382,6 +382,16 @@ class ProjectStore:
             return True
         return self.ensure_project_loaded(project_id)
 
+    def _ensure_editable(self, project_id: str) -> bool:
+        """Materialize a project and reject mutations of imported read-only projects."""
+        if not self._ensure_writable(project_id):
+            return False
+        if get_import_metadata(self, project_id).get("read_only", False):
+            raise ProjectReadOnlyError(
+                "IMPORTED_PROJECT_READ_ONLY: fork the imported package before editing or compiling"
+            )
+        return True
+
     def register_transaction(self, project_id: str, tx: ProjectTransaction) -> None:
         """Register an active transaction for a project."""
         self._active_transactions[project_id] = tx
@@ -555,9 +565,20 @@ class ProjectStore:
         result: dict[str, Any] = proj.get("flow", {})
         return result
 
-    def update_flow(self, project_id: str, flow: dict[str, Any], *, debounce: bool = False) -> bool:
+    def update_flow(
+        self,
+        project_id: str,
+        flow: dict[str, Any],
+        *,
+        debounce: bool = False,
+        allow_read_only: bool = False,
+    ) -> bool:
         if project_id not in self._materialized_projects and not self.ensure_project_loaded(project_id):
             return False
+        if not allow_read_only and get_import_metadata(self, project_id).get("read_only", False):
+            raise ProjectReadOnlyError(
+                "IMPORTED_PROJECT_READ_ONLY: fork the imported package before editing or compiling"
+            )
         from fnirs_flow.flow.empty_markers import normalize_empty_markers, remove_unconnected_auto_empty_markers
 
         raw_metadata = flow.get("metadata")
@@ -652,7 +673,7 @@ class ProjectStore:
         The draft is stored as pending_draft until confirmed or discarded.
         """
         with self._lock:
-            if not self._ensure_writable(project_id):
+            if not self._ensure_editable(project_id):
                 return False
             self._projects[project_id]["pending_draft"] = draft_flow
             self._persist(project_id, reason="draft_saved")
@@ -687,9 +708,7 @@ class ProjectStore:
         applied; the draft is always stored.
         """
         with self._lock:
-            if project_id not in self._projects:
-                return False
-            if project_id not in self._materialized_projects and not self.ensure_project_loaded(project_id):
+            if not self._ensure_editable(project_id):
                 return False
             project = self._projects.get(project_id)
             if project is None:
@@ -710,7 +729,7 @@ class ProjectStore:
         Returns the confirmed flow, or None if no draft exists.
         """
         with self._lock:
-            if not self._ensure_writable(project_id):
+            if not self._ensure_editable(project_id):
                 return None
             draft: dict[str, Any] | None = self._projects[project_id].get("pending_draft")
             if draft is None:
@@ -725,7 +744,7 @@ class ProjectStore:
     def discard_draft(self, project_id: str) -> bool:
         """Discard the pending draft without applying it."""
         with self._lock:
-            if not self._ensure_writable(project_id):
+            if not self._ensure_editable(project_id):
                 return False
             if self._projects[project_id].get("pending_draft") is None:
                 return False
@@ -798,6 +817,7 @@ class ProjectStore:
 
         if project_id not in self._projects:
             return None
+        self._ensure_editable(project_id)
         previous = json.loads(json.dumps(self._projects[project_id]))
 
         with ProjectTransaction(self, project_id, reason=f"restored_revision_{revision}") as tx:
@@ -855,9 +875,7 @@ class ProjectStore:
             revision=revision,
             created_at=datetime.now(timezone.utc).isoformat(),
             recommendation_decision_id=self._projects[project_id].get("current_recommendation_decision_id"),
-            recommendation_rules_version=(
-                self._projects[project_id].get("current_recommendation_rules_version")
-            ),
+            recommendation_rules_version=(self._projects[project_id].get("current_recommendation_rules_version")),
         )
 
         with self._lock:
@@ -945,7 +963,7 @@ class ProjectStore:
         reason: str = "manual_design_commit",
     ) -> str:
         """Create a new design commit from the current flow."""
-        self.ensure_project_loaded(project_id)
+        self._ensure_editable(project_id)
         flow = self._projects[project_id].get("flow", {})
         svc = self._history_service(project_id)
         commit_id = svc.commit(flow, message, reason=reason)
@@ -954,6 +972,7 @@ class ProjectStore:
 
     def create_design_branch(self, project_id: str, name: str, from_commit_id: str | None = None) -> dict[str, Any]:
         """Create a new design branch."""
+        self._ensure_editable(project_id)
         svc = self._history_service(project_id)
         branch = svc.create_branch(name, from_commit_id)
         self._persist(project_id, reason="design_branch_created")
@@ -961,6 +980,7 @@ class ProjectStore:
 
     def delete_design_branch(self, project_id: str, name: str) -> None:
         """Delete a design branch."""
+        self._ensure_editable(project_id)
         svc = self._history_service(project_id)
         svc.delete_branch(name)
         self._persist(project_id, reason="design_branch_deleted")
@@ -972,6 +992,7 @@ class ProjectStore:
 
     def switch_design_branch(self, project_id: str, target: str) -> dict[str, Any]:
         """Switch to a branch or commit. Returns the target flow."""
+        self._ensure_editable(project_id)
         svc = self._history_service(project_id)
         flow = svc.checkout(target)
         # Update the working copy
@@ -1838,8 +1859,7 @@ def export_project_package(
     snapshot_flow = selected_snapshot.get("flow")
     if not isinstance(snapshot_flow, dict) or not flows_match(snapshot_flow, compiled_flow):
         raise ValueError(
-            f"Project snapshot {selected_snapshot.get('snapshot_id', '<unknown>')} "
-            "does not match the compiled Flow"
+            f"Project snapshot {selected_snapshot.get('snapshot_id', '<unknown>')} does not match the compiled Flow"
         )
 
     attempts: list[dict[str, Any]] = []

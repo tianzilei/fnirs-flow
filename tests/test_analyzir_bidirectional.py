@@ -405,7 +405,7 @@ data <- hmrR_UnknownFunction(data, param1=1.0)
 
     def test_sci_params_import(self):
         """Test that SCI threshold is correctly imported."""
-        r_script = 'data <- hmrR_Sci(data, sciThresh=0.7)\n'
+        r_script = "data <- hmrR_Sci(data, sciThresh=0.7)\n"
         with tempfile.TemporaryDirectory() as tmpdir:
             r_path = Path(tmpdir) / "pipeline.R"
             r_path.write_text(r_script, encoding="utf-8")
@@ -417,7 +417,7 @@ data <- hmrR_UnknownFunction(data, param1=1.0)
 
     def test_bll_params_import(self):
         """Test that DPF is correctly imported from R."""
-        r_script = 'data <- hmrR_OD2Conc(data, DPF=c(6.2, 6.2))\n'
+        r_script = "data <- hmrR_OD2Conc(data, DPF=c(6.2, 6.2))\n"
         with tempfile.TemporaryDirectory() as tmpdir:
             r_path = Path(tmpdir) / "pipeline.R"
             r_path.write_text(r_script, encoding="utf-8")
@@ -464,10 +464,7 @@ class TestAnalyzIRRoundTrip:
         # Create JSON config from exported script
         json_config = {
             "data_path": "test.snirf",
-            "steps": [
-                {"func": s.func, "params": s.params}
-                for s in script.steps
-            ],
+            "steps": [{"func": s.func, "params": s.params} for s in script.steps],
         }
 
         with tempfile.TemporaryDirectory() as tmpdir:

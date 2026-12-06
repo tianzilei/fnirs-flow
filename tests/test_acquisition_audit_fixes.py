@@ -28,12 +28,17 @@ def signal():
     flags = np.zeros(20, dtype="u2")
     flags[0], flags[4] = 10, 320
     return OpticalSignal(
-        (100 + np.arange(60)).reshape(20, 1, 3), time,
+        (100 + np.arange(60)).reshape(20, 1, 3),
+        time,
         [{"channel_id": 42, "source_id": "T1", "detector_id": "R1", "map_id": "Map1"}],
-        np.array([780.0, 805.0, 830.0]), stage="dark_corrected",
-        flags=flags, marks=np.arange(20, dtype="i2"), errors=np.arange(20, dtype="i2") % 2,
+        np.array([780.0, 805.0, 830.0]),
+        stage="dark_corrected",
+        flags=flags,
+        marks=np.arange(20, dtype="i2"),
+        errors=np.arange(20, dtype="i2") % 2,
         metadata={
-            "source_sha256": "synthetic", "history": ["omm_reader", "dark_current_correction"],
+            "source_sha256": "synthetic",
+            "history": ["omm_reader", "dark_current_correction"],
             "event_time_source": "flags",
             "events": [{"onset": float(time[4]), "duration": 0.0, "protocol_type": "recorded_task_flag"}],
         },
@@ -63,10 +68,15 @@ def test_mbll_rejects_geometry_from_another_pair(optical_model, key, value):
         convert(raw, geometry, factors)
 
 
-@pytest.mark.parametrize("change,error", [
-    ("duplicate", "GEOMETRY_DUPLICATE_ID"), ("missing", "GEOMETRY_CHANNEL_MISSING"),
-    ("unit", "GEOMETRY_CONVENTION"), ("stage", "GEOMETRY_CONVENTION"),
-])
+@pytest.mark.parametrize(
+    "change,error",
+    [
+        ("duplicate", "GEOMETRY_DUPLICATE_ID"),
+        ("missing", "GEOMETRY_CHANNEL_MISSING"),
+        ("unit", "GEOMETRY_CONVENTION"),
+        ("stage", "GEOMETRY_CONVENTION"),
+    ],
+)
 def test_mbll_requires_unambiguous_subject_geometry(optical_model, change, error):
     raw, geometry, factors = optical_model
     if change == "duplicate":
@@ -164,10 +174,16 @@ def test_record_vectors_must_match_the_signal_time(signal, field):
 @pytest.mark.parametrize("unit", ["m", "cm", "", None])
 def test_localization_json_rejects_explicit_conflicting_units(tmp_path, unit):
     source = tmp_path / "registration.json"
-    source.write_text(json.dumps({
-        "stage": "mni_cortex", "unit": unit, "template_id": "template-A",
-        "channels": [{"channel_id": 42, "cortex_mni_mm": [0.03, 0.02, 0.05]}],
-    }))
+    source.write_text(
+        json.dumps(
+            {
+                "stage": "mni_cortex",
+                "unit": unit,
+                "template_id": "template-A",
+                "channels": [{"channel_id": 42, "cortex_mni_mm": [0.03, 0.02, 0.05]}],
+            }
+        )
+    )
     with pytest.raises(ValueError, match="LOCALIZATION_UNIT_CONFLICT"):
         import_projection_coordinate_csv(source, tmp_path / "export")
     assert not (tmp_path / "export").exists()
@@ -176,7 +192,8 @@ def test_localization_json_rejects_explicit_conflicting_units(tmp_path, unit):
 @pytest.mark.parametrize("legacy", [False, True])
 def test_localization_json_accepts_mm_and_legacy_missing_units(tmp_path, legacy):
     document = {
-        "stage": "mni_cortex", "template_id": "template-A",
+        "stage": "mni_cortex",
+        "template_id": "template-A",
         "channels": [{"channel_id": 42, "cortex_mni_mm": [30, 20, 50]}],
     }
     if not legacy:
@@ -191,7 +208,8 @@ def test_localization_json_accepts_mm_and_legacy_missing_units(tmp_path, legacy)
 def saved_registration(tmp_path):
     registration = register_mni(
         [{"channel_id": 42, "xyz_mm": [30, 20, 50]}, {"channel_id": 7, "xyz_mm": [-30, 20, 50]}],
-        input_stage="mni_cortex", template_id="template-A",
+        input_stage="mni_cortex",
+        template_id="template-A",
     )
     write_registration(registration, tmp_path / "registration", formats=["mat"])
     return tmp_path / "registration/registration.mat", tmp_path / "registration/channel_mapping.csv"
@@ -207,7 +225,10 @@ def test_mat_import_rejects_overwriting_saved_identity(saved_registration, tmp_p
         mapping.write_text("row_index,channel_id\n1,7\n2,42\n")
     with pytest.raises(ValueError, match="LOCALIZATION_IDENTITY_CONFLICT"):
         import_projection_coordinate_csv(
-            source, tmp_path / "export", template_id=template, channel_mapping_path=mapping,
+            source,
+            tmp_path / "export",
+            template_id=template,
+            channel_mapping_path=mapping,
         )
     assert not (tmp_path / "export").exists()
 
@@ -216,7 +237,10 @@ def test_mat_import_checks_identity_by_row_index_not_mapping_file_order(saved_re
     source, mapping = saved_registration
     mapping.write_text("row_index,channel_id\n2,7\n1,42\n")
     result = import_projection_coordinate_csv(
-        source, tmp_path / "export", template_id="template-A", channel_mapping_path=mapping,
+        source,
+        tmp_path / "export",
+        template_id="template-A",
+        channel_mapping_path=mapping,
     )["output"]
     assert [(row["channel_id"], row["mni_x"]) for row in result["rows"]] == [(7, -30), (42, 30)]
 
@@ -227,7 +251,10 @@ def test_legacy_mat_still_uses_explicit_identity_without_saved_fields(tmp_path):
     mapping = tmp_path / "mapping.csv"
     mapping.write_text("row_index,channel_id\n1,42\n")
     result = import_projection_coordinate_csv(
-        source, tmp_path / "export", template_id="template-A", channel_mapping_path=mapping,
+        source,
+        tmp_path / "export",
+        template_id="template-A",
+        channel_mapping_path=mapping,
     )["output"]
     assert result["rows"][0]["channel_id"] == 42
 
@@ -239,8 +266,11 @@ def test_mat_source_and_mapping_resolve_against_the_same_base_dir(saved_registra
     (elsewhere / "registration/channel_mapping.csv").write_text("row_index,channel_id\n1,99\n2,98\n")
     monkeypatch.chdir(elsewhere)
     result = import_projection_coordinate_csv(
-        "registration/registration.mat", tmp_path / "export", base_dir=tmp_path,
-        template_id="template-A", channel_mapping_path="registration/channel_mapping.csv",
+        "registration/registration.mat",
+        tmp_path / "export",
+        base_dir=tmp_path,
+        template_id="template-A",
+        channel_mapping_path="registration/channel_mapping.csv",
     )["output"]
     assert [row["channel_id"] for row in result["rows"]] == [42, 7]
 
@@ -251,13 +281,20 @@ def test_group_executor_resolves_relative_mat_mapping(saved_registration, tmp_pa
     elsewhere = tmp_path / "cwd"
     elsewhere.mkdir()
     monkeypatch.chdir(elsewhere)
-    dag = {"atoms": [{
-        "atom_id": "localize", "operation": "localization_projection_import", "execution_scope": "group",
-        "parameters": {
-            "path": "registration/registration.mat", "template_id": "template-A",
-            "channel_mapping_path": "registration/channel_mapping.csv",
-        },
-    }]}
+    dag = {
+        "atoms": [
+            {
+                "atom_id": "localize",
+                "operation": "localization_projection_import",
+                "execution_scope": "group",
+                "parameters": {
+                    "path": "registration/registration.mat",
+                    "template_id": "template-A",
+                    "channel_mapping_path": "registration/channel_mapping.csv",
+                },
+            }
+        ]
+    }
     results = ExecutionService()._execute_group_scope_atoms(dag, tmp_path)
     assert len(results) == 1 and results[0].status == "completed", results
     assert results[0].output_handles["channels"] == 2

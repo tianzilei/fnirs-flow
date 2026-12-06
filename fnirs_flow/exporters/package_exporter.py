@@ -214,9 +214,7 @@ def _portable_data_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
             run["path"] = uri
             run["uri"] = uri
 
-        events_relative = _portable_relative_path(
-            str(run.get("events_uri") or run.get("events_path", "")), old_root
-        )
+        events_relative = _portable_relative_path(str(run.get("events_uri") or run.get("events_path", "")), old_root)
         if events_relative:
             events_uri = str(create_external_data_uri(dataset_id, events_relative))
             run["events_path"] = events_uri
@@ -296,9 +294,13 @@ def portable_tabular_bytes(source: Path, project_root: Path) -> tuple[bytes, lis
                     if legacy and column == "local_path":
                         value = ""
                     elif (
-                        (source.name == "input_provenance.csv" and column == "input_uri")
-                        or (source.name == "run_manifest.csv" and column == "fnirs_signal_uri")
-                    ) and value and not value.startswith(("project://", "external-data://")):
+                        (
+                            (source.name == "input_provenance.csv" and column == "input_uri")
+                            or (source.name == "run_manifest.csv" and column == "fnirs_signal_uri")
+                        )
+                        and value
+                        and not value.startswith(("project://", "external-data://"))
+                    ):
                         value = str(create_external_data_uri("vendor-processed-hb", _local_basename(value)))
                     if value and not value.startswith(("project://", "external-data://")):
                         if is_absolute_local_path(value):
@@ -317,12 +319,14 @@ def portable_tabular_bytes(source: Path, project_root: Path) -> tuple[bytes, lis
                             )
                     if value != original:
                         row[index] = value
-                        rewrites.append({
-                            "column": column,
-                            "original_sha256": hashlib.sha256(original.encode("utf-8")).hexdigest(),
-                            "original_basename": _local_basename(original),
-                            "replacement": value,
-                        })
+                        rewrites.append(
+                            {
+                                "column": column,
+                                "original_sha256": hashlib.sha256(original.encode("utf-8")).hexdigest(),
+                                "original_basename": _local_basename(original),
+                                "replacement": value,
+                            }
+                        )
                 writer.writerow(row)
     finally:
         csv.field_size_limit(original_limit)
@@ -457,8 +461,7 @@ def export_package(
             write_generated(zf, "history/snapshots.jsonl", "\n".join(snapshot_lines) + "\n")
         if attempt_history:
             attempt_lines = [
-                json.dumps(_portable_project_json(dict(attempt), outdir), sort_keys=True)
-                for attempt in attempt_history
+                json.dumps(_portable_project_json(dict(attempt), outdir), sort_keys=True) for attempt in attempt_history
             ]
             write_generated(zf, "history/attempts.jsonl", "\n".join(attempt_lines) + "\n")
 
@@ -481,9 +484,7 @@ def export_package(
             if derivatives.exists():
                 for result_file in sorted(derivatives.rglob("*")):
                     if is_visible_data_file(result_file, root=outdir):
-                        add_portable_file(
-                            zf, result_file, result_file.relative_to(outdir).as_posix()
-                        )
+                        add_portable_file(zf, result_file, result_file.relative_to(outdir).as_posix())
                 # A processed-Hb rerun needs the reviewed spatial mapping but
                 # never the raw signal. The realized annotation table is a
                 # portable, hash-audited copy of that mapping.
@@ -623,11 +624,7 @@ def export_package(
 
     # Write an authoritative package manifest after all profile files are known.
     with zipfile.ZipFile(package_path, "r") as zf:
-        file_manifest = {
-            name: {"sha256": _hash_member(zf, name)}
-            for name in zf.namelist()
-            if name != "manifest.json"
-        }
+        file_manifest = {name: {"sha256": _hash_member(zf, name)} for name in zf.namelist() if name != "manifest.json"}
     file_manifest["manifest.json"] = {"sha256": ""}
     manifest = {
         "schema_version": "1.0.0",

@@ -1,4 +1,5 @@
 """Deterministic field-level diffs and explicit recommendation re-evaluation."""
+
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -26,23 +27,29 @@ def reevaluate_decision(previous: RecommendationDecision, *, candidates=None) ->
     fits = tuple(candidates) if candidates is not None else previous.method_fit
     ordered = order_method_fit(fits)
     chosen = ordered[0] if ordered else None
-    tier, status = apply_policy(
-        source_mode=previous.source_mode,
-        method_fit=chosen or previous.method_fit[0],
-        execution_status=previous.execution_status,
-        evidence_ready=False,
-    ) if chosen or previous.method_fit else (None, previous.decision_status)
-    return previous.model_copy(update={
-        "decision_id": f"reeval-{uuid4().hex[:16]}",
-        "supersedes_decision_id": previous.decision_id,
-        "candidate_scope": CandidateScope(
-            slot_id=previous.candidate_scope.slot_id,
-            candidate_ids=tuple(item.candidate_id for item in ordered),
-            known_coverage=previous.candidate_scope.known_coverage,
-            unknown_coverage=previous.candidate_scope.unknown_coverage,
-        ),
-        "method_fit": ordered,
-        "tier": tier,
-        "decision_status": status,
-        "generated_at": datetime.now(timezone.utc),
-    })
+    tier, status = (
+        apply_policy(
+            source_mode=previous.source_mode,
+            method_fit=chosen or previous.method_fit[0],
+            execution_status=previous.execution_status,
+            evidence_ready=False,
+        )
+        if chosen or previous.method_fit
+        else (None, previous.decision_status)
+    )
+    return previous.model_copy(
+        update={
+            "decision_id": f"reeval-{uuid4().hex[:16]}",
+            "supersedes_decision_id": previous.decision_id,
+            "candidate_scope": CandidateScope(
+                slot_id=previous.candidate_scope.slot_id,
+                candidate_ids=tuple(item.candidate_id for item in ordered),
+                known_coverage=previous.candidate_scope.known_coverage,
+                unknown_coverage=previous.candidate_scope.unknown_coverage,
+            ),
+            "method_fit": ordered,
+            "tier": tier,
+            "decision_status": status,
+            "generated_at": datetime.now(timezone.utc),
+        }
+    )

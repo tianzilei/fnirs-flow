@@ -27,9 +27,7 @@ class ProjectRevisionConflictError(ProjectTransactionError):
     def __init__(self, current_revision: int, requested_revision: int) -> None:
         self.current_revision = current_revision
         self.requested_revision = requested_revision
-        super().__init__(
-            f"Revision conflict: current={current_revision}, requested={requested_revision}"
-        )
+        super().__init__(f"Revision conflict: current={current_revision}, requested={requested_revision}")
 
 
 class ProjectLockTimeoutError(ProjectTransactionError):
@@ -38,9 +36,7 @@ class ProjectLockTimeoutError(ProjectTransactionError):
     def __init__(self, project_id: str, timeout: float) -> None:
         self.project_id = project_id
         self.timeout = timeout
-        super().__init__(
-            f"Could not acquire write lock for project '{project_id}' within {timeout}s"
-        )
+        super().__init__(f"Could not acquire write lock for project '{project_id}' within {timeout}s")
 
 
 class ProjectBusyError(ProjectTransactionError):
@@ -54,9 +50,7 @@ class ProjectBusyError(ProjectTransactionError):
     def __init__(self, operation: str, holder_id: str) -> None:
         self.operation = operation
         self.holder_id = holder_id
-        super().__init__(
-            f"Project is busy: operation '{operation}' is in progress (holder: {holder_id})"
-        )
+        super().__init__(f"Project is busy: operation '{operation}' is in progress (holder: {holder_id})")
 
 
 class StagingDirectoryError(ProjectTransactionError):

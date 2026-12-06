@@ -192,8 +192,12 @@ def _discover_local_bids_nirs(
                 )
             )
 
-        run_sources = sorted(p for p in local_root.rglob("*") if is_visible_data_file(p, root=local_root)
-                             and (p.name.endswith("_nirs.snirf") or p.suffix.lower() == ".omm"))
+        run_sources = sorted(
+            p
+            for p in local_root.rglob("*")
+            if is_visible_data_file(p, root=local_root)
+            and (p.name.endswith("_nirs.snirf") or p.suffix.lower() == ".omm")
+        )
         for f in run_sources:
             rel_path = str(f.relative_to(local_root))
             entities = _parse_bids_entities(f)
@@ -252,9 +256,7 @@ def _discover_local_bids_nirs(
         files=files,
         subject_session_runs=subject_runs,
         metadata_tables=metadata_tables,
-        access_instructions=(
-            f"Bind external-data://{entry.dataset_id}/ to the local BIDS-NIRS dataset directory."
-        ),
+        access_instructions=(f"Bind external-data://{entry.dataset_id}/ to the local BIDS-NIRS dataset directory."),
         license=entry.license,
         created_at=datetime.now(timezone.utc).isoformat(),
     )

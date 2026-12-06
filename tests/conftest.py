@@ -27,12 +27,13 @@ os.environ.setdefault("MNE_HOME", str(MNE_HOME))
 os.environ.setdefault("MNE_DONTWRITE_HOME", "true")
 
 
-SAMPLE_DATA_ROOT = Path(
-    os.environ.get("FNIRS_SAMPLE_DATA_ROOT", "/Volumes/新加卷/fnirs-flow-dev/Sample")
-)
+_sample_data_root = os.environ.get("FNIRS_SAMPLE_DATA_ROOT", "").strip()
+SAMPLE_DATA_ROOT = Path(_sample_data_root) if _sample_data_root else None
 
 
 def _bids_sample_root() -> Path | None:
+    if SAMPLE_DATA_ROOT is None:
+        return None
     candidate = SAMPLE_DATA_ROOT / "BIDS-NIRS-Tapping-master"
     return candidate if (candidate / "participants.tsv").is_file() else None
 
@@ -44,7 +45,7 @@ def bids_sample_root() -> Path:
     if root is None:
         pytest.skip(
             "BIDS-NIRS-Tapping sample dataset not found; set FNIRS_SAMPLE_DATA_ROOT "
-            "or make /Volumes/新加卷/fnirs-flow-dev/Sample available"
+            "to the directory that contains BIDS-NIRS-Tapping-master"
         )
     return root
 

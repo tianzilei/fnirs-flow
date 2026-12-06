@@ -70,7 +70,8 @@ class AutomatedEvidenceWorkspace:
                 scoped_key = f"{row['stage']}\0{row['idempotency_key']}"
                 try:
                     connection.execute(
-                        "UPDATE runs SET idempotency_key = ? WHERE run_id = ?", (scoped_key, row["run_id"]),
+                        "UPDATE runs SET idempotency_key = ? WHERE run_id = ?",
+                        (scoped_key, row["run_id"]),
                     )
                 except sqlite3.IntegrityError:
                     # Preserve legacy rows on collision; new requests remain safely scoped.
@@ -93,17 +94,20 @@ class AutomatedEvidenceWorkspace:
             connection.close()
 
     def start_run(
-        self, *, run_id: str, stage: str, idempotency_key: str,
-        payload: dict[str, Any], provenance: dict[str, Any],
+        self,
+        *,
+        run_id: str,
+        stage: str,
+        idempotency_key: str,
+        payload: dict[str, Any],
+        provenance: dict[str, Any],
     ) -> dict[str, Any]:
         """Create once by idempotency key and return the original run on replay."""
         encoded_payload = canonical_json_bytes(payload).decode()
         encoded_provenance = canonical_json_bytes(provenance).decode()
         scoped_key = f"{stage}\0{idempotency_key}"
         with self.transaction() as connection:
-            existing = connection.execute(
-                "SELECT * FROM runs WHERE idempotency_key = ?", (scoped_key,)
-            ).fetchone()
+            existing = connection.execute("SELECT * FROM runs WHERE idempotency_key = ?", (scoped_key,)).fetchone()
             if existing is not None:
                 if existing["payload_json"] != encoded_payload or existing["provenance_json"] != encoded_provenance:
                     raise ValueError("idempotency_key_reused_with_different_request")
@@ -126,7 +130,11 @@ class AutomatedEvidenceWorkspace:
             return dict(connection.execute("SELECT * FROM runs WHERE run_id = ?", (run_id,)).fetchone())
 
     def reserve_operation(
-        self, *, operation_type: str, idempotency_key: str, payload_sha256: str,
+        self,
+        *,
+        operation_type: str,
+        idempotency_key: str,
+        payload_sha256: str,
     ) -> dict[str, Any] | None:
         """Reserve an API mutation, returning its persisted response on replay."""
         with self.transaction() as connection:
@@ -148,7 +156,11 @@ class AutomatedEvidenceWorkspace:
             return None
 
     def complete_operation(
-        self, *, operation_type: str, idempotency_key: str, result: dict[str, Any],
+        self,
+        *,
+        operation_type: str,
+        idempotency_key: str,
+        result: dict[str, Any],
     ) -> None:
         with self.transaction() as connection:
             changed = connection.execute(
@@ -189,10 +201,13 @@ class AutomatedEvidenceWorkspace:
             if connection.execute("SELECT 1 FROM runs WHERE run_id = ?", (run_id,)).fetchone() is None:
                 raise KeyError(f"unknown_run:{run_id}")
             for record in records:
-                current = connection.execute(
-                    "SELECT MAX(version) FROM records WHERE object_type = ? AND object_id = ?",
-                    (record["object_type"], record["object_id"]),
-                ).fetchone()[0] or 0
+                current = (
+                    connection.execute(
+                        "SELECT MAX(version) FROM records WHERE object_type = ? AND object_id = ?",
+                        (record["object_type"], record["object_id"]),
+                    ).fetchone()[0]
+                    or 0
+                )
                 version = record.get("version", current + 1)
                 if version != current + 1:
                     raise ValueError("record_version_conflict")
@@ -200,14 +215,25 @@ class AutomatedEvidenceWorkspace:
                     "INSERT INTO records(object_type, object_id, version, status, payload_json, run_id) "
                     "VALUES (?, ?, ?, ?, ?, ?)",
                     (
-                        record["object_type"], record["object_id"], version,
-                        record["status"], canonical_json_bytes(record.get("payload", {})).decode(), run_id,
+                        record["object_type"],
+                        record["object_id"],
+                        version,
+                        record["status"],
+                        canonical_json_bytes(record.get("payload", {})).decode(),
+                        run_id,
                     ),
                 )
 
     def record_transition(
-        self, *, object_id: str, old_state: str, new_state: str, reason_code: str,
-        input_sha256: str, output_sha256: str, execution_version: str,
+        self,
+        *,
+        object_id: str,
+        old_state: str,
+        new_state: str,
+        reason_code: str,
+        input_sha256: str,
+        output_sha256: str,
+        execution_version: str,
     ) -> None:
         from .document_pipeline import PipelineState, validate_transition
 
@@ -232,9 +258,12 @@ class AutomatedEvidenceWorkspace:
     def lineage(self, object_id: str) -> list[dict[str, Any]]:
         connection = self._connect()
         try:
-            return [dict(row) for row in connection.execute(
-                "SELECT * FROM state_events WHERE object_id = ? ORDER BY sequence", (object_id,)
-            )]
+            return [
+                dict(row)
+                for row in connection.execute(
+                    "SELECT * FROM state_events WHERE object_id = ? ORDER BY sequence", (object_id,)
+                )
+            ]
         finally:
             connection.close()
 

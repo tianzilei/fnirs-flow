@@ -344,12 +344,20 @@ class CedalionAdapter:
         return create_head_model(segmentation_dir, mask_files, landmarks_file, **kwargs)
 
     def run_forward_model(
-        self, head_model: Any, geo3d: Any, measurement_list: Any, n_photons: int = 1000000,
-        method: str = "MCX", *, fluence_path: str, **kwargs
+        self,
+        head_model: Any,
+        geo3d: Any,
+        measurement_list: Any,
+        n_photons: int = 1000000,
+        method: str = "MCX",
+        *,
+        fluence_path: str,
+        **kwargs,
     ) -> Any:
         """Run forward model simulation for light transport."""
-        return run_forward_model(head_model, geo3d, measurement_list, n_photons, method,
-                                 fluence_path=fluence_path, **kwargs)
+        return run_forward_model(
+            head_model, geo3d, measurement_list, n_photons, method, fluence_path=fluence_path, **kwargs
+        )
 
     def reconstruct_image(
         self,

@@ -369,11 +369,7 @@ def validate_plan(plan: list[CopyItem], target: Path) -> None:
 
 
 def _is_han_char(char: str) -> bool:
-    return (
-        "\u3400" <= char <= "\u4dbf"
-        or "\u4e00" <= char <= "\u9fff"
-        or "\uf900" <= char <= "\ufaff"
-    )
+    return "\u3400" <= char <= "\u4dbf" or "\u4e00" <= char <= "\u9fff" or "\uf900" <= char <= "\ufaff"
 
 
 def _contains_han(text: str) -> bool:
@@ -402,10 +398,7 @@ def validate_english_public_text(plan: list[CopyItem]) -> None:
     if violations:
         sample = ", ".join(violations[:20])
         suffix = "" if len(violations) <= 20 else f" (+{len(violations) - 20} more)"
-        raise SystemExit(
-            "English-only public release policy violation; Chinese text found at: "
-            f"{sample}{suffix}"
-        )
+        raise SystemExit(f"English-only public release policy violation; Chinese text found at: {sample}{suffix}")
 
 
 def validate_generic_public_naming(plan: list[CopyItem]) -> None:
@@ -429,10 +422,7 @@ def validate_generic_public_naming(plan: list[CopyItem]) -> None:
     if violations:
         sample = ", ".join(violations[:20])
         suffix = "" if len(violations) <= 20 else f" (+{len(violations) - 20} more)"
-        raise SystemExit(
-            "Generic public naming policy violation; research-specific name found at: "
-            f"{sample}{suffix}"
-        )
+        raise SystemExit(f"Generic public naming policy violation; research-specific name found at: {sample}{suffix}")
 
 
 def audit_target(target: Path, dry_run: bool) -> None:
@@ -485,10 +475,7 @@ def audit_unexpected_target_files(target: Path, plan: list[CopyItem], dry_run: b
     """Reject files outside the public whitelist, preserved paths, and manifest."""
     if dry_run or not target.exists():
         return
-    allowed = {
-        rel_to_target(item.target, target).as_posix().lower()
-        for item in plan
-    }
+    allowed = {rel_to_target(item.target, target).as_posix().lower() for item in plan}
     allowed.update({"public_release.md", PUBLIC_RELEASE_MANIFEST.lower()})
     unexpected: list[str] = []
     for path in target.rglob("*"):

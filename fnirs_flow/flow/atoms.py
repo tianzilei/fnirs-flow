@@ -298,9 +298,7 @@ class FlowAtom(BaseModel):
             snapshot = dict(snapshot)
             snapshot_metadata = dict(snapshot.get("metadata") or {})
             if snapshot_metadata.get("local_atom_file"):
-                snapshot_metadata["local_atom_file"] = Path(
-                    str(snapshot_metadata["local_atom_file"])
-                ).name
+                snapshot_metadata["local_atom_file"] = Path(str(snapshot_metadata["local_atom_file"])).name
             if snapshot_metadata:
                 snapshot["metadata"] = snapshot_metadata
             result["template_snapshot"] = snapshot

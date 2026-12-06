@@ -49,6 +49,7 @@ class TestBackendRegistryLazyLoading:
         import importlib
 
         import fnirs_flow.adapters.backend_registry
+
         importlib.reload(fnirs_flow.adapters.backend_registry)
 
         # Verify cedalion adapter was NOT imported
@@ -61,6 +62,7 @@ class TestBackendRegistryLazyLoading:
                 del sys.modules[k]
 
         from fnirs_flow.adapters.backend_registry import get_registry
+
         reg = get_registry()
 
         desc = reg.describe("cedalion")
@@ -82,6 +84,7 @@ class TestBackendRegistryLazyLoading:
                 del sys.modules[k]
 
         from fnirs_flow.adapters.backend_registry import get_registry
+
         reg = get_registry()
 
         # This should use detector (find_spec) not import
@@ -98,6 +101,7 @@ class TestBackendRegistryLazyLoading:
                 del sys.modules[k]
 
         from fnirs_flow.adapters.backend_registry import get_registry
+
         reg = get_registry()
 
         all_ids = reg.list_all()
@@ -142,6 +146,7 @@ class TestMethodAtomLibraryNoBackendImport:
 
         library = MethodAtomLibrary()
         from fnirs_flow.registry.atom_templates import ALL_METHOD_ATOM_TEMPLATES
+
         library.register_many(ALL_METHOD_ATOM_TEMPLATES)
 
         # Find a cedalion template
@@ -168,6 +173,7 @@ class TestMethodAtomLibraryNoBackendImport:
 
         library = MethodAtomLibrary()
         from fnirs_flow.registry.atom_templates import ALL_METHOD_ATOM_TEMPLATES
+
         library.register_many(ALL_METHOD_ATOM_TEMPLATES)
 
         # List all templates
@@ -383,11 +389,11 @@ class TestMissingCedalionNoFallback:
         # if backend is not available, not fall back to another backend
         with pytest.raises(ImportError, match="not available"):
             service._create_backend_adapter(
-                type("MockRegistry", (), {
-                    "create": lambda self, bid, **kw: (_ for _ in ()).throw(
-                        BackendNotAvailableError(bid)
-                    )
-                })(),
+                type(
+                    "MockRegistry",
+                    (),
+                    {"create": lambda self, bid, **kw: (_ for _ in ()).throw(BackendNotAvailableError(bid))},
+                )(),
                 "cedalion",
             )
 
@@ -497,9 +503,7 @@ class TestMixedBackendFlow:
                     "position": {"x": 0, "y": 0},
                     "readiness_status": "ready",
                     "backend_binding": {"backend_id": "mne_nirs"},
-                    "ports": [
-                        {"name": "out", "direction": "out", "schema": "raw", "required": True}
-                    ],
+                    "ports": [{"name": "out", "direction": "out", "schema": "raw", "required": True}],
                 },
                 {
                     "id": "ced-glm",
@@ -511,9 +515,7 @@ class TestMixedBackendFlow:
                     "readiness_status": "ready",
                     "backend_binding": {"backend_id": "cedalion"},
                     # No adapter binding - should fail
-                    "ports": [
-                        {"name": "in", "direction": "in", "schema": "raw", "required": True}
-                    ],
+                    "ports": [{"name": "in", "direction": "in", "schema": "raw", "required": True}],
                 },
             ],
             "edges": [
@@ -660,5 +662,6 @@ class TestDependencyPlanIntegration:
 
         # Should deserialize
         from fnirs_flow.dependencies.models import DependencyPlan
+
         plan2 = DependencyPlan.model_validate_json(json_str)
         assert plan2.plan_id == plan.plan_id

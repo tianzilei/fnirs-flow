@@ -50,6 +50,7 @@ def svc(store):
 
 # -- Initialization --
 
+
 class TestInitialization:
     def test_not_initialized(self, store):
         assert not store.is_initialized()
@@ -71,10 +72,12 @@ class TestInitialization:
 
 # -- Objects --
 
+
 class TestObjects:
     def test_put_and_get(self, store):
         obj = DesignObject(flow={"nodes": []}, semantic_flow_hash="h")
         from fnirs_flow.history.canonical import compute_object_id
+
         oid = compute_object_id(obj.model_dump())
         store.put_object(obj, oid)
         assert store.has_object(oid)
@@ -87,6 +90,7 @@ class TestObjects:
 
 
 # -- Commits --
+
 
 class TestCommits:
     def test_put_and_get(self, store):
@@ -106,6 +110,7 @@ class TestCommits:
 
 
 # -- Service: Commit --
+
 
 class TestServiceCommit:
     def test_initialize_creates_root(self, svc):
@@ -140,6 +145,7 @@ class TestServiceCommit:
 
 
 # -- Service: Branch --
+
 
 class TestServiceBranch:
     def test_create_branch(self, svc):
@@ -178,6 +184,7 @@ class TestServiceBranch:
 
 # -- Service: Checkout --
 
+
 class TestServiceCheckout:
     def test_checkout_branch(self, svc):
         flow1 = {"nodes": [{"id": "n1"}], "edges": []}
@@ -208,6 +215,7 @@ class TestServiceCheckout:
 
 # -- Service: Diff --
 
+
 class TestServiceDiff:
     def test_diff_add_node(self, svc):
         flow1 = {"nodes": [{"id": "n1"}], "edges": []}
@@ -236,6 +244,7 @@ class TestServiceDiff:
 
 # -- Service: List Commits --
 
+
 class TestListCommits:
     def test_list_commits_on_main(self, svc):
         flow1 = {"nodes": [{"id": "n1"}], "edges": []}
@@ -261,6 +270,7 @@ class TestListCommits:
 
 # -- Dirty Detection --
 
+
 class TestDirtyDetection:
     def test_not_dirty_after_init(self, svc):
         flow = {"nodes": [{"id": "n1"}], "edges": []}
@@ -275,6 +285,7 @@ class TestDirtyDetection:
 
 
 # -- Object Deduplication --
+
 
 class TestObjectDedup:
     def test_same_flow_produces_same_object_id(self, svc):

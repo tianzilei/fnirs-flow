@@ -16,19 +16,25 @@ def test_automated_run_endpoint_is_idempotent(tmp_path: Path) -> None:
     try:
         with TestClient(app) as client:
             request = {
-                "source_ids": ["S1"], "slot_ids": ["motion_correction_slot"],
+                "source_ids": ["S1"],
+                "slot_ids": ["motion_correction_slot"],
                 "versions": {"extractor_a": "model-a-1", "extractor_b": "model-b-1"},
             }
             first = client.post(
-                "/api/evidence/runs/extract", headers={"Idempotency-Key": "key-1"}, json=request,
+                "/api/evidence/runs/extract",
+                headers={"Idempotency-Key": "key-1"},
+                json=request,
             )
             replay = client.post(
-                "/api/evidence/runs/extract", headers={"Idempotency-Key": "key-1"}, json=request,
+                "/api/evidence/runs/extract",
+                headers={"Idempotency-Key": "key-1"},
+                json=request,
             )
             assert first.status_code == replay.status_code == 202
             assert first.json()["run_id"] == replay.json()["run_id"]
             changed = client.post(
-                "/api/evidence/runs/extract", headers={"Idempotency-Key": "key-1"},
+                "/api/evidence/runs/extract",
+                headers={"Idempotency-Key": "key-1"},
                 json={**request, "source_ids": ["S2"]},
             )
             assert changed.status_code == 422
@@ -46,7 +52,8 @@ def test_candidate_snapshot_cannot_activate_without_release_gate(tmp_path: Path)
     try:
         with TestClient(app) as client:
             built = client.post(
-                "/api/evidence/snapshots/build", headers={"Idempotency-Key": "snap-1"},
+                "/api/evidence/snapshots/build",
+                headers={"Idempotency-Key": "snap-1"},
                 json={"input_sha256": "a" * 64, "slot_id": "motion_correction_slot"},
             )
             assert built.status_code == 200

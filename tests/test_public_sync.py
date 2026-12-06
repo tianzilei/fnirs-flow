@@ -109,9 +109,7 @@ def test_public_tree_includes_only_generic_processed_hb_modules(tmp_path):
 
     environment = dict(os.environ)
     existing_pythonpath = environment.get("PYTHONPATH", "")
-    environment["PYTHONPATH"] = os.pathsep.join(
-        part for part in (str(target), existing_pythonpath) if part
-    )
+    environment["PYTHONPATH"] = os.pathsep.join(part for part in (str(target), existing_pythonpath) if part)
     completed = subprocess.run(
         [
             sys.executable,

@@ -189,9 +189,7 @@ class TestCLI:
 
         assert result == 0
         report = json.loads((tmp_path / "dry/derivatives/reports/run_report.json").read_text())
-        assert [run["run_id"] for run in report["planned_runs"]] == [
-            "sub-01_ses-pre_task-covert_run-01"
-        ]
+        assert [run["run_id"] for run in report["planned_runs"]] == ["sub-01_ses-pre_task-covert_run-01"]
 
     def test_generate_flow_draft_cli(self, tmp_path):
         out = tmp_path / "draft.json"

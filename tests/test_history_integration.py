@@ -194,6 +194,7 @@ class TestHistoryIntegration:
 
         # The bundle should verify without errors
         from fnirs_flow.api.project_bundle import ProjectBundleManager
+
         manager = ProjectBundleManager(tmp_path)
         manifest = manager.verify(manager.bundle_path(pid), expected_project_id=pid)
         assert manifest is not None
@@ -297,6 +298,7 @@ class TestHistoryIntegration:
 
         # Verify the bundle is valid before corruption
         from fnirs_flow.api.project_bundle import ProjectBundleManager
+
         manager = ProjectBundleManager(tmp_path)
         bundle = tmp_path / f"{pid}.fnirsflow"
         manifest = manager.verify(bundle, expected_project_id=pid)
@@ -304,6 +306,7 @@ class TestHistoryIntegration:
 
         # Verify history files are in the bundle
         import zipfile
+
         with zipfile.ZipFile(bundle) as archive:
             names = set(archive.namelist())
             assert "history/state.json" in names
@@ -367,6 +370,7 @@ class TestHistoryPhase4Acceptance:
 
         # Verify the bundle
         from fnirs_flow.api.project_bundle import ProjectBundleManager
+
         manager = ProjectBundleManager(tmp_path)
         manifest = manager.verify(bundle_path, expected_project_id=pid)
         assert manifest is not None

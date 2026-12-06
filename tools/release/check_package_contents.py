@@ -19,12 +19,7 @@ def normalized_sdist_names(names: list[str]) -> list[str]:
 
 
 def check_names(label: str, names: list[str], *, require_runtime: bool) -> None:
-    unexpected = [
-        name
-        for name in names
-        if name.startswith(forbidden)
-        and name != "tests/package_blackbox.py"
-    ]
+    unexpected = [name for name in names if name.startswith(forbidden) and name != "tests/package_blackbox.py"]
     if unexpected:
         raise SystemExit(f"Unexpected {label} contents:\n" + "\n".join(unexpected))
     if not require_runtime:

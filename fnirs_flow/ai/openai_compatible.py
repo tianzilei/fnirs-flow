@@ -302,9 +302,7 @@ def generate_openai_compatible_flow(
             "messages": [
                 {
                     "role": "system",
-                    "content": (
-                        "You repair fnirs-flow FlowGraph JSON. Return only the corrected JSON object."
-                    ),
+                    "content": ("You repair fnirs-flow FlowGraph JSON. Return only the corrected JSON object."),
                 },
                 {
                     "role": "user",

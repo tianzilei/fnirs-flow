@@ -217,28 +217,32 @@ class TestCompiler:
                 )
 
     def test_ai_draft_pending_confirmation_blocks_compile(self, tmp_path, minimal_flow_factory):
-        flow = minimal_flow_factory(metadata={
-            "ai_generation": {
-                "requires_user_confirmation": ["contrast"],
-                "confirmed_parameters": [],
-                "not_used_for_execution": True,
+        flow = minimal_flow_factory(
+            metadata={
+                "ai_generation": {
+                    "requires_user_confirmation": ["contrast"],
+                    "confirmed_parameters": [],
+                    "not_used_for_execution": True,
+                }
             }
-        })
+        )
 
         with pytest.raises(ValueError, match="fatal risks"):
             compile_flow(flow, tmp_path / "blocked")
 
     def test_ai_confirmation_and_metadata_are_preserved(self, tmp_path, minimal_flow_factory):
-        flow = minimal_flow_factory(metadata={
-            "ai_generation": {
-                "model": "test-model",
-                "requires_user_confirmation": ["contrast"],
-                "confirmed_parameters": ["contrast"],
-                "confirmed_by": "human-reviewer",
-                "confirmed_at": "2026-07-13T12:00:00+08:00",
-                "not_used_for_execution": True,
+        flow = minimal_flow_factory(
+            metadata={
+                "ai_generation": {
+                    "model": "test-model",
+                    "requires_user_confirmation": ["contrast"],
+                    "confirmed_parameters": ["contrast"],
+                    "confirmed_by": "human-reviewer",
+                    "confirmed_at": "2026-07-13T12:00:00+08:00",
+                    "not_used_for_execution": True,
+                }
             }
-        })
+        )
 
         result = compile_flow(flow, tmp_path / "confirmed")
         plan = json.loads((result.outdir / "plan.json").read_text())

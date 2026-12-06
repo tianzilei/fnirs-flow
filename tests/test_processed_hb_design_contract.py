@@ -93,8 +93,7 @@ def test_frozen_events_reject_nonfinite_timing_and_apply_coverage_tolerance(tmp_
     with pytest.raises(ValueError, match="non-finite event timing"):
         ingest_frozen_events(path, "F1")
     path.write_text(
-        "fnirs_record_id\tonset\tduration\ttrial_type\twindow_id\n"
-        "F1\t9.9\t0.15\tM1\tw1\n",
+        "fnirs_record_id\tonset\tduration\ttrial_type\twindow_id\nF1\t9.9\t0.15\tM1\tw1\n",
         encoding="utf-8",
     )
     excluded = ingest_frozen_events(path, "F1", coverage=(0, 10), coverage_tolerance_s=0.0)

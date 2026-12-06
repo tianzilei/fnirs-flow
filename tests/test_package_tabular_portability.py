@@ -41,7 +41,7 @@ def test_export_rewrites_all_tabular_local_paths(tmp_path, suffix, delimiter, ne
         "external-data://dataset/already.tsv",
         "",
     ]
-    note = '中文, tab\tand "quotes"\nsecond line\r\nthird line'
+    note = 'café, tab\tand "quotes"\nsecond line\r\nthird line'
     original = _write_table(source, [["mapping_source", "note"], *[[path, note] for path in paths]], delimiter, newline)
     package = export_package(root, tmp_path / "portable.fnirsflow.zip")
 
@@ -74,10 +74,13 @@ def test_export_rewrites_all_tabular_local_paths(tmp_path, suffix, delimiter, ne
 def test_export_rewrites_frozen_population_paths(tmp_path):
     root = tmp_path / "flow"
     source = root / "frozen_inputs" / "analysis_population_manifest.csv"
-    _write_table(source, [
-        ["artifact_mask_uri", "window_set_uri"],
-        ["/Volumes/data/mask.csv", str(root / "frozen_inputs" / "windows.csv")],
-    ])
+    _write_table(
+        source,
+        [
+            ["artifact_mask_uri", "window_set_uri"],
+            ["/Volumes/data/mask.csv", str(root / "frozen_inputs" / "windows.csv")],
+        ],
+    )
     package = export_package(root, tmp_path / "frozen.fnirsflow.zip")
     with zipfile.ZipFile(package) as archive:
         row = _read_table(archive.read("frozen_inputs/analysis_population_manifest.csv"))[0]
@@ -93,25 +96,32 @@ def test_project_root_and_file_uri_have_distinct_portable_targets(tmp_path):
     _write_table(source, [["path"], [str(root)], [(root / "mask.csv").as_uri()]])
     content, rewrites = portable_tabular_bytes(source, root)
     assert [row["path"] for row in _read_table(content)] == [
-        "project://outputs", "external-data://local/mask.csv",
+        "project://outputs",
+        "external-data://local/mask.csv",
     ]
     assert len(rewrites) == 2
 
 
-@pytest.mark.parametrize(("name", "uri_column"), [
-    ("input_provenance.csv", "input_uri"),
-    ("run_manifest.csv", "fnirs_signal_uri"),
-    ("input_manifest.csv", "other_uri"),
-])
+@pytest.mark.parametrize(
+    ("name", "uri_column"),
+    [
+        ("input_provenance.csv", "input_uri"),
+        ("run_manifest.csv", "fnirs_signal_uri"),
+        ("input_manifest.csv", "other_uri"),
+    ],
+)
 def test_legacy_provenance_rules_precede_general_rewrites(tmp_path, name, uri_column):
     root = tmp_path / "flow"
     # input_manifest.csv can also occur in a derivative subdirectory.
     source = root / "derivatives" / name
-    _write_table(source, [
-        ["local_path", uri_column, "other_path"],
-        ["/Users/researcher/private.csv", r"C:\data\signal.csv", "/Volumes/data/mask.tsv"],
-        ["", "external-data://existing/signal.csv", "project://outputs/already.csv"],
-    ])
+    _write_table(
+        source,
+        [
+            ["local_path", uri_column, "other_path"],
+            ["/Users/researcher/private.csv", r"C:\data\signal.csv", "/Volumes/data/mask.tsv"],
+            ["", "external-data://existing/signal.csv", "project://outputs/already.csv"],
+        ],
+    )
     package = export_package(root, tmp_path / "legacy.fnirsflow.zip")
     with zipfile.ZipFile(package) as archive:
         rows = _read_table(archive.read(f"derivatives/{name}"))

@@ -206,9 +206,7 @@ class ExecutionService:
             for payload in worker_payloads:
                 response = RunWorkerResponse.model_validate(payload)
                 run_results.append(response.result)
-                self._emit_progress(
-                    "run_completed", run_id=response.run_id, status=response.result.status
-                )
+                self._emit_progress("run_completed", run_id=response.run_id, status=response.result.status)
         else:
             with native_thread_limit(concurrency.blas_threads):
                 stopped = False
@@ -250,7 +248,6 @@ class ExecutionService:
                         stopped = True
 
         for run_ctx, run_result in zip(runs, run_results, strict=True):
-
             # Collect artifacts from this run
             for artifact_index, art in enumerate(run_result.artifacts):
                 artifact_store.register(
@@ -450,6 +447,7 @@ class ExecutionService:
     @staticmethod
     def _extract_group_config(plan: dict[str, Any], dag: dict[str, Any]) -> dict[str, Any]:
         return extract_group_config(plan, dag)
+
     def _execute_group_scope_atoms(self, dag: dict[str, Any], outdir: Path) -> list[AtomExecutionResult]:
         """Deprecated compatibility wrapper; group ownership lives in GroupExecutor.
 
@@ -518,8 +516,12 @@ class ExecutionService:
     ) -> dict[str, Any]:
         """Return the stable API/UI representation of a derivative file."""
         return path_artifact_summary(
-            path, outdir, artifact_type=artifact_type, artifact_id=artifact_id,
-            atom_id=atom_id, step_id=step_id,
+            path,
+            outdir,
+            artifact_type=artifact_type,
+            artifact_id=artifact_id,
+            atom_id=atom_id,
+            step_id=step_id,
         )
 
     def _append_adapter_artifacts(
@@ -629,10 +631,16 @@ class ExecutionService:
         }
         from fnirs_flow.execution.acquisition_handlers import OPERATIONS as acquisition_operations
         from fnirs_flow.execution.acquisition_handlers import AcquisitionAdapter, edge_inputs
+
         acquisition_adapter = AcquisitionAdapter(run_outdir)
         explicit_acquisition = any(
-            str(atom.get("operation")) in {"omm_reader", "brainstorm_digitize_import",
-                                           "nirs_spm_spatial_registration", "nirs_spm_anatomical_labeling"}
+            str(atom.get("operation"))
+            in {
+                "omm_reader",
+                "brainstorm_digitize_import",
+                "nirs_spm_spatial_registration",
+                "nirs_spm_anatomical_labeling",
+            }
             for atom in run_atoms
         ) and not any(canonical_operation(str(atom.get("operation"))) == "read_run" for atom in run_atoms)
         default_adapter = None if explicit_acquisition else adapter_pool.get(default_backend_id, **adapter_kwargs)
@@ -726,8 +734,7 @@ class ExecutionService:
         run_edges = [
             edge
             for edge in edges_list
-            if str(edge.get("source", "")) in run_atom_id_set
-            and str(edge.get("target", "")) in run_atom_id_set
+            if str(edge.get("source", "")) in run_atom_id_set and str(edge.get("target", "")) in run_atom_id_set
         ]
         layers = DAGScheduler.normalize_layers(fixed_layers, run_edges)
 
@@ -938,21 +945,32 @@ class ExecutionService:
 
                         # Get the appropriate adapter for this atom (MethodAtom-level)
                         atom_backend_id = resolve_atom_backend_id(atom, default_backend_id)
-                        adapter = (acquisition_adapter if operation in acquisition_operations
-                                   else adapter_pool.get(atom_backend_id, **adapter_kwargs))
+                        adapter = (
+                            acquisition_adapter
+                            if operation in acquisition_operations
+                            else adapter_pool.get(atom_backend_id, **adapter_kwargs)
+                        )
                         params["_inputs"] = edge_inputs(
-                            atom_id, edges_list, intermediate_state,
-                            strict_sources={str(a["atom_id"]) for a in run_atoms
-                                            if a.get("operation") in acquisition_operations},
+                            atom_id,
+                            edges_list,
+                            intermediate_state,
+                            strict_sources={
+                                str(a["atom_id"]) for a in run_atoms if a.get("operation") in acquisition_operations
+                            },
                         )
                         if operation in acquisition_operations:
                             import hashlib
                             import re
+
                             safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", atom_id)[:80]
                             suffix = hashlib.sha256(atom_id.encode()).hexdigest()[:8]
                             params["_outdir"] = str(run_outdir / "atoms" / f"{safe_id}-{suffix}")
-                            params["_base_dir"] = str(next((parent for parent in run_outdir.parents
-                                                            if (parent / "compiled").is_dir()), Path.cwd()))
+                            params["_base_dir"] = str(
+                                next(
+                                    (parent for parent in run_outdir.parents if (parent / "compiled").is_dir()),
+                                    Path.cwd(),
+                                )
+                            )
                             params["_atom_id"] = atom_id
                             params["_declared_operation"] = declared_operation
                         artifact_offset = len(adapter.artifacts.all()) if hasattr(adapter, "artifacts") else 0
@@ -968,9 +986,7 @@ class ExecutionService:
                             )
                             # QC emits metrics rather than a transformed data object.
                             raw_outputs[atom_id] = (
-                                raw_input
-                                if operation in {"compute_qc", "combat_harmonization"}
-                                else result
+                                raw_input if operation in {"compute_qc", "combat_harmonization"} else result
                             )
                             intermediate_state[atom_id] = result
                             if operation == "compute_qc" and isinstance(result, dict):
@@ -1239,9 +1255,7 @@ class ExecutionService:
         declared_operation = str(params.get("_declared_operation") or operation)
         operation = canonical_operation(str(operation))
         spec = self.registry.get(declared_operation) or self.registry.get(operation)
-        if spec is not None and spec.handler_factory_for(
-            getattr(adapter, "backend_id", None)
-        ) is not None:
+        if spec is not None and spec.handler_factory_for(getattr(adapter, "backend_id", None)) is not None:
             return self.dispatcher.execute(
                 declared_operation if self.registry.has(declared_operation) else operation,
                 OperationContext(adapter=adapter, raw=raw, parameters=params, service=self),
@@ -1265,9 +1279,7 @@ class ExecutionService:
         declared_operation = str(params.get("_declared_operation") or operation)
         operation = canonical_operation(str(operation))
         spec = self.registry.get(declared_operation) or self.registry.get(operation)
-        if spec is not None and spec.handler_factory_for(
-            getattr(adapter, "backend_id", None)
-        ) is not None:
+        if spec is not None and spec.handler_factory_for(getattr(adapter, "backend_id", None)) is not None:
             return self.dispatcher.execute(
                 declared_operation if self.registry.has(declared_operation) else operation,
                 OperationContext(adapter=adapter, raw=raw, parameters=params, service=self),
@@ -1360,11 +1372,7 @@ class ExecutionService:
         if not rows:
             raise ValueError(f"No included events in {events_path}")
 
-        excluded = {
-            str(value).strip()
-            for value in (excluded_conditions or [])
-            if str(value).strip()
-        }
+        excluded = {str(value).strip() for value in (excluded_conditions or []) if str(value).strip()}
 
         # Build the observed condition set after explicit trial exclusions.
         conditions_seen: list[str] = []
@@ -1433,9 +1441,7 @@ class ExecutionService:
                     "failed_error": run.failed_error,
                     "skipped_steps": run.skipped_steps,
                     "atom_statuses": {atom.atom_id: atom.status for atom in run.atom_results},
-                    "atom_warnings": {
-                        atom.atom_id: atom.warnings for atom in run.atom_results if atom.warnings
-                    },
+                    "atom_warnings": {atom.atom_id: atom.warnings for atom in run.atom_results if atom.warnings},
                 }
                 for run in result.run_results
             ],

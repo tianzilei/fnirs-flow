@@ -61,10 +61,7 @@ _EMBEDDED_LOCAL_PATH = re.compile(
 def is_absolute_local_path(value: str) -> bool:
     """Return whether *value* is a machine-local absolute path."""
     stripped = value.strip()
-    return bool(
-        stripped.startswith(("/", "~/", "file://", "\\\\"))
-        or _WINDOWS_ABSOLUTE.match(stripped)
-    )
+    return bool(stripped.startswith(("/", "~/", "file://", "\\\\")) or _WINDOWS_ABSOLUTE.match(stripped))
 
 
 def _walk_path_records(value: Any, location: str = "$") -> list[str]:
@@ -85,11 +82,7 @@ def _walk_path_records(value: Any, location: str = "$") -> list[str]:
 def portable_json_value(value: Any) -> Any:
     """Remove runtime-only paths from a value before it is persisted as JSON."""
     if isinstance(value, dict):
-        return {
-            key: portable_json_value(item)
-            for key, item in value.items()
-            if str(key) != "resolved_path"
-        }
+        return {key: portable_json_value(item) for key, item in value.items() if str(key) != "resolved_path"}
     if isinstance(value, list):
         return [portable_json_value(item) for item in value]
     if isinstance(value, tuple):
@@ -133,9 +126,7 @@ def find_absolute_path_records(path: Path, *, content: bytes | None = None) -> l
             if not line.strip():
                 continue
             try:
-                findings.extend(
-                    f"line {line_number}:{item}" for item in _walk_path_records(json.loads(line))
-                )
+                findings.extend(f"line {line_number}:{item}" for item in _walk_path_records(json.loads(line)))
             except json.JSONDecodeError:
                 findings.append(f"line {line_number}:<invalid-json>")
         return findings

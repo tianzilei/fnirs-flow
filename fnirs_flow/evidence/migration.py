@@ -88,11 +88,7 @@ def migrate_legacy_csv(
     for source_id, row in sorted(source_by_id.items()):
         if not source_id or (EvidenceObjectType.SOURCE_DOCUMENT, source_id) in versions:
             continue
-        identifiers = {
-            key: row[key].strip()
-            for key in ("doi", "pmid", "pmcid")
-            if row.get(key, "").strip()
-        }
+        identifiers = {key: row[key].strip() for key in ("doi", "pmid", "pmcid") if row.get(key, "").strip()}
         source_payload: dict[str, Any] = {
             "source_id": source_id,
             "title": row.get("title", "") or source_id,
@@ -111,15 +107,17 @@ def migrate_legacy_csv(
                 "raw_row_sha256": hashlib.sha256(canonical_json_bytes(row)).hexdigest(),
             },
         }
-        writes.append(EvidenceWrite(
-            object_type=EvidenceObjectType.SOURCE_DOCUMENT,
-            object_id=source_id,
-            payload=source_payload,
-            actor_id=actor_id,
-            actor_role=EvidenceRole.CURATOR,
-            reason_code=EvidenceReasonCode.MIGRATED_LEGACY,
-            occurred_at=MIGRATION_TIMESTAMP,
-        ))
+        writes.append(
+            EvidenceWrite(
+                object_type=EvidenceObjectType.SOURCE_DOCUMENT,
+                object_id=source_id,
+                payload=source_payload,
+                actor_id=actor_id,
+                actor_role=EvidenceRole.CURATOR,
+                reason_code=EvidenceReasonCode.MIGRATED_LEGACY,
+                occurred_at=MIGRATION_TIMESTAMP,
+            )
+        )
         source_writes += 1
 
     for row_number, link in enumerate(links, start=1):
@@ -152,23 +150,27 @@ def migrate_legacy_csv(
                 "repair_reasons": list(reasons),
                 "raw_row_sha256": hashlib.sha256(canonical_json_bytes(link)).hexdigest(),
             }
-            writes.append(EvidenceWrite(
-                object_type=EvidenceObjectType.LEGACY_EVIDENCE_LINK,
-                object_id=evidence_id,
-                payload=payload,
-                actor_id=actor_id,
-                actor_role=EvidenceRole.CURATOR,
-                reason_code=EvidenceReasonCode.MIGRATED_LEGACY,
-                occurred_at=MIGRATION_TIMESTAMP,
-            ))
+            writes.append(
+                EvidenceWrite(
+                    object_type=EvidenceObjectType.LEGACY_EVIDENCE_LINK,
+                    object_id=evidence_id,
+                    payload=payload,
+                    actor_id=actor_id,
+                    actor_role=EvidenceRole.CURATOR,
+                    reason_code=EvidenceReasonCode.MIGRATED_LEGACY,
+                    occurred_at=MIGRATION_TIMESTAMP,
+                )
+            )
         seen.add(evidence_id)
-        results.append(MigrationRowResult(
-            row_number=row_number,
-            evidence_id=evidence_id,
-            status=status,
-            stored=stored,
-            reasons=tuple(sorted(set(reasons))),
-        ))
+        results.append(
+            MigrationRowResult(
+                row_number=row_number,
+                evidence_id=evidence_id,
+                status=status,
+                stored=stored,
+                reasons=tuple(sorted(set(reasons))),
+            )
+        )
 
     if not dry_run:
         store.append_batch(writes)

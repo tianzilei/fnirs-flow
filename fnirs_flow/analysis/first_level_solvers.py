@@ -165,9 +165,7 @@ def fit_first_level(
     if requested == "ar1_irls":
         irls_converged = False
         for irls_iterations in range(1, config.irls_max_iterations + 1):
-            new_weights, robust_scale = _huber_weights(
-                fit_y - _matrix_vector(fit_x, beta), config.huber_c
-            )
+            new_weights, robust_scale = _huber_weights(fit_y - _matrix_vector(fit_x, beta), config.huber_c)
             if float(np.sum(new_weights >= config.minimum_effective_weight)) <= rank:
                 raise ValueError("INSUFFICIENT_EFFECTIVE_WEIGHT")
             beta_new, _ = _weighted_fit(fit_y, fit_x, new_weights, config.rank_rcond)

@@ -102,9 +102,7 @@ class TestProjectPersistence:
         store.update_flow(project.id, {"flow_id": "v2", "nodes": [], "edges": []})
 
         versions = sorted(
-            path
-            for path in (tmp_path / ".versions" / project.id).glob("*.fnirsflow")
-            if not path.name.startswith("._")
+            path for path in (tmp_path / ".versions" / project.id).glob("*.fnirsflow") if not path.name.startswith("._")
         )
         assert len(versions) == 2
         assert store.get(project.id).revision == 3
@@ -391,10 +389,20 @@ class TestProjectPersistence:
         project_id = "quarantine01"
         workspace = manager.workspace_path(project_id)
         workspace.mkdir(parents=True)
-        (workspace / "project.json").write_text(json.dumps({
-            "id": project_id, "name": "Q", "description": "",
-            "flow": {}, "snapshots": [], "attempts": [], "state": {},
-        }), encoding="utf-8")
+        (workspace / "project.json").write_text(
+            json.dumps(
+                {
+                    "id": project_id,
+                    "name": "Q",
+                    "description": "",
+                    "flow": {},
+                    "snapshots": [],
+                    "attempts": [],
+                    "state": {},
+                }
+            ),
+            encoding="utf-8",
+        )
         # Save 3 revisions — with retained_versions=2, oldest gets evicted
         manager.save(project_id, reason="v1")
         manager.save(project_id, reason="v2")
@@ -422,6 +430,7 @@ class TestProjectPersistence:
 
     def test_debounce_flush_and_cancel(self, tmp_path):
         import time
+
         store = ProjectStore(tmp_path)
         project = store.create("Debounce")
         # Debounced update should not persist immediately

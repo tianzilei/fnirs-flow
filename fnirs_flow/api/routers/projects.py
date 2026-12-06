@@ -116,8 +116,14 @@ async def create_project(data: ProjectCreate) -> Any:
 async def get_project(project_id: str) -> Any:
     project = _store().get(project_id)
     if project is None:
-        raise api_error(404, "PROJECT_NOT_FOUND", "Project not found", "project", recoverable=False,
-                        suggested_action="Select an existing project")
+        raise api_error(
+            404,
+            "PROJECT_NOT_FOUND",
+            "Project not found",
+            "project",
+            recoverable=False,
+            suggested_action="Select an existing project",
+        )
     return project
 
 
@@ -125,51 +131,103 @@ async def get_project(project_id: str) -> Any:
 async def get_project_status_endpoint(project_id: str) -> Any:
     result = get_project_status(_store(), project_id)
     if result is None:
-        raise api_error(404, "PROJECT_NOT_FOUND", "Project not found", "project", recoverable=False,
-                        suggested_action="Select an existing project")
+        raise api_error(
+            404,
+            "PROJECT_NOT_FOUND",
+            "Project not found",
+            "project",
+            recoverable=False,
+            suggested_action="Select an existing project",
+        )
     return result
 
 
-@router.get("/api/projects/{project_id}/flow", responses={200: {"headers": {
-    "ETag": {"description": "Flow version to send in If-Match when saving", "schema": {"type": "string"}},
-}}})
+@router.get(
+    "/api/projects/{project_id}/flow",
+    responses={
+        200: {
+            "headers": {
+                "ETag": {"description": "Flow version to send in If-Match when saving", "schema": {"type": "string"}},
+            }
+        }
+    },
+)
 async def get_flow(project_id: str, response: Response) -> dict[str, Any]:
     state = _store().get_flow_state(project_id)
     if state is None:
-        raise api_error(404, "PROJECT_NOT_FOUND", "Project not found", "flow", recoverable=False,
-                        suggested_action="Select an existing project")
+        raise api_error(
+            404,
+            "PROJECT_NOT_FOUND",
+            "Project not found",
+            "flow",
+            recoverable=False,
+            suggested_action="Select an existing project",
+        )
     flow, version = state
     response.headers["ETag"] = f'"{version}"'
     response.headers["Cache-Control"] = "no-store"
     return cast(dict[str, Any], flow)
 
 
-@router.put("/api/projects/{project_id}/flow", description=(
-    "Save the complete Flow using the ETag from GET /flow in If-Match. "
-    "A missing condition returns 428; a changed Flow returns 409 and preserves the saved version."
-))
+@router.put(
+    "/api/projects/{project_id}/flow",
+    description=(
+        "Save the complete Flow using the ETag from GET /flow in If-Match. "
+        "A missing condition returns 428; a changed Flow returns 409 and preserves the saved version."
+    ),
+)
 async def update_flow(
     project_id: str, data: FlowUpdate, response: Response, if_match: str | None = Header(default=None)
 ) -> dict[str, str]:
     try:
         assert_project_editable(_store(), project_id)
     except ProjectReadOnlyError as exc:
-        raise api_error(409, "PROJECT_READ_ONLY", str(exc), "flow", recoverable=True,
-                        suggested_action="Fork the imported project before editing") from exc
+        raise api_error(
+            409,
+            "PROJECT_READ_ONLY",
+            str(exc),
+            "flow",
+            recoverable=True,
+            suggested_action="Fork the imported project before editing",
+        ) from exc
     if _store().get_flow(project_id) is None:
-        raise api_error(404, "PROJECT_NOT_FOUND", "Project not found", "flow", recoverable=False,
-                        suggested_action="Select an existing project")
+        raise api_error(
+            404,
+            "PROJECT_NOT_FOUND",
+            "Project not found",
+            "flow",
+            recoverable=False,
+            suggested_action="Select an existing project",
+        )
     if not if_match or len(if_match) < 3 or not (if_match.startswith('"') and if_match.endswith('"')):
-        raise api_error(428, "FLOW_VERSION_REQUIRED", "Read the Flow before saving it", "flow", recoverable=True,
-                        suggested_action="Keep your draft and reload the saved Flow in another view")
+        raise api_error(
+            428,
+            "FLOW_VERSION_REQUIRED",
+            "Read the Flow before saving it",
+            "flow",
+            recoverable=True,
+            suggested_action="Keep your draft and reload the saved Flow in another view",
+        )
     try:
         version = await run_in_threadpool(_store().save_flow_versioned, project_id, data.flow, if_match[1:-1])
     except ProjectBundleError as exc:
-        raise api_error(422, "FLOW_PATH_INVALID", str(exc), "flow", recoverable=True,
-                        suggested_action="Use a project-relative path under the project's data folder") from exc
+        raise api_error(
+            422,
+            "FLOW_PATH_INVALID",
+            str(exc),
+            "flow",
+            recoverable=True,
+            suggested_action="Use a project-relative path under the project's data folder",
+        ) from exc
     if version is None:
-        raise api_error(404, "PROJECT_NOT_FOUND", "Project not found", "flow", recoverable=False,
-                        suggested_action="Select an existing project")
+        raise api_error(
+            404,
+            "PROJECT_NOT_FOUND",
+            "Project not found",
+            "flow",
+            recoverable=False,
+            suggested_action="Select an existing project",
+        )
     response.headers["ETag"] = f'"{version}"'
     return {"status": "updated", "flow_version": version}
 
@@ -187,21 +245,45 @@ async def compile_flow_endpoint(project_id: str, base_revision: int | None = Que
     try:
         assert_project_editable(_store(), project_id)
     except ProjectReadOnlyError as exc:
-        raise api_error(409, "PROJECT_READ_ONLY", str(exc), "compile", recoverable=True,
-                        suggested_action="Fork the imported project before compiling") from exc
+        raise api_error(
+            409,
+            "PROJECT_READ_ONLY",
+            str(exc),
+            "compile",
+            recoverable=True,
+            suggested_action="Fork the imported project before compiling",
+        ) from exc
     try:
         result = await run_in_threadpool(_service().compile, project_id, base_revision=base_revision)
     except (ValueError, KeyError) as exc:
-        raise api_error(422, "COMPILE_VALIDATION_FAILED", str(exc), "compile", recoverable=True,
-                        suggested_action="Fix validation errors and compile again") from exc
+        raise api_error(
+            422,
+            "COMPILE_VALIDATION_FAILED",
+            str(exc),
+            "compile",
+            recoverable=True,
+            suggested_action="Fix validation errors and compile again",
+        ) from exc
     except (OSError, RuntimeError) as exc:
         logger.exception("Compilation failed for project %s", project_id)
-        raise api_error(500, "COMPILE_FAILED", str(exc), "compile", recoverable=True,
-                        suggested_action="Check output permissions and server logs") from exc
+        raise api_error(
+            500,
+            "COMPILE_FAILED",
+            str(exc),
+            "compile",
+            recoverable=True,
+            suggested_action="Check output permissions and server logs",
+        ) from exc
     if result is None:
         code = "PROJECT_NOT_FOUND" if _store().get(project_id) is None else "FLOW_NOT_FOUND"
-        raise api_error(404, code, "Project or Flow not found", "compile", recoverable=False,
-                        suggested_action="Create or save a Flow before compiling")
+        raise api_error(
+            404,
+            code,
+            "Project or Flow not found",
+            "compile",
+            recoverable=False,
+            suggested_action="Create or save a Flow before compiling",
+        )
     return result
 
 
@@ -210,9 +292,14 @@ async def get_compile_result_endpoint(project_id: str) -> Any:
     result = load_project_compile_result(_store(), project_id)
     if result is None:
         status = 404 if _store().get(project_id) is None else 409
-        raise api_error(status, "PROJECT_NOT_FOUND" if status == 404 else "PLAN_NOT_COMPILED",
-                        "Compiled plan not found", "compile", recoverable=status == 409,
-                        suggested_action="Compile the Flow first")
+        raise api_error(
+            status,
+            "PROJECT_NOT_FOUND" if status == 404 else "PLAN_NOT_COMPILED",
+            "Compiled plan not found",
+            "compile",
+            recoverable=status == 409,
+            suggested_action="Compile the Flow first",
+        )
     return result
 
 

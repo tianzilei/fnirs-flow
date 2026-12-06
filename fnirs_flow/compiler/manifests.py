@@ -48,9 +48,7 @@ def write_method_atom_manifest(flow: FlowGraph, outdir: Path) -> Path:
             else str(atom.execution_trust_level)
         )
         security_status = (
-            atom.security_status.value
-            if hasattr(atom.security_status, "value")
-            else str(atom.security_status)
+            atom.security_status.value if hasattr(atom.security_status, "value") else str(atom.security_status)
         )
         record: dict[str, Any] = {
             "atom_id": atom.id,
@@ -113,13 +111,15 @@ def write_adapter_manifest(flow: FlowGraph, outdir: Path) -> Path:
     backend_bindings = []
     for node in flow.flow_atoms:
         if node.backend_binding:
-            backend_bindings.append({
-                "atom_id": node.id,
-                "atom_type": node.atom_type,
-                "backend_id": node.backend_binding.backend_id,
-                "operation": node.backend_binding.operation,
-                "version_spec": node.backend_binding.version_spec,
-            })
+            backend_bindings.append(
+                {
+                    "atom_id": node.id,
+                    "atom_type": node.atom_type,
+                    "backend_id": node.backend_binding.backend_id,
+                    "operation": node.backend_binding.operation,
+                    "version_spec": node.backend_binding.version_spec,
+                }
+            )
 
     data = {
         "schema_version": "0.4.0",

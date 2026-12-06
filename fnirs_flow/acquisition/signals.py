@@ -342,8 +342,10 @@ def to_mne(signal: OpticalSignal, geometry=None):
         "time": signal.time.copy(),
         "sample_first_samp": raw.first_samp,
         "sample_sfreq": raw.info["sfreq"],
-        **{name: None if getattr(signal, name) is None else getattr(signal, name).copy()
-           for name in ("flags", "marks", "errors")},
+        **{
+            name: None if getattr(signal, name) is None else getattr(signal, name).copy()
+            for name in ("flags", "marks", "errors")
+        },
         "stage": signal.stage,
     }
     return raw

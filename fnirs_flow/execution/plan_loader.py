@@ -72,15 +72,11 @@ def resolve_runs(compiled_dir: Path, request: ExecutionRequest) -> list[RunConte
                 session=subject_run.get("session", ""),
                 run=subject_run.get("run", ""),
                 task=subject_run.get("task", ""),
-                data_path=resolve_data_path(
-                    str(subject_run.get("uri") or subject_run.get("path", "")), relative_path
-                ),
+                data_path=resolve_data_path(str(subject_run.get("uri") or subject_run.get("path", "")), relative_path),
                 relative_path=relative_path,
                 size_bytes=int(subject_run.get("size_bytes", 0)),
                 modified_at=str(subject_run.get("modified_at", "")),
-                events_path=resolve_data_path(
-                    str(subject_run.get("events_uri") or subject_run.get("events_path", ""))
-                ),
+                events_path=resolve_data_path(str(subject_run.get("events_uri") or subject_run.get("events_path", ""))),
                 status="pending",
             )
         )

@@ -72,9 +72,7 @@ class ProjectBundleManager:
     def _write_workspace_state(self, workspace: Path, revision: int) -> None:
         """Record that this workspace is a complete extraction, not a stub."""
         try:
-            (workspace / WORKSPACE_STATE_FILE).write_text(
-                json.dumps({"revision": revision}), encoding="utf-8"
-            )
+            (workspace / WORKSPACE_STATE_FILE).write_text(json.dumps({"revision": revision}), encoding="utf-8")
         except OSError:
             pass
 
@@ -109,9 +107,7 @@ class ProjectBundleManager:
             try:
                 shutil.copytree(candidate, staging, dirs_exist_ok=True, ignore=macos_metadata_ignore)
                 self._portableize_legacy_staging(staging)
-                self.save_from_staging(
-                    project_id, staging, reason="legacy_folder_migration", keep_previous=False
-                )
+                self.save_from_staging(project_id, staging, reason="legacy_folder_migration", keep_previous=False)
                 # Bundle created successfully — remove original
                 shutil.rmtree(candidate)
                 migrated.append(project_id)
@@ -278,9 +274,11 @@ class ProjectBundleManager:
                             continue
                         prev_entry = previous_files.get(relative)
                         # Change detection: skip re-read/re-compress if file is unchanged
-                        if (prev_entry
-                                and current_size == int(prev_entry.get("size", 0))
-                                and previous_archive is not None):
+                        if (
+                            prev_entry
+                            and current_size == int(prev_entry.get("size", 0))
+                            and previous_archive is not None
+                        ):
                             cached_sha256 = prev_entry.get("sha256")
                             # Quick size match — now verify sha256
                             if cached_sha256 == self._compute_file_sha256(source):
@@ -407,17 +405,28 @@ class ProjectBundleManager:
                     if digest.hexdigest() != details.get("sha256"):
                         raise ProjectBundleError(f"Checksum mismatch for {name}")
                     if schema_version == BUNDLE_SCHEMA_VERSION and PurePosixPath(name).suffix.lower() in {
-                        ".cfg", ".csv", ".html", ".json", ".jsonl", ".md", ".r",
-                        ".rst", ".svg", ".toml", ".tsv", ".txt", ".yaml", ".yml",
+                        ".cfg",
+                        ".csv",
+                        ".html",
+                        ".json",
+                        ".jsonl",
+                        ".md",
+                        ".r",
+                        ".rst",
+                        ".svg",
+                        ".toml",
+                        ".tsv",
+                        ".txt",
+                        ".yaml",
+                        ".yml",
                     }:
                         file_bytes = archive.read(info)
                         findings = find_absolute_path_records(
-                            Path(name), content=file_bytes,
+                            Path(name),
+                            content=file_bytes,
                         )
                         if findings:
-                            raise ProjectBundleError(
-                                f"Machine-local absolute path in {name}: {findings[0]}"
-                            )
+                            raise ProjectBundleError(f"Machine-local absolute path in {name}: {findings[0]}")
                 if "project.json" not in declared:
                     raise ProjectBundleError("Project bundle has no project.json")
                 # Validate history integrity if history files are present
@@ -437,9 +446,7 @@ class ProjectBundleManager:
         candidates = [current] if current.exists() else []
         version_dir = self.version_root / project_id
         candidates.extend(
-            path
-            for path in version_dir.glob(f"*{BUNDLE_SUFFIX}")
-            if not is_macos_metadata_path(path.name)
+            path for path in version_dir.glob(f"*{BUNDLE_SUFFIX}") if not is_macos_metadata_path(path.name)
         )
         for path in candidates:
             try:
@@ -465,9 +472,7 @@ class ProjectBundleManager:
         self._extract_bundle(candidate, project_id)
         return self.save(project_id, reason=f"restored_revision_{revision}")
 
-    def extract_retained_to(
-        self, project_id: str, revision: int, target_dir: Path
-    ) -> None:
+    def extract_retained_to(self, project_id: str, revision: int, target_dir: Path) -> None:
         """Extract a retained version to *target_dir* instead of the workspace.
 
         This is the transactional variant of :meth:`restore` — the caller is
@@ -725,9 +730,7 @@ class ProjectBundleManager:
                 continue
             findings = find_absolute_path_records(path)
             if findings:
-                raise ProjectBundleError(
-                    f"Machine-local absolute path in {relative_posix.as_posix()}: {findings[0]}"
-                )
+                raise ProjectBundleError(f"Machine-local absolute path in {relative_posix.as_posix()}: {findings[0]}")
             try:
                 member_size = path.stat().st_size
             except OSError:

@@ -53,7 +53,7 @@ def test_packaged_spa_is_registered_and_served():
     response = TestClient(app).get("/")
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/html")
-    assert "id=\"root\"" in response.text
+    assert 'id="root"' in response.text
 
 
 def test_datasets_api_lists_builtin_registry():

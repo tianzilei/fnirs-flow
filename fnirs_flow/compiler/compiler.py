@@ -204,9 +204,7 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
         if isinstance(condition, dict) and str(condition.get("name", "")).strip()
     ]
     excluded_event_conditions = [
-        str(value).strip()
-        for value in study_design.get("excluded_event_conditions", [])
-        if str(value).strip()
+        str(value).strip() for value in study_design.get("excluded_event_conditions", []) if str(value).strip()
     ]
 
     # Parse flow
@@ -287,9 +285,7 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
                 # enrich matching contrasts with their condition-name order.
                 atom_contrasts = parameters.get("contrasts")
                 selected = atom_contrasts if isinstance(atom_contrasts, list) else contrasts
-                contract_by_name = {
-                    str(item.get("name", "")): item for item in contrasts if isinstance(item, dict)
-                }
+                contract_by_name = {str(item.get("name", "")): item for item in contrasts if isinstance(item, dict)}
                 enriched_contrasts = []
                 for item in selected:
                     if not isinstance(item, dict):
@@ -324,9 +320,7 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
                         else str(node.security_status)
                     ),
                     capability_manifest=(
-                        node.capability_manifest.model_dump(mode="json")
-                        if node.capability_manifest
-                        else None
+                        node.capability_manifest.model_dump(mode="json") if node.capability_manifest else None
                     ),
                     category=(node.category.value if hasattr(node.category, "value") else str(node.category)),
                     execution_scope=execution_scope,
@@ -346,8 +340,10 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
     execution_dag = ExecutionDag(
         flow_id=flow.flow_id,
         atoms=dag_nodes,
-        edges=[{"source": e.source, "target": e.target,
-                "source_handle": e.source_handle, "target_handle": e.target_handle} for e in flow.edges],
+        edges=[
+            {"source": e.source, "target": e.target, "source_handle": e.source_handle, "target_handle": e.target_handle}
+            for e in flow.edges
+        ],
         execution_layers=layers,
     )
 
@@ -371,21 +367,9 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
         "conditions": conditions,
         "contrasts": contrasts,
         "method_atoms": [_plan_atom_record(n) for n in dag_nodes],
-        "preprocessing_atoms": [
-            _plan_atom_record(n)
-            for n in dag_nodes
-            if n.category == "preprocessing"
-        ],
-        "analysis_atoms": [
-            _plan_atom_record(n)
-            for n in dag_nodes
-            if n.category == "analysis"
-        ],
-        "output_atoms": [
-            _plan_atom_record(n)
-            for n in dag_nodes
-            if n.category == "output"
-        ],
+        "preprocessing_atoms": [_plan_atom_record(n) for n in dag_nodes if n.category == "preprocessing"],
+        "analysis_atoms": [_plan_atom_record(n) for n in dag_nodes if n.category == "analysis"],
+        "output_atoms": [_plan_atom_record(n) for n in dag_nodes if n.category == "output"],
         "roi_definitions": [],
         "validation": {},
         "execution": {

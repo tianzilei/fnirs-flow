@@ -65,17 +65,13 @@ class Settings:
         cors = tuple(value.strip() for value in os.environ.get("FNIRS_CORS_ORIGINS", "").split(",") if value.strip())
         backend = os.environ.get("FNIRS_PARALLEL_BACKEND", "serial").strip().lower()
         if backend not in {"serial", "process"}:
-            raise SettingsValidationError(
-                f"FNIRS_PARALLEL_BACKEND must be 'serial' or 'process', got {backend!r}"
-            )
+            raise SettingsValidationError(f"FNIRS_PARALLEL_BACKEND must be 'serial' or 'process', got {backend!r}")
         return cls(
             project_store_dir=project_store_dir,
             allowed_path_roots=roots,
             api_key=os.environ.get("FNIRS_API_KEY", ""),
             cors_origins=cors,
-            webui_resource_package=os.environ.get(
-                "FNIRS_WEBUI_RESOURCE_PACKAGE", "fnirs_flow.resources.webui"
-            ),
+            webui_resource_package=os.environ.get("FNIRS_WEBUI_RESOURCE_PACKAGE", "fnirs_flow.resources.webui"),
             webui_resource_path=os.environ.get("FNIRS_WEBUI_RESOURCE_PATH", "dist"),
             registry_cache_dir=Path(
                 os.environ.get(

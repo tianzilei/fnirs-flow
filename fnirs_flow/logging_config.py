@@ -100,10 +100,23 @@ class _JsonFormatter(logging.Formatter):
         # Add extra fields
         for key, value in record.__dict__.items():
             if key not in (
-                "name", "msg", "args", "created", "relativeCreated",
-                "levelname", "levelno", "pathname", "filename",
-                "module", "exc_info", "exc_text", "stack_info",
-                "lineno", "funcName", "msecs", "message",
+                "name",
+                "msg",
+                "args",
+                "created",
+                "relativeCreated",
+                "levelname",
+                "levelno",
+                "pathname",
+                "filename",
+                "module",
+                "exc_info",
+                "exc_text",
+                "stack_info",
+                "lineno",
+                "funcName",
+                "msecs",
+                "message",
             ):
                 log_data[key] = value
 

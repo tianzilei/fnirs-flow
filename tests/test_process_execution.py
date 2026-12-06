@@ -67,9 +67,7 @@ def test_spawn_process_backend_can_start_inside_api_style_thread(tmp_path):
 
     def execute():
         return ExecutionService(
-            runtime_settings=Settings(
-                job_workers=1, run_workers=2, blas_threads=1, parallel_backend="process"
-            )
+            runtime_settings=Settings(job_workers=1, run_workers=2, blas_threads=1, parallel_backend="process")
         ).execute(ExecutionRequest(project_dir=str(tmp_path), outdir=str(tmp_path)))
 
     with ThreadPoolExecutor(max_workers=1) as api_pool:

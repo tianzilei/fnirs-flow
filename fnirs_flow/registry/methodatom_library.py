@@ -161,14 +161,10 @@ def _default_config(row: dict[str, str]) -> dict[str, Any]:
     # a reviewed project default.  Passing reported/inferred values directly
     # to an adapter turns evidence into an accidental executable policy.
     executable_defaults = {
-        key: value
-        for key, value in parameters.items()
-        if parameter_status.get(key) == "project_default"
+        key: value for key, value in parameters.items() if parameter_status.get(key) == "project_default"
     }
     execution_readiness = (
-        row.get("execution_readiness", "").strip()
-        or row.get("readiness_status", "").strip()
-        or "needs_attention"
+        row.get("execution_readiness", "").strip() or row.get("readiness_status", "").strip() or "needs_attention"
     )
     return {
         **executable_defaults,
@@ -216,9 +212,7 @@ def load_literature_method_atom_templates(
             get_cedalion_binding, is_verified_cedalion_atom = _cedalion_enrichment()
             backend_operation = get_cedalion_binding(atom_id)
             default_config = _default_config(row)
-            verified_backend_binding = bool(
-                backend_operation and is_verified_cedalion_atom(atom_id)
-            )
+            verified_backend_binding = bool(backend_operation and is_verified_cedalion_atom(atom_id))
             if backend_operation and not verified_backend_binding:
                 default_config["readiness_status"] = "needs_attention"
                 default_config["verification_status"] = "contract_test_required"

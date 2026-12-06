@@ -27,9 +27,7 @@ class LockHolder:
 
     operation: str  # "compile" | "execute" | "save" | "restore" | ...
     holder_id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
-    acquired_at: str = field(
-        default_factory=lambda: datetime.now(timezone.utc).isoformat()
-    )
+    acquired_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     thread_id: int = field(default_factory=threading.get_ident)
 
 
@@ -49,9 +47,7 @@ class ProjectLock:
 
     # -- write lock ----------------------------------------------------------
 
-    def acquire_write(
-        self, operation: str, timeout: float = 30.0
-    ) -> LockHolder:
+    def acquire_write(self, operation: str, timeout: float = 30.0) -> LockHolder:
         """Block until the write lock is acquired or *timeout* expires.
 
         Returns a :class:`LockHolder` on success.
@@ -124,9 +120,7 @@ class CrossProcessLock:
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise ProjectLockTimeoutError(
-                    self._lock_path.stem, timeout
-                )
+                raise ProjectLockTimeoutError(self._lock_path.stem, timeout)
 
             try:
                 fd = os.open(
@@ -160,9 +154,7 @@ class CrossProcessLock:
         heartbeat that landed between the staleness check and the takeover,
         in which case the lock is restored instead of being dropped.
         """
-        quarantine = self._lock_path.with_name(
-            f".{self._lock_path.name}.stale-{uuid.uuid4().hex[:12]}"
-        )
+        quarantine = self._lock_path.with_name(f".{self._lock_path.name}.stale-{uuid.uuid4().hex[:12]}")
         try:
             os.replace(self._lock_path, quarantine)
         except (FileNotFoundError, OSError):
@@ -196,10 +188,15 @@ class CrossProcessLock:
         lock and let two writers run concurrently.
         """
         self._stop_heartbeat()
+        holder_id = self._holder_id
+        if holder_id is None:
+            return
         current = self.read_holder()
-        if current is not None and self._holder_id is not None:
-            if str(current.get("holder_id", "")) != self._holder_id:
-                return
+        # An unreadable or missing lock cannot prove ownership. Leave it in
+        # place; stale takeover is responsible for reclaiming abandoned locks.
+        if current is None or str(current.get("holder_id", "")) != holder_id:
+            self._holder_id = None
+            return
         try:
             self._lock_path.unlink(missing_ok=True)
         except OSError:
@@ -233,9 +230,7 @@ class CrossProcessLock:
                 except OSError:
                     break
 
-        self._heartbeat_thread = threading.Thread(
-            target=_beat, daemon=True, name="lock-heartbeat"
-        )
+        self._heartbeat_thread = threading.Thread(target=_beat, daemon=True, name="lock-heartbeat")
         self._heartbeat_thread.start()
 
     def _stop_heartbeat(self) -> None:

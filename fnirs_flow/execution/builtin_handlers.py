@@ -44,6 +44,7 @@ class BuiltinOperationHandler(OperationHandler):
     @staticmethod
     def _execute_optical_density(context: OperationContext) -> Any:
         from fnirs_flow.acquisition.signals import OpticalSignal, to_mne
+
         source = context.parameters.get("_inputs", {}).get("raw_data", context.raw)
         if isinstance(source, OpticalSignal):
             if "cedalion" in getattr(context.adapter, "versions", {}):
@@ -170,17 +171,20 @@ class BuiltinOperationHandler(OperationHandler):
                 raise ValueError("EXPLICIT_OPTICAL_MODEL_REQUIRED: bind geometry and pathlength inputs")
             distances = geometry_distances(context.raw, acquisition, geometry)
             mapping = {row["name"]: row for row in acquisition["mapping"]}
-            if factors.get("model") == "scholkmann_wolf_frontal" and (distances <= .025).any():
+            if factors.get("model") == "scholkmann_wolf_frontal" and (distances <= 0.025).any():
                 raise ValueError("DPF_MODEL_DISTANCE: this model requires source-detector separation above 25 mm")
             by_wave = dict(zip(factors["wavelengths_nm"], factors["values"], strict=True))
             waves = sorted({row["wavelength"] for row in mapping.values()})
             if set(by_wave) != set(waves):
                 raise ValueError("MBLL_PATH_FACTOR_WAVELENGTH_MISMATCH")
             result = context.adapter.to_haemoglobin(
-                context.raw, ppf=tuple(by_wave[wave] for wave in waves),
-                sd_distances=distances)
+                context.raw, ppf=tuple(by_wave[wave] for wave in waves), sd_distances=distances
+            )
             result._fnirs_flow_acquisition = {
-                **getattr(result, "_fnirs_flow_acquisition", acquisition), "geometry": geometry, "pathlength": factors}
+                **getattr(result, "_fnirs_flow_acquisition", acquisition),
+                "geometry": geometry,
+                "pathlength": factors,
+            }
             return result
         # Lightweight test/dry-run adapters may intentionally expose no
         # backend methods. Preserve the declarative numeric fallback there;

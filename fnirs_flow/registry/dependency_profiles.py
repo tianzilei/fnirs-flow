@@ -75,10 +75,16 @@ def register_known_profiles() -> None:
                 optional_for=set(),
             ),
             PackageRequirement(
-                distribution="mne", import_name="mne", version_specifier="==1.9.*", source="pypi://mne",
+                distribution="mne",
+                import_name="mne",
+                version_specifier="==1.9.*",
+                source="pypi://mne",
             ),
             PackageRequirement(
-                distribution="numpy", import_name="numpy", version_specifier="==2.2.*", source="pypi://numpy",
+                distribution="numpy",
+                import_name="numpy",
+                version_specifier="==2.2.*",
+                source="pypi://numpy",
             ),
         ],
         capabilities={
@@ -111,12 +117,18 @@ def register_known_profiles() -> None:
                 optional_for=set(),
             ),
             PackageRequirement(
-                distribution="numpy", import_name="numpy", version_specifier=">=1.26,<2.0",
-                python_requires=">=3.10,<3.11", source="pypi://numpy",
+                distribution="numpy",
+                import_name="numpy",
+                version_specifier=">=1.26,<2.0",
+                python_requires=">=3.10,<3.11",
+                source="pypi://numpy",
             ),
             PackageRequirement(
-                distribution="numpy", import_name="numpy", version_specifier=">=2.1,<3.0",
-                python_requires=">=3.11", source="pypi://numpy",
+                distribution="numpy",
+                import_name="numpy",
+                version_specifier=">=2.1,<3.0",
+                python_requires=">=3.11",
+                source="pypi://numpy",
             ),
             PackageRequirement(
                 distribution="mne-nirs",
@@ -141,17 +153,27 @@ def register_known_profiles() -> None:
         probe_module="fnirs_flow.adapters.mne_nirs_adapter",
     )
     _registry.register(mne_nirs_profile)
-    _registry.register(DependencyProfile(
-        profile_id="optical-acquisition-1", backend_id="acquisition",
-        display_name="Optical acquisition and registration", python_requires=">=3.10",
-        packages=[PackageRequirement(distribution=distribution, import_name=distribution,
-                                     version_specifier=version, source=f"pypi://{distribution}")
-                  for distribution, version in (("numpy", ">=1.24,<3"), ("scipy", ">=1.10,<2"),
-                                                ("h5py", ">=3.8,<4"))],
-        capabilities={"optical_acquisition", "probe_geometry", "nfri_registration", "snirf_write"},
-        install_source_policy="pypi", environment_strategy="main_environment",
-        probe_module="fnirs_flow.execution.acquisition_handlers",
-    ))
+    _registry.register(
+        DependencyProfile(
+            profile_id="optical-acquisition-1",
+            backend_id="acquisition",
+            display_name="Optical acquisition and registration",
+            python_requires=">=3.10",
+            packages=[
+                PackageRequirement(
+                    distribution=distribution,
+                    import_name=distribution,
+                    version_specifier=version,
+                    source=f"pypi://{distribution}",
+                )
+                for distribution, version in (("numpy", ">=1.24,<3"), ("scipy", ">=1.10,<2"), ("h5py", ">=3.8,<4"))
+            ],
+            capabilities={"optical_acquisition", "probe_geometry", "nfri_registration", "snirf_write"},
+            install_source_policy="pypi",
+            environment_strategy="main_environment",
+            probe_module="fnirs_flow.execution.acquisition_handlers",
+        )
+    )
 
 
 # Register profiles at module load time

@@ -38,20 +38,22 @@ def default_local_atom_dir() -> Path:
 def local_atom_library_state(directory: str | Path) -> dict[str, Any]:
     """Return a deterministic fingerprint without creating the directory."""
     root = Path(directory).expanduser()
-    files = sorted(
-        (
-            path
-            for path in root.rglob("*")
-            if is_visible_data_file(path, root=root) and path.suffix.lower() in SUPPORTED_SUFFIXES
-        ),
-        key=lambda path: path.as_posix().lower(),
-    ) if root.is_dir() else []
+    files = (
+        sorted(
+            (
+                path
+                for path in root.rglob("*")
+                if is_visible_data_file(path, root=root) and path.suffix.lower() in SUPPORTED_SUFFIXES
+            ),
+            key=lambda path: path.as_posix().lower(),
+        )
+        if root.is_dir()
+        else []
+    )
     return {
         "local_atoms_dir": str(root),
         "local_atom_files": [str(path) for path in files],
-        "local_atom_fingerprint": [
-            [str(path), path.stat().st_size, path.stat().st_mtime_ns] for path in files
-        ],
+        "local_atom_fingerprint": [[str(path), path.stat().st_size, path.stat().st_mtime_ns] for path in files],
     }
 
 
@@ -63,9 +65,7 @@ def _python_declarations(path: Path) -> Any:
             continue
         targets = node.targets if isinstance(node, ast.Assign) else [node.target]
         if not any(
-            isinstance(target, ast.Name)
-            and target.id in {LOCAL_ATOM_HEADER, LOCAL_ATOMS_HEADER}
-            for target in targets
+            isinstance(target, ast.Name) and target.id in {LOCAL_ATOM_HEADER, LOCAL_ATOMS_HEADER} for target in targets
         ):
             continue
         value = node.value
@@ -74,9 +74,7 @@ def _python_declarations(path: Path) -> Any:
         try:
             declarations.append(ast.literal_eval(value))
         except (ValueError, SyntaxError) as exc:
-            raise ValueError(
-                f"{path}: {LOCAL_ATOM_HEADER}/{LOCAL_ATOMS_HEADER} must be literal data"
-            ) from exc
+            raise ValueError(f"{path}: {LOCAL_ATOM_HEADER}/{LOCAL_ATOMS_HEADER} must be literal data") from exc
     if not declarations:
         raise ValueError(f"{path}: missing {LOCAL_ATOM_HEADER} or {LOCAL_ATOMS_HEADER} declaration")
     return declarations[0] if len(declarations) == 1 else declarations

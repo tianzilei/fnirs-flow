@@ -62,11 +62,7 @@ def split_processed_hb(
         mark_values = data.mark_values
         count_values = data.count_values
         provenance_value = data.provenance
-        provenance = (
-            asdict(cast(Any, provenance_value))
-            if is_dataclass(provenance_value)
-            else dict(provenance_value)
-        )
+        provenance = asdict(cast(Any, provenance_value)) if is_dataclass(provenance_value) else dict(provenance_value)
         source_path = str(provenance.get("local_path", ""))
     else:
         required = ("time_s", "hbo", "hbr", "hbt", "channel_names", "task", "mark", "count")

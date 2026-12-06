@@ -43,20 +43,25 @@ def run_nirsspm_surface_projection_csv(
     if not rows:
         raise ValueError(f"NIRS-SPM projection input CSV has no data rows: {source}")
     if coordinate_stage != "mni_head" or any(
-        row.get("coordinate_stage", "mni_head") not in {"", "mni_head"}
-        or row.get("projection_stage") == DEFAULT_STAGE for row in rows
+        row.get("coordinate_stage", "mni_head") not in {"", "mni_head"} or row.get("projection_stage") == DEFAULT_STAGE
+        for row in rows
     ):
         raise ValueError("NIRS_SPM_DOUBLE_PROJECTION: only declared MNI head coordinates can be projected")
 
     headers = set(rows[0].keys())
-    label_col = _select_first_existing(headers, [label_column] if label_column else [
-        "projection_label",
-        "label",
-        "channel",
-        "channel_name",
-        "raw_label",
-        "optode_name",
-    ])
+    label_col = _select_first_existing(
+        headers,
+        [label_column]
+        if label_column
+        else [
+            "projection_label",
+            "label",
+            "channel",
+            "channel_name",
+            "raw_label",
+            "optode_name",
+        ],
+    )
     head_cols = _select_xyz_columns(
         headers,
         head_coordinate_columns,

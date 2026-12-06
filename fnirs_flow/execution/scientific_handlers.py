@@ -354,9 +354,7 @@ def _execute(op: str, context: OperationContext) -> Any:
         if data.ndim != 2:
             raise ValueError(f"{op} requires a channels x samples array")
         if ref.size != data.shape[1]:
-            raise ValueError(
-                f"{op} reference must match the signal length ({ref.size} != {data.shape[1]} samples)"
-            )
+            raise ValueError(f"{op} reference must match the signal length ({ref.size} != {data.shape[1]} samples)")
         out = data.copy()
         lam = float(p.get("forgetting_factor", 0.99))
         for ci, row in enumerate(data):
