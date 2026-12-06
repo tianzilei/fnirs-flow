@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 
@@ -204,7 +204,7 @@ def first_level_glm(
         raw: MNE Raw object with haemoglobin channels
         design_matrix: Output from build_design_matrix
         hrf_model: HRF model type
-        noise_model: Ordinary least-squares fit ('ols')
+        noise_model: Ordinary least squares ('ols') or Prais-Winsten AR(1) ('ar1')
         nonfinite_policy: ``error`` fails closed and records input quality;
             ``drop_channels`` explicitly excludes affected channels while
             retaining their original channel indices in downstream outputs.
@@ -212,8 +212,6 @@ def first_level_glm(
     Returns:
         Dictionary with GLM results (beta maps, statistics)
     """
-    if noise_model != "ols":
-        raise ValueError("The MNE Task GLM implements noise_model='ols'.")
     data = raw.get_data()
     short_channels = set(design_matrix.get("short_channel_indices", ()))
     channel_indices = [index for index in range(data.shape[0]) if index not in short_channels]
@@ -280,6 +278,42 @@ def first_level_glm(
         raise ValueError("GLM design matrix contains non-finite values")
     if X.shape[0] <= X.shape[1]:
         raise ValueError("GLM requires more samples than regressors")
+    requested_noise_model = str(noise_model).casefold()
+    if requested_noise_model not in {"ols", "ar1"}:
+        raise ValueError(f"noise_model must be 'ols' or 'ar1', got {noise_model!r}")
+
+    if requested_noise_model == "ar1":
+        from fnirs_flow.analysis.first_level_solvers import SolverConfig, fit_first_level
+
+        solver_config = SolverConfig()
+        ar_betas: list[np.ndarray] = []
+        ar_stats: list[np.ndarray] = []
+        ar_residuals: list[np.ndarray] = []
+        ar_rhos: list[float] = []
+        ar_df = 0
+        for row in data:
+            fit = fit_first_level(row, X, solver_requested="ar1", solver_config=solver_config)
+            ar_betas.append(np.asarray(fit["beta"], dtype=float))
+            ar_stats.append(np.asarray(fit["statistic"], dtype=float))
+            ar_residuals.append(np.asarray(fit["residuals"], dtype=float))
+            ar_rhos.append(float(cast(Any, fit["ar1_rho"])))
+            ar_df = int(cast(Any, fit["df"]))
+        return {
+            "betas": np.asarray(ar_betas),
+            "t_stats": np.asarray(ar_stats),
+            "residuals": np.asarray(ar_residuals),
+            "n_channels": n_channels,
+            "channel_indices": channel_indices,
+            "n_conditions": len(design_matrix.get("conditions", [])),
+            "n_regressors": X.shape[1],
+            "conditions": design_matrix["conditions"],
+            "regressor_names": design_matrix.get("regressor_names", []),
+            "df": ar_df,
+            "hrf_model": hrf_model,
+            "noise_model": "ar1",
+            "ar1_rho": ar_rhos,
+            "data_quality": data_quality,
+        }
 
     # Solve OLS directly instead of forming the normal equations for the beta
     # estimate. Scaling prevents Accelerate/BLAS from emitting spurious

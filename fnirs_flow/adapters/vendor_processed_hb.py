@@ -88,9 +88,7 @@ def parse_vendor_processed_hb(
                 pending_condition_kind = "gain" if condition_kind_hint == "gain" else "voltage"
                 pending_condition_count = len(labels)
                 condition_kind_hint = ""
-            elif pending_condition_kind and re.fullmatch(
-                r"[-+0-9.eE]+(?:\s*,\s*[-+0-9.eE]+){2,}", stripped
-            ):
+            elif pending_condition_kind and re.fullmatch(r"[-+0-9.eE]+(?:\s*,\s*[-+0-9.eE]+){2,}", stripped):
                 try:
                     parsed_condition_values = [float(item.strip()) for item in stripped.split(",")]
                 except ValueError as exc:
@@ -134,12 +132,8 @@ def parse_vendor_processed_hb(
         channel_labels = [part.strip() for part in re.split(r"[\t,]", lines[header_index - 1].rstrip())]
         if len(channel_labels) == len(header_names):
             for i, chrom_name in enumerate(header_names):
-                aligned_chrom = {"oxyhb": "hbo", "deoxyhb": "hbr", "totalhb": "hbt"}.get(
-                    _norm(chrom_name)
-                )
-                channel_match = re.search(
-                    r"(?:ch(?:annel)?)[ _-]*(\d+)", channel_labels[i], flags=re.IGNORECASE
-                )
+                aligned_chrom = {"oxyhb": "hbo", "deoxyhb": "hbr", "totalhb": "hbt"}.get(_norm(chrom_name))
+                channel_match = re.search(r"(?:ch(?:annel)?)[ _-]*(\d+)", channel_labels[i], flags=re.IGNORECASE)
                 if aligned_chrom and channel_match:
                     fields[(int(channel_match.group(1)), aligned_chrom)] = i
     channels_numbers = sorted({n for n, _ in fields})
@@ -179,11 +173,15 @@ def parse_vendor_processed_hb(
     duplicate_fraction = float(np.mean(dt == 0)) if dt.size else 0.0
     if dt.size and np.any(dt <= 0):
         raise ProcessedHbParseError("TIME_NON_MONOTONIC: timestamps must be strictly increasing")
-    finite_channels = np.isfinite(
-        numeric_values[:, [fields[(number, chrom)] for number in channels_numbers for chrom in ("hbo", "hbr")]]
-    )
+    # HbT is a first-class output chromophore: non-finite values must fail the
+    # parse like HbO/HbR rather than leaking through with a "pass" parser QC
+    # and only a downstream tolerance failure.
+    finite_fields = [(number, chrom) for number in channels_numbers for chrom in ("hbo", "hbr")]
+    if all(hbt_present):
+        finite_fields.extend((number, "hbt") for number in channels_numbers)
+    finite_channels = np.isfinite(numeric_values[:, [fields[field] for field in finite_fields]])
     if not finite_channels.all():
-        raise ProcessedHbParseError("NONFINITE_UNRESOLVED: HbO/HbR data contain non-finite values")
+        raise ProcessedHbParseError("NONFINITE_UNRESOLVED: HbO/HbR/HbT data contain non-finite values")
     warnings: list[str] = []
     if replacements or bom:
         warnings.append("ENCODING_REPAIRED" if replacements else "UTF8_BOM")
@@ -240,11 +238,13 @@ def parse_vendor_processed_hb(
     hbt_tolerance_exceedance_fraction: float | None = None
     if hbt is not None:
         err = hbt - (hbo + hbr)
+        hbt_status = "pass" if np.isfinite(err).all() else "fail"
+        if hbt_status == "fail":
+            raise ProcessedHbParseError("NONFINITE_UNRESOLVED: HbT comparison produced non-finite values")
         hbt_mae = float(np.mean(np.abs(err)))
         hbt_rmse = float(np.sqrt(np.mean(err**2)))
         hbt_max_abs_error = float(np.max(np.abs(err)))
         hbt_error_quantiles = tuple(float(v) for v in np.quantile(np.abs(err), [0.5, 0.9, 0.95, 0.99]))
-        hbt_status = "pass" if np.isfinite(err).all() else "fail"
     provenance = InputProvenance(
         uri or source.as_posix(),
         source.as_posix(),
@@ -279,7 +279,7 @@ def parse_vendor_processed_hb(
         hbt_error_quantiles,
         hbt_tolerance_exceedance_fraction,
         tuple(warnings),
-        "pass",
+        "warn" if warnings else "pass",
     )
     # Attach only explicitly identified condition metadata. Gain-only headers
     # must never be promoted to Applied Voltage.

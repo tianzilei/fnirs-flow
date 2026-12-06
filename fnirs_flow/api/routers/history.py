@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fnirs_flow.api.error_responses import api_error
 from fnirs_flow.api.models import CheckoutResponse, CommitIdResponse, DesignHistoryStatus, HistoryMigrationReport
 from fnirs_flow.api.router_dependencies import bind_router_context, current_store
+from fnirs_flow.application.errors import ProjectReadOnlyError
 from fnirs_flow.history.errors import BranchNotFound, CommitNotFound, HistoryNotInitialized
 from fnirs_flow.history.models import BranchInfo, CommitLogEntry, DesignCommit, DiffResult
 
@@ -23,6 +24,8 @@ def _store() -> Any:
 async def initialize_design_history_endpoint(project_id: str) -> dict[str, str]:
     try:
         commit_id = _store().initialize_design_history(project_id)
+    except ProjectReadOnlyError:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {"commit_id": commit_id}
@@ -134,6 +137,8 @@ async def delete_design_branch_endpoint(project_id: str, name: str) -> dict[str,
         _store().delete_design_branch(project_id, name)
     except BranchNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ProjectReadOnlyError:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"status": "deleted"}
@@ -154,6 +159,8 @@ async def checkout_design_branch_endpoint(project_id: str, body: dict[str, Any])
 async def migrate_design_history_endpoint(project_id: str) -> Any:
     try:
         return _store().migrate_snapshots_to_history(project_id)
+    except ProjectReadOnlyError:
+        raise
     except Exception as exc:
         raise api_error(
             500,

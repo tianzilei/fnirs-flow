@@ -78,6 +78,7 @@ class HistoryState(BaseModel):
     schema_version: str = "1.0.0"
     head: HeadRef = Field(default_factory=HeadRef)
     refs: RefsState = Field(default_factory=RefsState)
+    revision: int = Field(default=0, ge=0)
 
 
 class BranchInfo(BaseModel):

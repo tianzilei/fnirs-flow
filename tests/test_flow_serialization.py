@@ -95,6 +95,19 @@ def test_legacy_ols_migration_excludes_other_solver_contracts(version, flow_fiel
     assert "legacy_noise_model" not in glm.get("metadata", {})
 
 
+def test_explicit_task_ar1_is_preserved_in_the_execution_dag(tmp_path):
+    flow = json.loads((CONFIGS / "demo_task_glm_real.json").read_text(encoding="utf-8"))
+    flow["schema_version"] = "0.4.0"
+    glm = next(atom for atom in flow["nodes"] if atom["id"] == "first_level_glm")
+    glm["config"]["noise_model"] = "ar1"
+
+    compiled = compile_flow(flow, tmp_path)
+
+    step = compiled.execution_dag.atom_map()["first_level_glm"]
+    assert step.parameters["noise_model"] == "ar1"
+    assert step.parameter_sources["noise_model"] == "flow_config"
+
+
 def test_legacy_connectivity_compiles_with_only_the_effective_pearson_parameters(tmp_path):
     flow = json.loads((CONFIGS / "demo_resting_state_flow.json").read_text(encoding="utf-8"))
     dag = compile_flow(flow, tmp_path).execution_dag

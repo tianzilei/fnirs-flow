@@ -42,7 +42,21 @@ class BuiltinOperationHandler(OperationHandler):
             raise ValueError("read_run requires 'filepath' or 'path'")
         if context.parameters.get("hardware_format", "snirf") != "snirf":
             raise ValueError("Hardware import requires a SNIRF export. Native formats use their own readers.")
-        return context.adapter.read_run(filepath)
+        reader = context.adapter.read_run
+        recording_index = context.parameters.get("recording_index")
+        if recording_index is None:
+            return reader(filepath)
+        from inspect import Parameter, signature
+
+        from fnirs_flow.flow.operation_parameters import validate_recording_index
+
+        validate_recording_index(recording_index)
+        supported = signature(reader).parameters
+        if "recording_index" not in supported and not any(
+            parameter.kind == Parameter.VAR_KEYWORD for parameter in supported.values()
+        ):
+            raise ValueError("This backend does not support recording_index")
+        return reader(filepath, recording_index=recording_index)
 
     @staticmethod
     def _execute_optical_density(context: OperationContext) -> Any:

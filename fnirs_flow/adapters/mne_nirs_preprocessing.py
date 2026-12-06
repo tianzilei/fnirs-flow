@@ -29,6 +29,7 @@ __all__ = [
     "wavelet_motion_correction",
 ]
 
+
 def optical_density(raw: Any) -> Any:
     """Convert raw intensity to optical density.
 
@@ -107,6 +108,7 @@ def beer_lambert_law(raw: Any, ppf: Any = 6.0, sd_distances: Any = None) -> Any:
 
         if sd_distances is not None:
             from fnirs_flow.acquisition.mbll import explicit_distance_mbll
+
             return explicit_distance_mbll(raw, ppf, sd_distances)
         return _bll(raw, ppf=ppf)
     except ImportError:
@@ -191,6 +193,7 @@ def filter_raw(
         raw.set_annotations(source.annotations.copy())
         if hasattr(source, "_fnirs_flow_acquisition"):
             from copy import deepcopy
+
             raw._fnirs_flow_acquisition = deepcopy(source._fnirs_flow_acquisition)
     elif method == "fir":
         raw.filter(l_freq=l_freq, h_freq=h_freq, **kwargs)
@@ -322,6 +325,8 @@ def detect_bad_channels(
     cv_threshold: float = 0.15,
     snr_threshold: float = 2.0,
     sci_threshold: float = 0.8,
+    *,
+    fs: float,
 ) -> dict[str, Any]:
     """Detect bad channels using multiple QC metrics.
 
@@ -331,6 +336,9 @@ def detect_bad_channels(
         cv_threshold: CV threshold for bad channel detection
         snr_threshold: SNR threshold for bad channel detection
         sci_threshold: SCI threshold for bad channel detection
+        fs: Actual sampling rate in Hz.  This is keyword-only and required:
+            the previous implementation always used 10 Hz internally, so the
+            SNR mask disagreed with the SNR reported at the real rate.
 
     Returns:
         Dictionary with bad channel masks and QC metrics
@@ -345,8 +353,8 @@ def detect_bad_channels(
     invalid_data = ~np.isfinite(data).all(axis=1) if data.shape[1] else np.ones(n_channels, dtype=bool)
     cv_bad = ~np.isfinite(cv_values) | (cv_values > cv_threshold)
 
-    # Compute SNR
-    snr_values = compute_snr(data)
+    # Compute SNR at the actual sampling rate (not the removed 10 Hz default).
+    snr_values = compute_snr(data, fs=fs)
     snr_bad = ~np.isfinite(snr_values) | (snr_values < snr_threshold)
 
     # SCI-based detection
@@ -598,10 +606,12 @@ def cbsi_motion_correction(
     corrected_hbr = np.zeros_like(hbr)
 
     for ch in range(n_channels):
-        # CBSI correction
-        alpha = np.std(hbo[ch, :]) / np.std(hbr[ch, :]) if np.std(hbr[ch, :]) > 0 else 1.0
-        corrected_hbo[ch, :] = (hbo[ch, :] + alpha * hbr[ch, :]) / 2
-        corrected_hbr[ch, :] = (hbo[ch, :] - alpha * hbr[ch, :]) / 2
+        # CBSI (Cui et al. 2010): remove the negatively correlated HbR
+        # component from HbO, then reconstruct HbR from the corrected HbO.
+        hbr_std = float(np.std(hbr[ch, :]))
+        alpha = float(np.std(hbo[ch, :])) / hbr_std if hbr_std > 0 else 1.0
+        corrected_hbo[ch, :] = (hbo[ch, :] - alpha * hbr[ch, :]) / 2
+        corrected_hbr[ch, :] = -corrected_hbo[ch, :] / alpha if alpha > 0 else 0.0
 
     return corrected_hbo, corrected_hbr
 

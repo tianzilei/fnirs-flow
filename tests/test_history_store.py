@@ -90,10 +90,14 @@ class TestObjects:
 
 class TestCommits:
     def test_put_and_get(self, store):
-        commit = DesignCommit(commit_id="a" * 64, design_object_id="b" * 64)
-        store.put_commit(commit, "a" * 64)
-        assert store.has_commit("a" * 64)
-        got = store.get_commit("a" * 64)
+        from fnirs_flow.history.canonical import compute_commit_id
+
+        commit = DesignCommit(design_object_id="b" * 64)
+        commit_id = compute_commit_id(commit.model_dump(exclude={"commit_id"}))
+        commit.commit_id = commit_id
+        store.put_commit(commit, commit_id)
+        assert store.has_commit(commit_id)
+        got = store.get_commit(commit_id)
         assert got.design_object_id == "b" * 64
 
     def test_get_missing_raises(self, store):

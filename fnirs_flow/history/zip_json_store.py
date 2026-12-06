@@ -14,8 +14,9 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from fnirs_flow.history.canonical import compute_object_id
+from fnirs_flow.history.canonical import compute_commit_id, compute_object_id
 from fnirs_flow.history.errors import (
+    BranchHeadConflict,
     CommitNotFound,
     HistoryHashMismatch,
     HistoryNotInitialized,
@@ -27,6 +28,7 @@ from fnirs_flow.history.models import (
     DesignObject,
     HistoryState,
 )
+from fnirs_flow.infrastructure.concurrency import try_open_file_lock
 
 _HISTORY_DIR = "history"
 _STATE_FILE = "state.json"
@@ -101,13 +103,25 @@ class ZipJsonHistoryStore:
         return HistoryState.model_validate(self._read_json(path))
 
     def save_state(self, state: HistoryState) -> None:
-        self._write_json(self._state_path(), state.model_dump())
+        lease_path = self._root.parent / ".locks" / "design-history-state.lease"
+        lease = try_open_file_lock(lease_path)
+        if lease is None:
+            raise BranchHeadConflict("History state is being updated; reload before saving")
+        with lease:
+            current = self.get_state()
+            if current.revision != state.revision:
+                raise BranchHeadConflict("History state changed concurrently; reload before saving")
+            updated = state.model_copy(update={"revision": current.revision + 1})
+            self._write_json(self._state_path(), updated.model_dump())
 
     def get_object(self, object_id: str) -> DesignObject:
         path = self._object_path(object_id)
         if not path.is_file():
             raise HistoryObjectMissing(f"Object not found: {object_id}")
-        return DesignObject.model_validate(self._read_json(path))
+        stored = self._read_json(path)
+        if compute_object_id(stored) != object_id:
+            raise HistoryHashMismatch(f"Object {object_id} content does not match its hash")
+        return DesignObject.model_validate(stored)
 
     def put_object(self, obj: DesignObject, object_id: str) -> None:
         path = self._object_path(object_id)
@@ -127,11 +141,16 @@ class ZipJsonHistoryStore:
         path = self._commit_path(commit_id)
         if not path.is_file():
             raise CommitNotFound(f"Commit not found: {commit_id}")
-        return DesignCommit.model_validate(self._read_json(path))
+        stored = self._read_json(path)
+        payload = {key: value for key, value in stored.items() if key != "commit_id"}
+        if stored.get("commit_id") != commit_id or compute_commit_id(payload) != commit_id:
+            raise HistoryHashMismatch(f"Commit {commit_id} content does not match its hash")
+        return DesignCommit.model_validate(stored)
 
     def put_commit(self, commit: DesignCommit, commit_id: str) -> None:
         path = self._commit_path(commit_id)
         if path.is_file():
+            self.get_commit(commit_id)
             return  # content-addressed; idempotent
         self._write_json(path, commit.model_dump())
 

@@ -116,6 +116,13 @@ rerun.
 - Imported project-scoped RiskRules are read-only by default. To modify or reuse
   them, copy them into local project-scoped RiskRules.
 
+Package import stages extraction and validation before publishing the
+destination. For a trusted archive with a declared size policy, `verify-package`
+and `import-package` accept `--allow-large-package` to honor limits above the
+local defaults, within the absolute archive limits. Use
+`migrate-legacy-bundle PROJECT_ID --store-dir DIR` to upgrade a schema 1.0 project bundle
+and keep legacy files in its archive.
+
 ## 3. Custom Executable Atom Quarantine Rules
 
 ### 3.1 Import Status

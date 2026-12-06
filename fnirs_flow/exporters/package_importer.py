@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import stat
+import uuid
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from fnirs_flow.exporters.package_policy import ABSOLUTE_MAX_PACKAGE_BYTES, MAX_MANIFEST_BYTES, validate_archive_size
+from fnirs_flow.infrastructure.concurrency import try_open_file_lock
 from fnirs_flow.infrastructure.filesystem import (
     is_macos_metadata_path,
     macos_metadata_ignore,
@@ -325,8 +329,10 @@ def _verify_declared_manifest(zf: zipfile.ZipFile, names: set[str]) -> None:
             raise ValueError(f"Checksum mismatch for {member}")
 
 
-def _validate_zip_for_import(package_path: Path, zf: zipfile.ZipFile, extract_dir: Path) -> list[zipfile.ZipInfo]:
-    validate_archive_size(zf, package_path.stat().st_size)
+def _validate_zip_for_import(
+    package_path: Path, zf: zipfile.ZipFile, extract_dir: Path, *, allow_large_package: bool,
+) -> list[zipfile.ZipInfo]:
+    validate_archive_size(zf, package_path.stat().st_size, allow_large_package=allow_large_package)
     infos = zf.infolist()
     names = [info.filename for info in infos]
     file_infos: list[zipfile.ZipInfo] = []
@@ -369,8 +375,63 @@ def import_package(
     data_root: str | Path | None = None,
     project_layout: bool = False,
     persist_binding: bool = True,
+    *,
+    allow_large_package: bool = False,
 ) -> dict[str, Any]:
-    """Import a .fnirsflow.zip package.
+    """Validate a portable package in a staging directory before publication."""
+    target = Path(outdir)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    package_path = Path(package_path)
+    lease = try_open_file_lock(target.parent / f".{target.name}.import.lease")
+    if lease is None:
+        raise ValueError("Another import is already updating the destination")
+    with lease, TemporaryDirectory(dir=target.parent, prefix=f".{target.name}.import-") as directory:
+        staging = Path(directory) / "output"
+        if target.is_symlink() or (target.exists() and not target.is_dir()):
+            raise ValueError("The import destination must be a directory")
+        incoming = Path(directory) / "incoming"
+        result = _import_package_into(
+            package_path, incoming, relink_data, data_root, project_layout, persist_binding,
+            allow_large_package=allow_large_package,
+        )
+        if target.exists():
+            shutil.copytree(target, staging, symlinks=True, ignore=macos_metadata_ignore)
+            for path in incoming.rglob("*"):
+                relative = path.relative_to(incoming)
+                if any((staging / part).is_symlink() for part in (relative, *relative.parents)):
+                    raise ValueError(f"Package member conflicts with an existing symlink: {relative}")
+            shutil.copytree(incoming, staging, dirs_exist_ok=True)
+        else:
+            incoming.rename(staging)
+        previous = target.parent / f".{target.name}.previous-{uuid.uuid4().hex}"
+        had_previous = target.exists()
+        if had_previous:
+            os.replace(target, previous)
+        try:
+            os.replace(staging, target)
+        except BaseException:
+            if had_previous:
+                os.replace(previous, target)
+            raise
+        if had_previous:
+            shutil.rmtree(previous, ignore_errors=True)
+
+    result["output_dir"] = str(target)
+    result["compiled_dir"] = str(target / "compiled" if project_layout else target)
+    return result
+
+
+def _import_package_into(
+    package_path: Path,
+    outdir: Path,
+    relink_data: bool,
+    data_root: str | Path | None,
+    project_layout: bool,
+    persist_binding: bool,
+    *,
+    allow_large_package: bool,
+) -> dict[str, Any]:
+    """Import into a private staging workspace.
 
     Args:
         package_path: Path to the .fnirsflow.zip file
@@ -388,17 +449,15 @@ def import_package(
     outdir.mkdir(parents=True, exist_ok=True)
     extract_dir = outdir / "compiled" if project_layout else outdir
 
-    with zipfile.ZipFile(package_path, "r") as zf:
-        # Validate member JSON before creating/overwriting anything: a bad
-        # plan/flow/dag must not leave a half-imported directory behind.
-        _validate_json_members(zf)
-
     extract_dir.mkdir(parents=True, exist_ok=True)
 
     extracted_files: list[str] = []
 
     with zipfile.ZipFile(package_path, "r") as zf:
-        file_infos = _validate_zip_for_import(package_path, zf, extract_dir)
+        file_infos = _validate_zip_for_import(
+            package_path, zf, extract_dir, allow_large_package=allow_large_package,
+        )
+        _validate_json_members(zf)
         extracted_files = _extract_validated_members(zf, file_infos, extract_dir)
 
     manifest_path = extract_dir / "data_manifest.json"

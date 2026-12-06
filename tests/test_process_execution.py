@@ -93,7 +93,7 @@ def test_process_scheduler_never_runs_a_serial_retry(monkeypatch, tmp_path, canc
     assert submitted[0]["attempt_id"] == "attempt-1"
     assert submitted[0]["project_dir"] == str(tmp_path)
     assert progress == [("run_started", {"run_id": "sub-01"})]
-    assert shutdown == [{"wait": not cancelled, "cancel_futures": True}]
+    assert shutdown == [{"wait": True, "cancel_futures": True}]
     assert future.cancelled() == cancelled
 
 

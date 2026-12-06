@@ -404,9 +404,10 @@ def validate_information_boundary(
             bad.add(name)
         if prediction_time is not None and available_at is not None and float(available_at) > prediction_time:
             bad.add(name)
-        if task.casefold() == "m4" and kind in {"signal", "qc", "vas"}:
+        raw_step = spec.get("relative_step", 0)
+        if raw_step is not None:
             try:
-                is_future_step = float(spec.get("relative_step", 0)) > 0
+                is_future_step = float(raw_step) > 0
             except (TypeError, ValueError) as exc:
                 raise ValueError(f"invalid relative_step for feature {name!r}") from exc
             if is_future_step:

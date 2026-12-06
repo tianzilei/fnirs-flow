@@ -52,6 +52,11 @@ _BUILTIN_DEFAULTS: dict[str, dict[str, Any]] = {
 }
 
 
+def validate_recording_index(recording_index: int | None) -> None:
+    if recording_index is not None and (type(recording_index) is not int or recording_index < 0):
+        raise ValueError("recording_index must be a non-negative integer")
+
+
 def canonical_operation(operation_id: str) -> str:
     return OPERATION_ALIASES.get(operation_id, operation_id)
 
@@ -158,8 +163,11 @@ def resolve_builtin_parameters(operation: str, configured: dict[str, Any]) -> di
         parameters["hrf_model"] = "glover" if hrf in {"canonical", "canonical_hrf", "default"} else hrf
         if parameters["hrf_model"] not in TASK_HRF_MODELS:
             raise ValueError("The Task GLM supports hrf_model='glover' or 'spm'.")
-        if canonical == "first_level_glm" and parameters["noise_model"] != "ols":
-            raise ValueError("The MNE Task GLM implements noise_model='ols'.")
+        if canonical == "first_level_glm":
+            noise_model = str(parameters["noise_model"]).strip().casefold()
+            if noise_model not in {"ols", "ar1"}:
+                raise ValueError("The Task GLM supports noise_model='ols' or 'ar1'.")
+            parameters["noise_model"] = noise_model
         if canonical == "build_design_matrix" and parameters["drift_model"] != "polynomial":
             raise ValueError("The Task GLM supports drift_model='polynomial' with a separate high_pass setting.")
     return parameters

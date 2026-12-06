@@ -27,16 +27,29 @@
   events, and preserve schema-declared Flow capability manifest fields.
 - Return an API 404 for unknown API routes and expose design-history state
   errors with their corresponding 404 or 409 responses.
+- Paginate evidence lineage with `limit` and `offset` and return the total
+  matching event count.
+- Support explicit MNE first-level `noise_model: ar1` with a reported
+  autocorrelation estimate. OLS remains the default, including when migrating
+  older Flows in which AR(1) was stored as a label.
+- Verify design-history hashes and compare revisions before saving. Reject
+  edits to read-only imports and preserve newer Flow edits when a draft arrives
+  from an external provider.
+- Stage package imports before publication and provide `migrate-legacy-bundle`
+  to preserve files from older project bundles. Trusted oversized archives can
+  opt in with `--allow-large-package`.
+- Restore the processed-Hb v1.3 MethodAtom templates, preserve successful GLM
+  records when optional window processing fails, and run project-level reports
+  and package exports once per attempt.
 
 The package version remains 1.3.0. Existing Flow saves continue to use the
 ETag migration described below.
 
 #### Validation for this sync
 
-- Python 3.12.14 with MNE 1.12.1 and NumPy 1.26.4 passed 2,685 tests with
-  64 skips for optional dependencies and external data or reference fixtures.
-  In its separate Python 3.12.16 environment, Cedalion passed 13 API contract
-  tests.
+- Python 3.12.14 with MNE 1.12.1 and NumPy 1.26.4 passed 2,721 tests with
+  65 skips for optional dependencies and external data or reference fixtures.
+  In its separate Python 3.12.16 environment, Cedalion passed 27 tests covering its API and recording indices.
 - Ruff, core, MNE and Cedalion type checks, the generated OpenAPI and
   TypeScript contracts, release version consistency, and the direct
   dependency license and notice check passed.

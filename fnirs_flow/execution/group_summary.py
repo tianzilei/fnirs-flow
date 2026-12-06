@@ -15,7 +15,7 @@ from fnirs_flow.data.participant_tables import (
     load_participant_table_from_artifacts,
     write_participant_table_artifacts,
 )
-from fnirs_flow.execution.group_model import write_group_model_outputs
+from fnirs_flow.execution.group_model import clear_group_model_outputs, write_group_model_outputs
 from fnirs_flow.execution.models import RunExecutionResult
 
 
@@ -95,6 +95,8 @@ def generate_group_summary(
     channel_path = _generate_channel_group_summary(
         [rr for rr in run_results if _subject_from_run_id(rr.run_id) not in excluded_subjects], outdir,
     )
+    if not all_roi_results or participant_table is None:
+        clear_group_model_outputs(outdir / "derivatives" / "group")
     if not all_roi_results:
         return channel_path
 

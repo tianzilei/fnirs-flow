@@ -322,6 +322,10 @@ class DependencyResolver:
                     required = tuple(int(x) for x in spec[2:].strip().split("."))
                     if installed_parts[:len(required)] < required:
                         return False
+                elif spec.startswith("<="):
+                    required = tuple(int(x) for x in spec[2:].strip().split("."))
+                    if installed_parts[:len(required)] > required:
+                        return False
                 elif spec.startswith("<"):
                     required = tuple(int(x) for x in spec[1:].strip().split("."))
                     if installed_parts[:len(required)] >= required:
@@ -330,6 +334,8 @@ class DependencyResolver:
                     required = tuple(int(x) for x in spec[1:].strip().split("."))
                     if installed_parts[:len(required)] <= required:
                         return False
+                else:
+                    return False
 
             return True
         except (ValueError, IndexError):

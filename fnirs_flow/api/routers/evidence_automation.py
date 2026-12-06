@@ -306,6 +306,24 @@ async def claims_queue(
     return _page(items, limit, offset) | {"reason_code": "review_queue"}
 
 
+def _admission_flag(value: Any, *, field: str) -> bool:
+    """Normalize a JSON admission flag or reject non-boolean values with 422."""
+    if value is None:
+        return False
+    if value is True or value is False:
+        return bool(value)
+    if isinstance(value, str):
+        normalized = value.strip().casefold()
+        if normalized in {"true", "1"}:
+            return True
+        if normalized in {"false", "0", ""}:
+            return False
+    raise HTTPException(
+        status_code=422,
+        detail={"reason_code": "invalid_admission_flag", "field": field, "value_type": type(value).__name__},
+    )
+
+
 @router.post("/{evidence_id}/admission")
 async def admission(
     evidence_id: str,
@@ -323,8 +341,9 @@ async def admission(
     # auditable prerequisites; otherwise preserve the record as non-admitted
     # with stable reason codes for the remediation queue.
     blocking: list[str] = []
-    if payload.get("admitted") in {True, "true", "1"}:
-        if payload.get("source_valid") is not True and payload.get("source_valid") not in {"true", "1"}:
+    admitted = _admission_flag(payload.get("admitted"), field="admitted")
+    if admitted:
+        if not _admission_flag(payload.get("source_valid"), field="source_valid"):
             blocking.append(EvidenceAdmissionReasonCode.INVALID_SOURCE.value)
         for field, reason in (
             ("source_locator", EvidenceAdmissionReasonCode.MISSING_SOURCE_LOCATOR),
@@ -339,17 +358,16 @@ async def admission(
             blocking.append(EvidenceAdmissionReasonCode.UNREVIEWED_DIRECTION.value)
         if payload.get("extraction_review_status") not in {"reviewed", "accepted"}:
             blocking.append(EvidenceAdmissionReasonCode.EXTRACTION_NOT_REVIEWED.value)
-        if payload.get("withdrawn_or_corrected") in {True, "true", "1"}:
+        if _admission_flag(payload.get("withdrawn_or_corrected"), field="withdrawn_or_corrected"):
             blocking.append(EvidenceAdmissionReasonCode.WITHDRAWN_OR_CORRECTED.value)
         if blocking:
             raise HTTPException(
                 status_code=422, detail={"reason_code": "admission_blocked", "blocking_reasons": sorted(set(blocking))}
             )
-    # Persist machine-readable reasons on every admission record.  A rejected
-    # or quarantined item therefore remains actionable in the repair queue.
-    if blocking:
-        payload["admission_reason_codes"] = tuple(sorted(set(blocking)))
-    elif payload.get("admitted") not in {True, "true", "1"}:
+    # Persist machine-readable reasons on every accepted admission record. A
+    # rejected positive admission is returned with its blocking reasons in the
+    # 422 envelope above and is not written as an admitted event.
+    if not admitted:
         payload.setdefault("admission_reason_codes", ("not_admitted",))
 
     def perform() -> dict[str, Any]:
@@ -652,16 +670,25 @@ async def create_synthesis(
 
 
 @router.get("/lineage/{object_type}/{object_id}")
-async def lineage(object_type: str, object_id: str) -> dict[str, Any]:
+async def lineage(
+    object_type: str,
+    object_id: str,
+    limit: int = Query(default=200, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
     events = [
         event for event in _store().events() if event.object_type.value == object_type and event.object_id == object_id
     ]
     if not events:
         raise HTTPException(status_code=404, detail={"reason_code": "lineage_not_found"})
+    page = events[offset : offset + limit]
     return {
         "object_type": object_type,
         "object_id": object_id,
-        "events": [event.model_dump(mode="json") for event in events],
+        "events": [event.model_dump(mode="json") for event in page],
+        "total": len(events),
+        "limit": limit,
+        "offset": offset,
     }
 
 

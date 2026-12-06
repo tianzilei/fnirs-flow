@@ -110,9 +110,12 @@ def test_larger_policy_exports_verifies_and_imports(large_output, tmp_path):
     assert _manifest(package)["size_policy"] == {
         "max_package_bytes": 16 * MIB, "max_member_bytes": 8 * MIB, "max_uncompressed_bytes": 16 * MIB,
     }
-    verification = verify_package(package)
+    assert not verify_package(package).valid
+    with pytest.raises(ValueError, match="capped by local limits"):
+        import_package(package, tmp_path / "default")
+    verification = verify_package(package, allow_large_package=True)
     assert verification.valid, verification
-    imported = import_package(package, tmp_path / "imported")
+    imported = import_package(package, tmp_path / "imported", allow_large_package=True)
     assert "derivatives/large_0.txt" in imported["extracted_files"]
     assert (tmp_path / "imported" / "derivatives" / "large_1.txt").stat().st_size == 6 * MIB
 
@@ -150,7 +153,7 @@ def test_member_limit_stays_eight_mib_unless_overridden(output, tmp_path):
     with pytest.raises(ValueError, match="8 MiB member size limit"):
         export_package(output, package, max_package_bytes=16 * MIB)
     export_package(output, package, max_package_bytes=16 * MIB, max_member_bytes=12 * MIB)
-    assert verify_package(package).valid
+    assert verify_package(package, allow_large_package=True).valid
     assert _manifest(package)["size_policy"]["max_member_bytes"] == 12 * MIB
 
 

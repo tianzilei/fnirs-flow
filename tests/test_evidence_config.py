@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from fnirs_flow.registry.evidence_config import (
     AcquisitionConfig,
     AnalysisConfig,
@@ -93,6 +95,8 @@ class TestConfigManager:
 
     def test_init_with_custom_dir(self, tmp_path: Path) -> None:
         """Test ConfigManager initialization with custom directory."""
+        preset = tmp_path / "evidence_backed_presets.json"
+        preset.write_text('{"presets":{"qc":{"test":{}}}}', encoding="utf-8")
         manager = ConfigManager(config_dir=tmp_path)
         assert manager._config_dir == tmp_path
 
@@ -219,17 +223,17 @@ class TestConfigManager:
         assert "resting_state" in scenarios
 
     def test_load_presets_with_missing_file(self, tmp_path: Path) -> None:
-        """Test loading presets when file doesn't exist."""
-        manager = ConfigManager(config_dir=tmp_path)
-        assert manager._presets == {}
+        """Report a missing required preset file."""
+        with pytest.raises(FileNotFoundError, match="Evidence-backed presets not found"):
+            ConfigManager(config_dir=tmp_path)
 
     def test_load_presets_with_empty_file(self, tmp_path: Path) -> None:
         """Test loading presets from empty file."""
         preset_file = tmp_path / "evidence_backed_presets.json"
         preset_file.write_text("{}", encoding="utf-8")
 
-        manager = ConfigManager(config_dir=tmp_path)
-        assert manager._presets == {}
+        with pytest.raises(ValueError, match="expected a non-empty"):
+            ConfigManager(config_dir=tmp_path)
 
     def test_load_presets_with_valid_file(self, tmp_path: Path) -> None:
         """Test loading presets from valid file."""

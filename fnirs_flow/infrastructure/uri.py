@@ -128,7 +128,7 @@ class URIBindingStore:
     def _load(self) -> None:
         try:
             data = json.loads(self._bindings_file.read_text(encoding="utf-8"))
-            bindings = data.get("bindings", {})
+            bindings = data.get("bindings", {}) if isinstance(data, dict) else {}
             self._bindings = {str(k): str(v) for k, v in bindings.items()} if isinstance(bindings, dict) else {}
         except (FileNotFoundError, json.JSONDecodeError, OSError):
             self._bindings = {}

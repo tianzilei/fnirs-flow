@@ -1824,7 +1824,8 @@
           "spm"
         ],
         "noise_model": [
-          "ols"
+          "ols",
+          "ar1"
         ]
       },
       "ports": [

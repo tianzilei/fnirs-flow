@@ -999,6 +999,8 @@ class MneNirsAdapter:
             "n_regressors": result.get("n_regressors", 0),
             "regressor_names": result.get("regressor_names", []),
             "df": result.get("df", 0),
+            "noise_model": result.get("noise_model", noise_model),
+            **({"ar1_rho": result["ar1_rho"]} if "ar1_rho" in result else {}),
             "data_quality_status": result.get("data_quality", {}).get("status", "passed"),
             "data_quality": result.get("data_quality", {}),
         }

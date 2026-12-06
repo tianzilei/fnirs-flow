@@ -500,7 +500,8 @@ def cmd_verify_package(args: argparse.Namespace) -> int:
     package_path = Path(args.package_path)
     expected_profile = args.profile if hasattr(args, "profile") else None
 
-    return verify_and_print(package_path, expected_profile)
+    return verify_and_print(package_path, expected_profile,
+                            allow_large_package=getattr(args, "allow_large_package", False))
 
 
 def cmd_import_package(args: argparse.Namespace) -> int:
@@ -513,6 +514,7 @@ def cmd_import_package(args: argparse.Namespace) -> int:
             args.outdir,
             relink_data=bool(args.data_root),
             data_root=args.data_root,
+            allow_large_package=getattr(args, "allow_large_package", False),
         )
         print(f"Package imported: {args.package_path}")
         print(f"  Output:      {result['output_dir']}")
@@ -523,6 +525,20 @@ def cmd_import_package(args: argparse.Namespace) -> int:
     except (FileNotFoundError, ValueError) as exc:
         print(f"Error: {exc}")
         return 1
+
+
+def cmd_migrate_legacy_bundle(args: argparse.Namespace) -> int:
+    """Move legacy assets into the retained bundle namespace."""
+    from fnirs_flow.infrastructure.project_bundle import ProjectBundleManager
+
+    try:
+        result = ProjectBundleManager(Path(args.store_dir)).migrate_legacy_bundle(args.project_id)
+    except (OSError, ValueError) as exc:
+        print(f"Error: {exc}")
+        return 1
+    print(f"Migrated {args.project_id}; preserved {len(result['migrated_files'])} legacy files.")
+    print(f"Migration report: {result['report_path']}")
+    return 0
 
 
 def cmd_relink_data(args: argparse.Namespace) -> int:

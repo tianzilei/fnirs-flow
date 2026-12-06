@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import stat
 import tempfile
@@ -59,7 +60,7 @@ class ProjectBundleCapacityError(ProjectBundleError):
 def _project_list_metadata(raw: str | bytes) -> dict[str, str]:
     project = json.loads(raw)
     if not isinstance(project, dict):
-        raise ProjectBundleError("Project metadata must be an object")
+        raise ProjectBundleError("Project metadata must be a JSON object")
     summary: dict[str, str] = {}
     for field in _PROJECT_LIST_FIELDS:
         if field in project:
@@ -68,6 +69,16 @@ def _project_list_metadata(raw: str | bytes) -> dict[str, str]:
                 raise ProjectBundleError(f"Invalid project metadata field: {field}")
             summary[field] = value
     return summary
+
+
+_PROJECT_ID_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+
+def validate_project_id(project_id: str) -> str:
+    """Reject IDs that are unsafe as workspace or archive path components."""
+    if not _PROJECT_ID_PATTERN.fullmatch(project_id) or project_id.endswith("."):
+        raise ValueError(f"invalid project_id: {project_id!r}")
+    return project_id
 
 
 class ProjectBundleManager:
@@ -83,10 +94,10 @@ class ProjectBundleManager:
             directory.mkdir(parents=True, exist_ok=True)
 
     def bundle_path(self, project_id: str) -> Path:
-        return self.base_dir / f"{project_id}{BUNDLE_SUFFIX}"
+        return self.base_dir / f"{validate_project_id(project_id)}{BUNDLE_SUFFIX}"
 
     def workspace_path(self, project_id: str) -> Path:
-        return self.workspace_root / project_id
+        return self.workspace_root / validate_project_id(project_id)
 
     def migrate_legacy_directories(self) -> list[str]:
         """Move legacy visible project folders into managed workspaces and bundle them.
@@ -105,7 +116,11 @@ class ProjectBundleManager:
             if not (candidate / "project.json").is_file():
                 continue
             project_id = candidate.name
-            workspace = self.workspace_path(project_id)
+            try:
+                workspace = self.workspace_path(project_id)
+            except ValueError:
+                logger.warning("Skipping legacy project with invalid ID %r", project_id)
+                continue
             try:
                 holder, lock = registry.acquire_write(project_id, "legacy_folder_migration", timeout=0)
             except ProjectLockTimeoutError:
@@ -170,7 +185,12 @@ class ProjectBundleManager:
                 manifest_info = archive.getinfo(BUNDLE_MANIFEST)
                 if manifest_info.file_size > MAX_BUNDLE_MANIFEST_BYTES:
                     raise ProjectBundleError("Bundle manifest exceeds the header size limit")
-                manifest: dict[str, Any] = json.loads(archive.read(manifest_info))
+                manifest = json.loads(archive.read(manifest_info))
+                if not isinstance(manifest, dict):
+                    raise ProjectBundleError("Bundle manifest must be an object")
+                revision = manifest.get("revision", 0)
+                if type(revision) is not int or revision < 0:
+                    raise ProjectBundleError("Bundle revision must be a non-negative integer")
 
                 if "project_metadata" in manifest:
                     summary = manifest["project_metadata"]
@@ -195,11 +215,13 @@ class ProjectBundleManager:
         return [
             path.name[: -len(BUNDLE_SUFFIX)] for path in sorted(self.base_dir.glob(f"*{BUNDLE_SUFFIX}"))
             if not is_macos_metadata_path(path.name)
+            and _PROJECT_ID_PATTERN.fullmatch(path.name[: -len(BUNDLE_SUFFIX)])
+            and not path.name[: -len(BUNDLE_SUFFIX)].endswith(".")
         ]
 
     def read_project_summary(self, project_id: str) -> dict[str, Any] | None:
         """Read one canonical project's bounded listing metadata."""
-        if not project_id or Path(project_id).name != project_id or "\\" in project_id:
+        if not _PROJECT_ID_PATTERN.fullmatch(project_id) or project_id.endswith("."):
             return None
         bundle = self.bundle_path(project_id)
         if not bundle.is_file():
@@ -279,6 +301,7 @@ class ProjectBundleManager:
             except ProjectBundleError:
                 self._retain_corrupt(project_id, bundle)
                 previous_manifest = {"revision": self._highest_retained_revision(project_id)}
+        self._ensure_lossless_legacy_upgrade(previous_manifest, reason)
         revision = int(previous_manifest.get("revision", 0)) + 1
         saved_at = datetime.now(timezone.utc).isoformat()
         temp_fd, temp_name = tempfile.mkstemp(
@@ -399,6 +422,8 @@ class ProjectBundleManager:
                 manifest, names, manifest_size = self._verified_header(archive, expected_project_id)
                 schema_version = manifest.get("schema_version")
                 declared = manifest.get("files", {})
+                if not isinstance(declared, dict) or not all(isinstance(value, dict) for value in declared.values()):
+                    raise ProjectBundleError("Bundle file manifest must map paths to metadata objects")
                 actual = {name for name in names if name != BUNDLE_MANIFEST}
                 if actual != set(declared):
                     raise ProjectBundleError("Project bundle file manifest does not match archive contents")
@@ -423,10 +448,12 @@ class ProjectBundleManager:
                             digest.update(chunk)
                     if digest.hexdigest() != details.get("sha256"):
                         raise ProjectBundleError(f"Checksum mismatch for {name}")
-                    if schema_version == BUNDLE_SCHEMA_VERSION and PurePosixPath(name).suffix.lower() in {
+                    relative = PurePosixPath(name)
+                    if (schema_version == BUNDLE_SCHEMA_VERSION and relative.parts[0] != "legacy"
+                        and relative.suffix.lower() in {
                         ".cfg", ".csv", ".html", ".json", ".jsonl", ".md", ".r",
                         ".rst", ".svg", ".toml", ".tsv", ".txt", ".yaml", ".yml",
-                    }:
+                    }):
                         file_bytes = archive.read(info)
                         findings = find_absolute_path_records(
                             Path(name), content=file_bytes,
@@ -476,6 +503,9 @@ class ProjectBundleManager:
         manifest = json.loads(archive.read(info))
         if not isinstance(manifest, dict) or manifest.get("schema_version") not in SUPPORTED_BUNDLE_SCHEMA_VERSIONS:
             raise ProjectBundleError("Unsupported editable project bundle version")
+        revision = manifest.get("revision", 0)
+        if type(revision) is not int or revision < 0:
+            raise ProjectBundleError("Bundle revision must be a non-negative integer")
         if expected_project_id and manifest.get("project_id") != expected_project_id:
             raise ProjectBundleError("Project bundle identity does not match its filename")
         return manifest, names, info.file_size
@@ -489,7 +519,7 @@ class ProjectBundleManager:
 
     def read_committed_json(self, project_id: str, member_name: str) -> dict[str, Any] | None:
         """Read a bounded JSON object and check it against the same archive's manifest."""
-        if not project_id or Path(project_id).name != project_id or "\\" in project_id:
+        if not _PROJECT_ID_PATTERN.fullmatch(project_id) or project_id.endswith("."):
             return None
         self._validate_member_path(member_name)
         path = self.bundle_path(project_id)
@@ -526,6 +556,59 @@ class ProjectBundleManager:
             raise
         except (zipfile.BadZipFile, ValueError, KeyError, OSError, TypeError) as exc:
             raise ProjectBundleError(f"Unreadable {member_name} in {path.name}: {exc}") from exc
+
+    @staticmethod
+    def _ensure_lossless_legacy_upgrade(manifest: dict[str, Any], reason: str) -> None:
+        if manifest.get("schema_version") != "1.0.0" or reason == "legacy_schema_migrated":
+            return
+        excluded = sorted(
+            name for name in manifest.get("files", {}) if not is_trackable_bundle_path(PurePosixPath(name))
+        )
+        if excluded:
+            raise ProjectBundleError(
+                "The current layout cannot preserve every legacy file. Run migrate-legacy-bundle first. "
+                f"Examples: {', '.join(excluded[:5])}"
+            )
+
+    def migrate_legacy_bundle(self, project_id: str) -> dict[str, Any]:
+        """Migrate a verified schema-1.0 bundle while retaining legacy assets."""
+        registry = get_lock_registry(self.base_dir / ".locks")
+        with registry.write_lock(project_id, "legacy_schema_migrated"):
+            bundle = self.bundle_path(project_id)
+            manifest = self.verify(bundle, expected_project_id=project_id)
+            if manifest.get("schema_version") != "1.0.0":
+                raise ProjectBundleError("Only schema 1.0.0 project bundles require migration")
+            with tempfile.TemporaryDirectory(dir=self.temp_root, prefix="legacy-bundle-") as directory:
+                staging = Path(directory) / "staging"
+                self._extract_verified_to(bundle, project_id, staging)
+                moved: list[dict[str, str]] = []
+                for source in sorted(staging.rglob("*")):
+                    if not source.is_file():
+                        continue
+                    relative = source.relative_to(staging)
+                    if relative == Path("project.json") or relative.parts[0] == "legacy":
+                        continue
+                    portable_name = is_trackable_bundle_path(PurePosixPath(relative.as_posix()))
+                    if portable_name and not find_absolute_path_records(source):
+                        continue
+                    destination = staging / "legacy" / relative
+                    while destination.exists():
+                        destination = destination.with_name(f"preserved-{destination.name}")
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    source.replace(destination)
+                    moved.append({"from": relative.as_posix(), "to": destination.relative_to(staging).as_posix()})
+                report = {"schema_from": "1.0.0", "schema_to": BUNDLE_SCHEMA_VERSION, "moved_files": moved}
+                report_path = staging / "legacy" / "MIGRATION.json"
+                while report_path.exists():
+                    report_path = report_path.with_name(f"migration-{report_path.name}")
+                report_path.parent.mkdir(parents=True, exist_ok=True)
+                report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+                saved = self.save_from_staging(project_id, staging, reason="legacy_schema_migrated")
+                return {
+                    "migrated_files": moved,
+                    "report_path": str(self.workspace_path(project_id) / "legacy" / report_path.name),
+                    "manifest": saved,
+                }
 
     def list_versions(self, project_id: str) -> list[dict[str, Any]]:
         """List verified retained bundles, newest revision first."""
@@ -693,6 +776,7 @@ class ProjectBundleManager:
                 self._retain_corrupt(project_id, bundle)
                 previous_manifest = {"revision": self._highest_retained_revision(project_id)}
 
+        self._ensure_lossless_legacy_upgrade(previous_manifest, reason)
         revision = int(previous_manifest.get("revision", 0)) + 1
         saved_at = datetime.now(timezone.utc).isoformat()
 
@@ -849,7 +933,7 @@ class ProjectBundleManager:
             relative_posix = PurePosixPath(relative.as_posix())
             if not is_trackable_bundle_path(relative_posix):
                 continue
-            findings = find_absolute_path_records(path)
+            findings = find_absolute_path_records(path) if relative_posix.parts[0] != "legacy" else []
             if findings:
                 raise ProjectBundleError(
                     f"Machine-local absolute path in {relative_posix.as_posix()}: {findings[0]}"

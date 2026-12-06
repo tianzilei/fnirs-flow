@@ -34,7 +34,7 @@ def import_project_package(
         if result["relinked"]:
             manifest = json.loads((compiled / "data_manifest.json").read_text(encoding="utf-8"))
             dataset_id = str(manifest.get("dataset_id", ""))
-        store.update_flow(project_id, flow)
+        store.update_flow(project_id, flow, allow_read_only=True)
         transaction.commit()
         if data_root is not None and dataset_id:
             store.bind_dataset(dataset_id, Path(data_root).expanduser().resolve(), project_id=project_id)

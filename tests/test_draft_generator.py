@@ -79,14 +79,18 @@ class TestDraftGenerator:
         assert report.warnings == []
 
     def test_missing_required_templates_fail_explicitly(self):
-        for scenario in ("real_world", "multi_site"):
-            with pytest.raises(ValueError, match="unavailable required MethodAtom templates"):
-                generate_draft_flow(scenario)
+        with pytest.raises(ValueError, match="unavailable required MethodAtom templates"):
+            generate_draft_flow("real_world")
 
     def test_scenarios_with_external_required_inputs_fail_explicitly(self):
-        for scenario in ("machine_learning", "hyperscanning"):
+        for scenario in ("machine_learning", "multi_site"):
             with pytest.raises(ValueError, match="requires inputs not available"):
                 generate_draft_flow(scenario)
+
+    def test_hyperscanning_draft_binds_the_built_in_inputs(self):
+        flow = generate_draft_flow("hyperscanning")
+        assert flow["flow_atoms"]
+        assert flow["edges"]
 
     def test_high_impact_atoms_marked_for_review(self):
         flow = generate_draft_flow("task")

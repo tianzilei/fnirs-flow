@@ -105,9 +105,9 @@ def compile_record_designs(
     return gated_bundles
 
 
-def _contrast_definitions(path: Path, bundles: list[DesignBundle]) -> dict[str, list[dict[str, Any]]]:
+def _contrast_definitions(path: Path | None, bundles: list[DesignBundle]) -> dict[str, list[dict[str, Any]]]:
     by_model: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    if path.exists():
+    if path is not None:
         rows = read_delimited_rows(path, require_header=False)
         known_models = {bundle.model_id for bundle in bundles}
         grouped: dict[tuple[str, str, str], dict[str, float]] = defaultdict(dict)
