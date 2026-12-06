@@ -2325,4 +2325,7 @@ ALL_NODE_TEMPLATES.extend(
 # are registered without also editing a second, error-prone manual list.
 ALL_NODE_TEMPLATES[:] = discover_method_atom_templates(globals())
 ALL_NODE_TEMPLATES.extend(ACQUISITION_TEMPLATES)
+# discover_method_atom_templates only inspects module-level objects, so
+# templates held in list containers must be re-added explicitly.
+ALL_NODE_TEMPLATES.extend(PROCESSED_HB_V130_TEMPLATES)
 attach_common_parameter_options(ALL_NODE_TEMPLATES)
