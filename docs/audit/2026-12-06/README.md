@@ -24,7 +24,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 
 | 检查 | 结果 |
 |---|---|
-| pytest（两轮修复后；排除 2 个需联网下载数据集的用例） | **1742 passed, 7 skipped, 2 deselected** |
+| pytest（两轮修复后；排除 2 个需联网下载数据集的用例） | **1744 passed, 7 skipped, 2 deselected** |
 | `ruff check fnirs_flow` | **0 error**（审计前 2 个） |
 | `mypy fnirs_flow` | **0 error, 271 files**（审计前 5 个） |
 | vulture（80% 置信度） | 仅剩 `__exit__` 参数等误报 |
@@ -78,7 +78,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 - **P0 已修复**：dependency environment 删除穿越（见上）。
 - **P1（已复核）**：`lifespan` 启动时触发 staging 清理，与 CLI 并发会删活动事务（同 infra）。
 - **P1（已复核）**：job cancel 落在 `tx.commit()` 窗口时，输出已提交但状态标 `cancelled`；`ExecutionJobManager` 从不 shutdown，线程非 daemon。
-- **P1（已复核）**：`/api/packages/import` 非事务：解压/写元数据后失败不回滚，项目变半导入只读。
+- **P1（已复核，部分修复）**：`/api/packages/import` 仍非完整事务。第二轮已改为「解析全部 JSON 成员后才写盘」，坏 JSON 不再留下半导入；但解压过程中的 I/O 失败或元数据写入失败仍可能残留文件，完整 staging + 原子切换尚未实现。
 - **P1（已复核）**：AI provider 用同步 `urlopen` 阻塞事件循环，`timeout_seconds` 无上限；AI draft 绕过 ETag/写事务。
 - **P2（已复核）**：多个常规错误路径返回 500（history 未初始化/删除当前分支、admission 非标量值、discover 路径错误状态码错位、fork 不存在项目）。
 - **P2（已复核）**：SVG sanitizer 正则可被 `<a/onmouseover=...>`、`<image/onerror=...>` 绕过；`static` catch-all 对未知 `/api/*` 返回 200 HTML。
@@ -117,7 +117,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 
 ## 4. 测试与工程化改动
 
-新增回归测试（21 个文件，全部通过）：
+新增回归测试（22 个文件，全部通过）：
 
 | 文件 | 覆盖 |
 |---|---|
@@ -142,6 +142,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 | `tests/test_history_api_errors.py` | history 409/404 映射 |
 | `tests/test_mne_glm_noise_model.py` | AR(1) 生效、未知 noise model 报错 |
 | `tests/test_job_cancellation.py` | shutdown 取消、commit 后取消不改状态 |
+| `tests/test_package_import_quarantine.py` | 全索引隔离、坏 JSON 预校验 |
 
 除一处经复核的语义修正外，未修改既有测试断言：`tests/test_processed_hb_windows.py` 原先断言窗口集无效的记录不进入 GLM（`successful_record_pairs == 1`），与「窗口分支不得改变模型资格」的设计相悖；现改为断言两条记录都产生GLM 估计、只有有效窗口记录产生窗口特征（见 §5 #20）。`.venv-atoms` 是外置盘已有环境，未向内部磁盘安装新依赖。
 
@@ -163,8 +164,10 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 | 22 | `history/migration.py` | 迁移把 `main/HEAD` 回退到 legacy 快照链（initialize 后 current flow 必然等于 HEAD）；v0.4 `flow_atoms` 快照被当作空流跳过；混时区按字符串排序会颠倒父链 | `5ddce4d` |
 | 23 | `execution/group_executor.py`、`orchestrator_impl.py` | group design/GLM 被 block 时只写 `*_validation.json` 并 return，attempt 仍成功、CLI 退出码 0 | `124d86f` |
 | 24 | `api/jobs.py`、`api/app.py` | 取消落在 `tx.commit()` 窗口时输出已提交却标 `cancelled`；shutdown 不取消排队任务，进程退出等待长任务 | `124d86f` |
+| 25 | `exporters/package_importer.py` | quarantine 只看 `plan.json`，`flow.json`/`execution_dag.json`/`method_atom_manifest.json` 独有的 custom atom 未隔离 | `c042985` |
+| 26 | `exporters/package_importer.py` | 先解压后解析 JSON，坏 `plan/flow/dag` 会留下半导入目录 | `c042985` |
 
-第二轮+第三轮验证：pytest **1742 passed / 7 skipped / 2 deselected**，ruff 与 mypy 均无问题。
+第三轮结束验证：pytest **1744 passed / 7 skipped / 2 deselected**，ruff 与 mypy 均无问题。
 
 ## 6. 限制与后续建议
 
