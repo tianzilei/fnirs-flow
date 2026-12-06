@@ -24,7 +24,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 
 | 检查 | 结果 |
 |---|---|
-| pytest（两轮修复后；排除 2 个需联网下载数据集的用例） | **1736 passed, 7 skipped, 2 deselected** |
+| pytest（两轮修复后；排除 2 个需联网下载数据集的用例） | **1742 passed, 7 skipped, 2 deselected** |
 | `ruff check fnirs_flow` | **0 error**（审计前 2 个） |
 | `mypy fnirs_flow` | **0 error, 271 files**（审计前 5 个） |
 | vulture（80% 置信度） | 仅剩 `__exit__` 参数等误报 |
@@ -117,7 +117,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 
 ## 4. 测试与工程化改动
 
-新增回归测试（20 个文件，全部通过）：
+新增回归测试（21 个文件，全部通过）：
 
 | 文件 | 覆盖 |
 |---|---|
@@ -141,6 +141,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 | `tests/test_local_atom_discovery.py` | 坏本地原子隔离、成功子集保留 |
 | `tests/test_history_api_errors.py` | history 409/404 映射 |
 | `tests/test_mne_glm_noise_model.py` | AR(1) 生效、未知 noise model 报错 |
+| `tests/test_job_cancellation.py` | shutdown 取消、commit 后取消不改状态 |
 
 除一处经复核的语义修正外，未修改既有测试断言：`tests/test_processed_hb_windows.py` 原先断言窗口集无效的记录不进入 GLM（`successful_record_pairs == 1`），与「窗口分支不得改变模型资格」的设计相悖；现改为断言两条记录都产生GLM 估计、只有有效窗口记录产生窗口特征（见 §5 #20）。`.venv-atoms` 是外置盘已有环境，未向内部磁盘安装新依赖。
 
@@ -159,8 +160,11 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 | 19 | `api/routers/history.py` | 未初始化 history/删除当前分支返回 500，而不是 409 | `c00b7e4` |
 | 20 | `execution/processed_hb_pipeline.py` | 窗口/通道映射/artifact mask 失败时 `continue`，把记录整个排除出主 GLM，与注释「不改变模型资格」矛盾 | `9eecb9c` |
 | 21 | `adapters/mne_nirs_analysis.py` | `noise_model="ar1"`（默认值）只写进结果，拟合始终 OLS，AR(1) 数据 t 值虚高约 2.3 倍 | `1700707` |
+| 22 | `history/migration.py` | 迁移把 `main/HEAD` 回退到 legacy 快照链（initialize 后 current flow 必然等于 HEAD）；v0.4 `flow_atoms` 快照被当作空流跳过；混时区按字符串排序会颠倒父链 | `5ddce4d` |
+| 23 | `execution/group_executor.py`、`orchestrator_impl.py` | group design/GLM 被 block 时只写 `*_validation.json` 并 return，attempt 仍成功、CLI 退出码 0 | `124d86f` |
+| 24 | `api/jobs.py`、`api/app.py` | 取消落在 `tx.commit()` 窗口时输出已提交却标 `cancelled`；shutdown 不取消排队任务，进程退出等待长任务 | `124d86f` |
 
-第二轮结束时验证：pytest **1736 passed / 7 skipped / 2 deselected**，ruff 与 mypy 均无问题。
+第二轮+第三轮验证：pytest **1742 passed / 7 skipped / 2 deselected**，ruff 与 mypy 均无问题。
 
 ## 6. 限制与后续建议
 
