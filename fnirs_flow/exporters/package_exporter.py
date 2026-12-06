@@ -7,6 +7,7 @@ import fnmatch
 import hashlib
 import io
 import json
+import os
 import zipfile
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
@@ -21,6 +22,7 @@ from fnirs_flow.exporters.package_policy import (
     MAX_MEMBER_BYTES,
     MAX_PACKAGE_BYTES,
     SizePolicy,
+    validate_archive_size,
 )
 from fnirs_flow.infrastructure.filesystem import is_macos_metadata_path, is_visible_data_file
 from fnirs_flow.infrastructure.portability import (
@@ -435,6 +437,11 @@ def export_package(
             raise ValueError(f"Package file contains a machine-local path: {arcname}: {findings[0]}")
         zf.write(source, arcname)
 
+    final_path = Path(package_path)
+    working_path = final_path.with_name(f".{final_path.name}.tmp")
+    working_path.unlink(missing_ok=True)
+    package_path = working_path
+
     with zipfile.ZipFile(package_path, "w", zipfile.ZIP_DEFLATED) as zf:
         if selected_snapshot is not None:
             portable_snapshot = _portable_project_json(dict(selected_snapshot), outdir)
@@ -655,7 +662,15 @@ def export_package(
             "Use --max-size-mb / --max-member-mb to raise limits or --exclude-name to omit members."
         )
 
-    return package_path
+    try:
+        with zipfile.ZipFile(package_path, "r") as zf:
+            validate_archive_size(zf, package_path.stat().st_size)
+    except ValueError:
+        package_path.unlink(missing_ok=True)
+        raise
+
+    os.replace(package_path, final_path)
+    return final_path
 
 
 def _hash_member(zf: zipfile.ZipFile, member: str) -> str:

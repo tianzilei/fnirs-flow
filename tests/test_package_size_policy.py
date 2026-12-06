@@ -196,3 +196,14 @@ def test_cli_rejects_invalid_sizes(output, tmp_path, value):
     with pytest.raises(SystemExit) as error:
         main(["export", str(output), "--outdir", str(tmp_path), "--max-size-mb", value])
     assert error.value.code == 2
+
+
+def test_failed_export_does_not_truncate_an_existing_package(large_output, tmp_path):
+    package = tmp_path / "existing.fnirsflow.zip"
+    package.write_bytes(b"previous-package")
+
+    with pytest.raises(ValueError, match="10 MiB"):
+        export_package(large_output, package)
+
+    assert package.read_bytes() == b"previous-package"
+    assert not (tmp_path / ".existing.fnirsflow.zip.tmp").exists()
