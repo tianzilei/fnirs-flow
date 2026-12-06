@@ -162,12 +162,18 @@ def test_per_record_window_sets_override_static_preset(tmp_path, column, source)
 
 
 @pytest.mark.parametrize('bad', ['missing', 'invalid'])
-def test_invalid_record_window_set_excluded_and_batch_continues(tmp_path, bad):
+def test_invalid_record_window_set_excluded_but_still_analyzed(tmp_path, bad):
     result, features, exclusions = _project(tmp_path, [bad, (40, 50)])
-    assert result['successful_record_pairs'] == 1
+    # Window/QC is an optional branch: a bad window set must not remove the
+    # record from first-level model eligibility.
+    assert result['successful_record_pairs'] == 2
     invalid = [r for r in exclusions if r['reason_code'] == 'WINDOW_SET_INVALID']
     assert len(invalid) == 1 and invalid[0]['stage'] == 'window_qc'
     assert {r['fnirs_record_id'] for r in features} == {'F1'}
+    estimates = Path(result['derivatives']) / 'first_level_glm_estimates.csv'
+    with estimates.open() as stream:
+        analyzed = {row['fnirs_record_id'] for row in csv.DictReader(stream)}
+    assert analyzed == {'F0', 'F1'}
 
 
 def test_empty_window_uri_falls_back_to_static_preset(tmp_path):
