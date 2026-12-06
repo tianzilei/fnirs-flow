@@ -24,7 +24,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 
 | 检查 | 结果 |
 |---|---|
-| pytest（排除 2 个需联网下载数据集的用例） | **1708 passed, 7 skipped, 2 deselected** |
+| pytest（两轮修复后；排除 2 个需联网下载数据集的用例） | **1734 passed, 7 skipped, 2 deselected** |
 | `ruff check fnirs_flow` | **0 error**（审计前 2 个） |
 | `mypy fnirs_flow` | **0 error, 271 files**（审计前 5 个） |
 | vulture（80% 置信度） | 仅剩 `__exit__` 参数等误报 |
@@ -59,9 +59,9 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 - SSE：buffer limit=3 推 5 条事件后，旧游标 `last_idx=len=3`，再推第 6 条仍返回空。
 - 包校验：只含 `manifest.json`、manifest 里声明 `plan.json` 的 zip，旧 `verify_package` 返回 `valid=True`。
 
-## 3. 未修复清单
+## 3. 未修复清单（首轮原始清单）
 
-以下条目已定位但未在本轮修改，按"复核状态"标注。详细复现与代码引用见 `raw/<subsystem>.md`。
+以下条目已定位但未在首轮修改，按"复核状态"标注；第二轮已修复的条目见 §6，状态以 §5 为准。详细复现与代码引用见 `raw/<subsystem>.md`。
 
 ### 基础设施 / 持久化（`raw/infra.md`、`raw/history.md`）
 
@@ -117,7 +117,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 
 ## 4. 测试与工程化改动
 
-新增回归测试（12 个文件，全部通过）：
+新增回归测试（19 个文件，全部通过）：
 
 | 文件 | 覆盖 |
 |---|---|
@@ -133,10 +133,33 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 | `tests/test_dependency_version_specifiers.py` | `==1.9.*` 等通配符 |
 | `tests/test_project_lazy_persistence.py` | 重启后 draft/state 不丢 Flow |
 | `tests/test_node_template_registry.py` | v1.3.0 模板未丢失、ID 唯一 |
+| `tests/test_project_persistence_hardening.py` | staging 活锁保护、restore 回滚、分支持久化 |
+| `tests/test_execution_continue_on_failure.py` | no-continue 停止调度、run_id 校验、group 递归 |
+| `tests/test_processed_hb_artifact_resolution.py` | manifest 路径约束与 basename 回退范围 |
+| `tests/test_artifact_writer_finite.py` | 嵌套 NaN、NumPy 标量、原子写 |
+| `tests/test_mne_provenance_and_cbsi.py` | 全量 hash、acquisition 保留、CBSI 符号 |
+| `tests/test_local_atom_discovery.py` | 坏本地原子隔离、成功子集保留 |
+| `tests/test_history_api_errors.py` | history 409/404 映射 |
 
 未修改任何既有测试断言；`.venv-atoms` 是外置盘已有环境，未向内部磁盘安装新依赖。
 
-## 5. 限制与后续建议
+## 5. 第二轮修复（同日续）
+
+首轮未改的高优先级项继续处理，新增 7 个提交：
+
+| # | 位置 | 问题 | commit |
+|---|---|---|---|
+| 13 | `infrastructure/transaction.py`、`application/project_use_cases.py` | 启动时 `recover_staging_directories` 无条件删除 `.staging/*`，会删掉其他进程的活动事务；`_persist` 固定临时文件名并发冲突；`restore_bundle_revision` 提交失败后内存已换成旧版本；设计分支创建/删除不落 bundle | `1dade0b` |
+| 14 | `execution/engine.py`、`orchestrator_impl.py`、`group_executor.py` | `continue_on_failure=False` 仍执行后续 run；manifest 的 subject/session 可拼出 `../` run 目录；group 参数解析异常逃逸中止整个执行；legacy DAG 的 host hook 无限递归 | `cebb4ef` |
+| 15 | `execution/processed_hb_pipeline.py`、`artifact_writer.py` | 缺失的冻结输入会退回到 compiled 目录的 basename，静默绑定错误文件；artifact writer 只查顶层 float NaN，嵌套 NaN 写出非法 JSON，失败留半套文件 | `100a54c` |
+| 16 | `exporters/package_exporter.py` | 导出直接截断目标包，失败留下半包；未校验文件数与压缩比 | `d9d58b2` |
+| 17 | `adapters/mne_nirs_*.py` | Raw 重建丢失 annotations/acquisition，后续 MBLL 回退默认 DPF；信号 hash 只取首尾各 100 个样本；CBSI 符号错误把功能成分放进 HbR | `8fd6f88` |
+| 18 | `registry/local_atoms.py`、`atom_templates.py` | 本地 `.py` 语法错误/metadata 非 mapping 会让 API 启动崩溃；单个坏文件导致全部本地原子被丢弃并保留旧缓存 | `6ef94b9` |
+| 19 | `api/routers/history.py` | 未初始化 history/删除当前分支返回 500，而不是 409 | `c00b7e4` |
+
+第二轮结束时验证：pytest **1734 passed / 7 skipped / 2 deselected**，ruff 与 mypy 均无问题。
+
+## 6. 限制与后续建议
 
 - Cedalion、PyTorch、trimesh 未安装，相关适配器结论以静态审查为主（报告已标注「疑似」）。
 - 未做全量模糊测试与性能基准；`processed_hb` 的 O(N²) 时间对齐和 evidence 的全量读取建议单独优化。
