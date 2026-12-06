@@ -358,6 +358,18 @@ class ProjectStore:
             logger.warning("Failed to load project '%s': %s", project_id, last_error)
             return False
 
+    def _ensure_writable(self, project_id: str) -> bool:
+        """Materialize a lazy header before mutating it.
+
+        Persisting an unmaterialized header would replace the canonical
+        project.json with the seven-field summary and drop flow/snapshots.
+        """
+        if project_id not in self._projects:
+            return False
+        if project_id in self._materialized_projects:
+            return True
+        return self.ensure_project_loaded(project_id)
+
     def register_transaction(self, project_id: str, tx: ProjectTransaction) -> None:
         """Register an active transaction for a project."""
         self._active_transactions[project_id] = tx
@@ -600,7 +612,7 @@ class ProjectStore:
     def update_state(self, project_id: str, **values: Any) -> None:
         """Persist workflow state while keeping disk artifacts authoritative."""
         with self._lock:
-            if project_id not in self._projects:
+            if not self._ensure_writable(project_id):
                 return
             self._projects[project_id].setdefault("state", {}).update(values)
             self._persist(project_id, reason="project_state_updated")
@@ -611,7 +623,7 @@ class ProjectStore:
         The draft is stored as pending_draft until confirmed or discarded.
         """
         with self._lock:
-            if project_id not in self._projects:
+            if not self._ensure_writable(project_id):
                 return False
             self._projects[project_id]["pending_draft"] = draft_flow
             self._persist(project_id, reason="draft_saved")
@@ -630,7 +642,7 @@ class ProjectStore:
         Returns the confirmed flow, or None if no draft exists.
         """
         with self._lock:
-            if project_id not in self._projects:
+            if not self._ensure_writable(project_id):
                 return None
             draft: dict[str, Any] | None = self._projects[project_id].get("pending_draft")
             if draft is None:
@@ -645,7 +657,7 @@ class ProjectStore:
     def discard_draft(self, project_id: str) -> bool:
         """Discard the pending draft without applying it."""
         with self._lock:
-            if project_id not in self._projects:
+            if not self._ensure_writable(project_id):
                 return False
             if self._projects[project_id].get("pending_draft") is None:
                 return False
