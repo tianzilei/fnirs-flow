@@ -1,6 +1,22 @@
 # Changelog
 
-## [Unreleased] - 2026-12-06
+## [Unreleased] - 2026-12-07
+
+### Evidence pagination and MNE task GLM
+
+- Serve lineage pages from the indexed, verified event log. Support
+  URL-encoded object IDs, stable counts, and typed responses. Add bounded
+  pages for verification results, quarantine, and syntheses for a claim.
+- Stabilize MNE AR(1) fits and covariance for rescaled signals and
+  ill-conditioned designs. Export channel-level contrast standard errors,
+  t statistics, p values, and residual degrees of freedom. Perfect fits
+  retain their effect estimates with unavailable autocorrelation and
+  inference. Recordings with known discontinuities are rejected for AR(1).
+
+Validation passed for 2,730 Python tests with 65 skips. The public
+BIDS-NIRS sample completed all five AR(1) runs and produced channel
+contrast tables and per-channel autocorrelation diagnostics. Of the 280
+channels, 29 reached the configured autocorrelation bound.
 
 ### Public source sync - 2026-12-06
 

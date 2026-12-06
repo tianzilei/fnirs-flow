@@ -55,7 +55,7 @@ kept outside this code-oriented release tree.
 The public repository does not ship hosted CI/CD workflows. Maintainers run
 the local commands below before publishing release artifacts.
 
-The 2026-12-06 public source sync passed 2,721 Python tests with 65 skips
+The 2026-12-07 release verification passed 2,730 Python tests with 65 skips
 on Python 3.12.14, MNE 1.12.1, and NumPy 1.26.4. The separate Cedalion
 environment passed 27 tests covering its API and recording indices. All 41
 WebUI unit tests and 49 browser end-to-end tests passed, including guided

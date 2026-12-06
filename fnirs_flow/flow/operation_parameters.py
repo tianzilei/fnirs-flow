@@ -70,7 +70,7 @@ def is_legacy_mne_ar1_label(
         and origin == "builtin"
         and backend_id in (None, "mne_nirs")
         and isinstance(parameters, dict)
-        and parameters.get("noise_model") == "ar1"
+        and str(parameters.get("noise_model", "")).strip().casefold() == "ar1"
     )
 
 

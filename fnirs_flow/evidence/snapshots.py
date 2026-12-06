@@ -166,21 +166,44 @@ class AutomatedEvidenceWorkspace:
                 (operation_type, idempotency_key),
             )
 
+    @staticmethod
+    def _record_filter(
+        object_type: str | None, status: str | None, run_id: str | None = None,
+    ) -> tuple[str, list[str]]:
+        fields = (("object_type", object_type), ("status", status), ("run_id", run_id))
+        conditions = [f"{column} = ?" for column, value in fields if value is not None]
+        where = " WHERE " + " AND ".join(conditions) if conditions else ""
+        return where, [value for _, value in fields if value is not None]
+
     def records(self, object_type: str | None = None, status: str | None = None) -> list[dict[str, Any]]:
-        clauses, values = [], []
-        if object_type:
-            clauses.append("object_type = ?")
-            values.append(object_type)
-        if status:
-            clauses.append("status = ?")
-            values.append(status)
-        query = "SELECT * FROM records"
-        if clauses:
-            query += " WHERE " + " AND ".join(clauses)
-        query += " ORDER BY object_type, object_id, version"
+        where, values = self._record_filter(object_type or None, status or None)
         connection = self._connect()
         try:
-            return [dict(row) for row in connection.execute(query, values)]
+            return [
+                dict(row) for row in connection.execute(
+                    "SELECT * FROM records" + where + " ORDER BY object_type, object_id, version", values,
+                )
+            ]
+        finally:
+            connection.close()
+
+    def records_page(
+        self, *, limit: int, offset: int, object_type: str | None = None,
+        status: str | None = None, run_id: str | None = None,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Select a bounded page and count in one consistent SQLite read transaction."""
+        where, values = self._record_filter(object_type, status, run_id)
+        connection = self._connect()
+        try:
+            connection.execute("BEGIN")
+            count = int(connection.execute("SELECT COUNT(*) FROM records" + where, values).fetchone()[0])
+            if offset >= count:
+                return [], count
+            rows = connection.execute(
+                "SELECT * FROM records" + where + " ORDER BY object_type, object_id, version LIMIT ? OFFSET ?",
+                [*values, limit, offset],
+            )
+            return [dict(row) for row in rows], count
         finally:
             connection.close()
 

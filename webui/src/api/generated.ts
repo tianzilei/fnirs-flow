@@ -235,12 +235,43 @@ export interface EmptyMarkerSpec {
   "template_id": string;
 }
 
+export interface EvidenceEvent {
+  "event_id": string;
+  "sequence": number;
+  "object_type": EvidenceObjectType;
+  "object_id": string;
+  "object_version": number;
+  "action": EvidenceEventAction;
+  "payload"?: Record<string, unknown>;
+  "lineage"?: Array<LineageReference>;
+  "actor_id": string;
+  "actor_role": EvidenceRole;
+  "reason_code": EvidenceReasonCode;
+  "rules_version"?: string;
+  "occurred_at": string;
+  "previous_event_sha256"?: string | null;
+  "event_sha256": string;
+}
+
+export type EvidenceEventAction = "upsert" | "tombstone";
+export interface EvidenceLineagePage {
+  "object_type": EvidenceObjectType;
+  "object_id": string;
+  "events": Array<EvidenceEvent>;
+  "total": number;
+  "limit": number;
+  "offset": number;
+}
+
+export type EvidenceObjectType = "source_document" | "evidence_claim" | "admission" | "appraisal" | "independence_cluster" | "synthesis" | "derived_object" | "legacy_evidence_link" | "source_version" | "segment" | "extraction_proposal" | "verification_result" | "quarantine" | "parameter_candidate" | "risk_rule_candidate" | "reporting_requirement" | "flow_slot_contract" | "flow_template" | "adapter_definition";
 export interface EvidenceObjectWriteRequest {
   "object_id": string;
   "payload"?: Record<string, unknown>;
   "expected_version"?: number;
 }
 
+export type EvidenceReasonCode = "created" | "migrated_legacy" | "corrected" | "reviewed" | "adjudicated" | "retraction_propagated" | "superseded" | "deleted" | "machine_proposed" | "machine_verified" | "machine_admitted" | "automated_reprocessing" | "snapshot_activated" | "snapshot_rolled_back";
+export type EvidenceRole = "evidence_curator" | "reviewer" | "adjudicator" | "policy_maintainer" | "analyst" | "auditor" | "harvester" | "parser" | "extractor" | "deterministic_verifier" | "semantic_verifier" | "admission_engine" | "cluster_engine" | "appraisal_engine" | "synthesis_engine" | "publisher";
 export interface ExampleFlowSummary {
   "id": string;
   "label": string;
@@ -638,6 +669,12 @@ export interface ImportStatus {
   "relinked"?: boolean;
   "data_root"?: string;
   "dataset_id"?: string;
+}
+
+export interface LineageReference {
+  "object_type": EvidenceObjectType;
+  "object_id": string;
+  "object_version": number;
 }
 
 export interface LocalFolderList {

@@ -5117,6 +5117,29 @@
               "type": "string",
               "title": "Run Id"
             }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
           }
         ],
         "responses": {
@@ -5149,15 +5172,50 @@
       "get": {
         "summary": "Quarantine",
         "operationId": "quarantine_api_evidence_quarantine_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
                   "type": "object",
+                  "additionalProperties": true,
                   "title": "Response Quarantine Api Evidence Quarantine Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -5177,6 +5235,29 @@
             "schema": {
               "type": "string",
               "title": "Claim Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
             }
           }
         ],
@@ -5372,12 +5453,16 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": true,
-                  "title": "Response Lineage Api Evidence Lineage  Object Type   Object Id  Get"
+                  "$ref": "#/components/schemas/EvidenceLineagePage"
                 }
               }
             }
+          },
+          "404": {
+            "description": "No matching lineage"
+          },
+          "503": {
+            "description": "Evidence history unavailable"
           },
           "422": {
             "description": "Validation Error",
@@ -7424,6 +7509,171 @@
         ],
         "title": "EmptyMarkerSpec"
       },
+      "EvidenceEvent": {
+        "properties": {
+          "event_id": {
+            "type": "string",
+            "title": "Event Id"
+          },
+          "sequence": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Sequence"
+          },
+          "object_type": {
+            "$ref": "#/components/schemas/EvidenceObjectType"
+          },
+          "object_id": {
+            "type": "string",
+            "title": "Object Id"
+          },
+          "object_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Object Version"
+          },
+          "action": {
+            "$ref": "#/components/schemas/EvidenceEventAction"
+          },
+          "payload": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Payload"
+          },
+          "lineage": {
+            "items": {
+              "$ref": "#/components/schemas/LineageReference"
+            },
+            "type": "array",
+            "title": "Lineage",
+            "default": []
+          },
+          "actor_id": {
+            "type": "string",
+            "title": "Actor Id"
+          },
+          "actor_role": {
+            "$ref": "#/components/schemas/EvidenceRole"
+          },
+          "reason_code": {
+            "$ref": "#/components/schemas/EvidenceReasonCode"
+          },
+          "rules_version": {
+            "type": "string",
+            "title": "Rules Version",
+            "default": "2.0.0-automated"
+          },
+          "occurred_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Occurred At"
+          },
+          "previous_event_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Event Sha256"
+          },
+          "event_sha256": {
+            "type": "string",
+            "title": "Event Sha256"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "event_id",
+          "sequence",
+          "object_type",
+          "object_id",
+          "object_version",
+          "action",
+          "actor_id",
+          "actor_role",
+          "reason_code",
+          "occurred_at",
+          "event_sha256"
+        ],
+        "title": "EvidenceEvent"
+      },
+      "EvidenceEventAction": {
+        "type": "string",
+        "enum": [
+          "upsert",
+          "tombstone"
+        ],
+        "title": "EvidenceEventAction"
+      },
+      "EvidenceLineagePage": {
+        "properties": {
+          "object_type": {
+            "$ref": "#/components/schemas/EvidenceObjectType"
+          },
+          "object_id": {
+            "type": "string",
+            "title": "Object Id"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceEvent"
+            },
+            "type": "array",
+            "title": "Events"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit"
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset"
+          }
+        },
+        "type": "object",
+        "required": [
+          "object_type",
+          "object_id",
+          "events",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "title": "EvidenceLineagePage"
+      },
+      "EvidenceObjectType": {
+        "type": "string",
+        "enum": [
+          "source_document",
+          "evidence_claim",
+          "admission",
+          "appraisal",
+          "independence_cluster",
+          "synthesis",
+          "derived_object",
+          "legacy_evidence_link",
+          "source_version",
+          "segment",
+          "extraction_proposal",
+          "verification_result",
+          "quarantine",
+          "parameter_candidate",
+          "risk_rule_candidate",
+          "reporting_requirement",
+          "flow_slot_contract",
+          "flow_template",
+          "adapter_definition"
+        ],
+        "title": "EvidenceObjectType"
+      },
       "EvidenceObjectWriteRequest": {
         "properties": {
           "object_id": {
@@ -7448,6 +7698,48 @@
           "object_id"
         ],
         "title": "EvidenceObjectWriteRequest"
+      },
+      "EvidenceReasonCode": {
+        "type": "string",
+        "enum": [
+          "created",
+          "migrated_legacy",
+          "corrected",
+          "reviewed",
+          "adjudicated",
+          "retraction_propagated",
+          "superseded",
+          "deleted",
+          "machine_proposed",
+          "machine_verified",
+          "machine_admitted",
+          "automated_reprocessing",
+          "snapshot_activated",
+          "snapshot_rolled_back"
+        ],
+        "title": "EvidenceReasonCode"
+      },
+      "EvidenceRole": {
+        "type": "string",
+        "enum": [
+          "evidence_curator",
+          "reviewer",
+          "adjudicator",
+          "policy_maintainer",
+          "analyst",
+          "auditor",
+          "harvester",
+          "parser",
+          "extractor",
+          "deterministic_verifier",
+          "semantic_verifier",
+          "admission_engine",
+          "cluster_engine",
+          "appraisal_engine",
+          "synthesis_engine",
+          "publisher"
+        ],
+        "title": "EvidenceRole"
       },
       "ExampleFlowSummary": {
         "properties": {
@@ -9711,6 +10003,30 @@
           "read_only"
         ],
         "title": "ImportStatus"
+      },
+      "LineageReference": {
+        "properties": {
+          "object_type": {
+            "$ref": "#/components/schemas/EvidenceObjectType"
+          },
+          "object_id": {
+            "type": "string",
+            "title": "Object Id"
+          },
+          "object_version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Object Version"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "object_type",
+          "object_id",
+          "object_version"
+        ],
+        "title": "LineageReference"
       },
       "LocalFolderList": {
         "properties": {

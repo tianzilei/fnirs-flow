@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, cast
 
@@ -21,6 +22,7 @@ from fnirs_flow.evidence import (
 )
 from fnirs_flow.evidence.contracts import (
     EvidenceAdmissionReasonCode,
+    EvidenceEvent,
     EvidenceObjectType,
     EvidenceReasonCode,
     EvidenceRole,
@@ -41,8 +43,13 @@ def _workspace() -> AutomatedEvidenceWorkspace:
     return AutomatedEvidenceWorkspace(_root() / "workspace.sqlite3")
 
 
+@lru_cache(maxsize=8)
+def _store_for_root(root: Path) -> VersionedEvidenceStore:
+    return VersionedEvidenceStore(root / "store")
+
+
 def _store() -> VersionedEvidenceStore:
-    return VersionedEvidenceStore(_root() / "store")
+    return _store_for_root(_root().resolve())
 
 
 class RunRequest(BaseModel):
@@ -228,17 +235,19 @@ def _page(items: list[dict[str, Any]], limit: int, offset: int) -> dict[str, Any
 
 
 @router.get("/proposals")
-async def proposals(
+def proposals(
     status: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
 ) -> dict[str, Any]:
-    records = _workspace().records("extraction_proposal", status)
-    return _page(records, limit, offset)
+    items, count = _workspace().records_page(
+        object_type="extraction_proposal", status=status or None, limit=limit, offset=offset,
+    )
+    return {"items": items, "count": count, "limit": limit, "offset": offset, "reason_code": "audit_read"}
 
 
 @router.get("/sources")
-async def sources(
+def sources(
     source_id: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
@@ -290,7 +299,7 @@ async def create_source(
 
 
 @router.get("/claims/queue")
-async def claims_queue(
+def claims_queue(
     status: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
@@ -586,21 +595,27 @@ async def review_claim(
 
 
 @router.get("/verification-runs/{run_id}")
-async def verification_run(run_id: str) -> dict[str, Any]:
-    items = [item for item in _workspace().records("verification_result") if item["run_id"] == run_id]
-    if not items:
+def verification_run(
+    run_id: str, limit: int = Query(default=100, ge=1, le=1000), offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
+    items, count = _workspace().records_page(
+        object_type="verification_result", run_id=run_id, limit=limit, offset=offset,
+    )
+    if not count:
         raise HTTPException(status_code=404, detail={"reason_code": "verification_run_not_found"})
-    return {"run_id": run_id, "items": items, "count": len(items)}
+    return {"run_id": run_id, "items": items, "count": count, "limit": limit, "offset": offset}
 
 
 @router.get("/quarantine")
-async def quarantine() -> dict[str, Any]:
-    items = _workspace().records(status="quarantined")
-    return {"items": items, "count": len(items), "business_outcome": "abstained"}
+def quarantine(
+    limit: int = Query(default=100, ge=1, le=1000), offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
+    items, count = _workspace().records_page(status="quarantined", limit=limit, offset=offset)
+    return {"items": items, "count": count, "limit": limit, "offset": offset, "business_outcome": "abstained"}
 
 
 @router.get("/clusters")
-async def clusters(
+def clusters(
     limit: int = Query(default=100, ge=1, le=1000), offset: int = Query(default=0, ge=0)
 ) -> dict[str, Any]:
     items = [
@@ -612,7 +627,9 @@ async def clusters(
 
 
 @router.get("/syntheses/{claim_id}")
-async def synthesis(claim_id: str) -> dict[str, Any]:
+def synthesis(
+    claim_id: str, limit: int = Query(default=100, ge=1, le=1000), offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
     items = [
         item
         for item in _store().materialize()
@@ -622,11 +639,12 @@ async def synthesis(claim_id: str) -> dict[str, Any]:
     ]
     if not items:
         raise HTTPException(status_code=404, detail={"reason_code": "synthesis_not_found"})
-    return {"items": items, "count": len(items), "claim_id": claim_id}
+    return {"items": items[offset : offset + limit], "count": len(items), "claim_id": claim_id,
+            "limit": limit, "offset": offset}
 
 
 @router.get("/syntheses")
-async def syntheses(
+def syntheses(
     limit: int = Query(default=100, ge=1, le=1000), offset: int = Query(default=0, ge=0)
 ) -> dict[str, Any]:
     items = [
@@ -669,27 +687,39 @@ async def create_synthesis(
     )
 
 
-@router.get("/lineage/{object_type}/{object_id}")
-async def lineage(
+class EvidenceLineagePage(BaseModel):
+    object_type: EvidenceObjectType
+    object_id: str
+    events: list[EvidenceEvent]
+    total: int
+    limit: int
+    offset: int
+
+
+@router.get(
+    "/lineage/{object_type}/{object_id:path}",
+    response_model=EvidenceLineagePage,
+    responses={404: {"description": "No matching lineage"}, 503: {"description": "Evidence history unavailable"}},
+)
+def lineage(
     object_type: str,
     object_id: str,
     limit: int = Query(default=200, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
-) -> dict[str, Any]:
-    events = [
-        event for event in _store().events() if event.object_type.value == object_type and event.object_id == object_id
-    ]
-    if not events:
+) -> EvidenceLineagePage:
+    try:
+        kind = EvidenceObjectType(object_type)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail={"reason_code": "lineage_not_found"}) from exc
+    try:
+        events, total = _store().lineage_page(kind, object_id, limit=limit, offset=offset)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=503, detail={"reason_code": "evidence_history_unavailable"}) from exc
+    if not total:
         raise HTTPException(status_code=404, detail={"reason_code": "lineage_not_found"})
-    page = events[offset : offset + limit]
-    return {
-        "object_type": object_type,
-        "object_id": object_id,
-        "events": [event.model_dump(mode="json") for event in page],
-        "total": len(events),
-        "limit": limit,
-        "offset": offset,
-    }
+    return EvidenceLineagePage(
+        object_type=kind, object_id=object_id, events=events, total=total, limit=limit, offset=offset,
+    )
 
 
 @router.post("/snapshots/build")

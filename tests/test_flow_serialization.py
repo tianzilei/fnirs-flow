@@ -58,18 +58,19 @@ def test_legacy_status_preserves_its_meaning(legacy, readiness, execution, secur
     assert (atom.readiness_status, atom.execution_status, atom.security_status) == (readiness, execution, security)
 
 
-def test_legacy_task_glm_compiles_with_ols_and_records_the_original_label(tmp_path):
+@pytest.mark.parametrize("legacy_label", ["ar1", " AR1 "])
+def test_legacy_task_glm_compiles_with_ols_and_records_the_original_label(tmp_path, legacy_label):
     flow = json.loads((CONFIGS / "demo_task_glm_real.json").read_text(encoding="utf-8"))
     flow["schema_version"] = "0.2.0"
     original = next(atom for atom in flow["nodes"] if atom["id"] == "first_level_glm")
-    original["config"]["noise_model"] = "ar1"
+    original["config"]["noise_model"] = legacy_label
 
     compiled = compile_flow(flow, tmp_path)
 
     glm = compiled.execution_dag.atom_map()["first_level_glm"]
     assert glm.parameters["noise_model"] == "ols"
     assert glm.parameter_sources["noise_model"] == "legacy_mne_ar1_label"
-    assert original["config"]["noise_model"] == "ar1"
+    assert original["config"]["noise_model"] == legacy_label
 
 
 @pytest.mark.parametrize(

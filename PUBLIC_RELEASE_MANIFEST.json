@@ -8,9 +8,9 @@
       "source": ".gitignore"
     },
     {
-      "bytes": 44796,
+      "bytes": 45678,
       "path": "CHANGELOG.md",
-      "sha256": "e1d4a64d3dce7856fe2491f45ca41e8370598aeeb388f590219a0b4a86c5559c",
+      "sha256": "50af8793568ee241749c94a2ed02f7f6f42c3a8ec2b148f1977bd50d0002bf7b",
       "source": "CHANGELOG.md"
     },
     {
@@ -164,15 +164,15 @@
       "source": "configs/vendor_processed_hb_flow.json"
     },
     {
-      "bytes": 5625,
+      "bytes": 5627,
       "path": "docs/README.md",
-      "sha256": "2ad0f0c985c2d668f95955f3b37be374970883d1d15fd76d115adba9adaa0f2e",
+      "sha256": "825cd94966c48eb05bc3f291ad6aedf8d3225cde59e1b93d860fcf6100f84cb4",
       "source": "docs/README.md"
     },
     {
-      "bytes": 59057,
+      "bytes": 60302,
       "path": "docs/specs/fnirs_flow_public_api.md",
-      "sha256": "0ae3f757c8ff467f08c4dbf03381417821c6d1f36a87948ee91dd0c577fabd12",
+      "sha256": "83f1174b22c6e33fdb4f7a45dc11fd63608cab6cd895f06580853b476a540eac",
       "source": "docs/specs/fnirs_flow_public_api.md"
     },
     {
@@ -428,15 +428,15 @@
       "source": "fnirs_flow/adapters/localization_import.py"
     },
     {
-      "bytes": 43506,
+      "bytes": 43670,
       "path": "fnirs_flow/adapters/mne_nirs_adapter.py",
-      "sha256": "5b112f807320f4996854e5f983f7b2d33e4f1d4bca930ffcbf6853d1a8f6ec52",
+      "sha256": "171ce93be6fbe1a71a702afe3ca7acd298ad82b9f1ad277874a731cd177a34d6",
       "source": "fnirs_flow/adapters/mne_nirs_adapter.py"
     },
     {
-      "bytes": 21386,
+      "bytes": 24846,
       "path": "fnirs_flow/adapters/mne_nirs_analysis.py",
-      "sha256": "a61eb80d4a54e41bf6e85c706ea1ed84e0468e7d405922fcc0b7d110b4d1f0ae",
+      "sha256": "586272c811f2b133f9ba7bae1afb473b220949ed5b988b010d064991c3d86b3d",
       "source": "fnirs_flow/adapters/mne_nirs_analysis.py"
     },
     {
@@ -560,9 +560,9 @@
       "source": "fnirs_flow/analysis/design_models.py"
     },
     {
-      "bytes": 10562,
+      "bytes": 11668,
       "path": "fnirs_flow/analysis/first_level_solvers.py",
-      "sha256": "c87ddf295d81b89c33b46de03164966486bf1b21ddbdd7de03e507425f19f0e1",
+      "sha256": "05c5af3f3ea9004d90a80420118f1072207e076a311bf087850b034d2067eae7",
       "source": "fnirs_flow/analysis/first_level_solvers.py"
     },
     {
@@ -692,9 +692,9 @@
       "source": "fnirs_flow/api/routers/discovery.py"
     },
     {
-      "bytes": 31990,
+      "bytes": 33241,
       "path": "fnirs_flow/api/routers/evidence_automation.py",
-      "sha256": "8333a7e3ae866be8c2a661283abc05770159d3ee5d1e0bd5ff21c31bec2fb3cc",
+      "sha256": "faa4f30225c52eba6653cb093d532a5ac58a7735733c77b700b903dab2d026b2",
       "source": "fnirs_flow/api/routers/evidence_automation.py"
     },
     {
@@ -1184,15 +1184,15 @@
       "source": "fnirs_flow/evidence/semantic_verifier.py"
     },
     {
-      "bytes": 12569,
+      "bytes": 13793,
       "path": "fnirs_flow/evidence/snapshots.py",
-      "sha256": "8fbbb775203fe30bb09a860b7ad0a1803607c3548c9dadd383fa5b0d5fd46c84",
+      "sha256": "b712cd0da00d06c9bc79085d91fd2d6bc4e16da97cd2ce654819936349523c29",
       "source": "fnirs_flow/evidence/snapshots.py"
     },
     {
-      "bytes": 27692,
+      "bytes": 29723,
       "path": "fnirs_flow/evidence/store.py",
-      "sha256": "5b7bef45aecc39c376454d525a7ab21644c37ebc628864c417c4bb1a25d40478",
+      "sha256": "d3b61bbd64a24b72439357e56a8bc6187525aca39661785a43c686d12d9d4ff4",
       "source": "fnirs_flow/evidence/store.py"
     },
     {
@@ -1772,9 +1772,9 @@
       "source": "fnirs_flow/flow/models.py"
     },
     {
-      "bytes": 8189,
+      "bytes": 8217,
       "path": "fnirs_flow/flow/operation_parameters.py",
-      "sha256": "c3ac0ad6bee7cf10e6e1684bc166e7448c4c84f73feb9007083df02d0222ef12",
+      "sha256": "37420197db6497f1967ac148738977364395bae179ffcd2d9e9c803a3de51f61",
       "source": "fnirs_flow/flow/operation_parameters.py"
     },
     {
@@ -2636,9 +2636,9 @@
       "source": "fnirs_flow/validation/state.py"
     },
     {
-      "bytes": 319914,
+      "bytes": 327987,
       "path": "generated/openapi.json",
-      "sha256": "c6aaac5662974ad58e8d4f075f6f4b9c0825d61824091ebc06d564ca6421a8f8",
+      "sha256": "c1988b3d56f7e6de2b5f3439d869ad04810bef6877ecb02afbe47bba94da3f40",
       "source": "generated/openapi.json"
     },
     {
@@ -3056,9 +3056,9 @@
       "source": "tests/test_evidence_count.py"
     },
     {
-      "bytes": 1862,
+      "bytes": 8366,
       "path": "tests/test_evidence_lineage_pagination.py",
-      "sha256": "63457f4596332348a45b681b6504d89ff60a75c2fecc4fbe3f62ad4c99709ae9",
+      "sha256": "de61da725dcb05c4bafab8c564c815d67b72b9e1e7ba4f24d29811972cad568d",
       "source": "tests/test_evidence_lineage_pagination.py"
     },
     {
@@ -3128,9 +3128,9 @@
       "source": "tests/test_filesystem_metadata.py"
     },
     {
-      "bytes": 5805,
+      "bytes": 6348,
       "path": "tests/test_first_level_solvers.py",
-      "sha256": "25fb1c3030035ea8d0402dfa1beddcfa5cda11120078063c90ad284935577ef8",
+      "sha256": "6864361b15f3d39579d213f55270616aadbf536310af9c2708675aeb92ad464c",
       "source": "tests/test_first_level_solvers.py"
     },
     {
@@ -3152,9 +3152,9 @@
       "source": "tests/test_flow_models.py"
     },
     {
-      "bytes": 5291,
+      "bytes": 5378,
       "path": "tests/test_flow_serialization.py",
-      "sha256": "9f4b5dbd8729ff8c268b3671be5cbc130527c51cc555d0d3a4f7905bc8ecf149",
+      "sha256": "7b076a813848e361fe31e0626664566b8f427d58e9a051af853efde42582ea11",
       "source": "tests/test_flow_serialization.py"
     },
     {
@@ -3296,9 +3296,9 @@
       "source": "tests/test_mne_adapter.py"
     },
     {
-      "bytes": 1708,
+      "bytes": 4713,
       "path": "tests/test_mne_glm_noise_model.py",
-      "sha256": "8be0a308d65409d6042762ec51a7ab37801e3b97440bc9333279d3cdb3eeb66b",
+      "sha256": "6d5786736a2439199c0fd7a334fc2c6c1b58b542d35f502d15a6e2f023645cb5",
       "source": "tests/test_mne_glm_noise_model.py"
     },
     {
@@ -3836,9 +3836,9 @@
       "source": "webui/src/api/client.ts"
     },
     {
-      "bytes": 33711,
+      "bytes": 35598,
       "path": "webui/src/api/generated.ts",
-      "sha256": "dbf30907b6a232521afd1d478c2760763c2a35390e84c946e4205aec70a95710",
+      "sha256": "8f513751eb61fa9a9546f786e1ee4f9754f86c09d784d8f7a26e46d63235a87f",
       "source": "webui/src/api/generated.ts"
     },
     {

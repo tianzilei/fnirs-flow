@@ -5,8 +5,9 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
-from fnirs_flow.adapters.mne_nirs_analysis import first_level_glm
+from fnirs_flow.adapters.mne_nirs_analysis import channel_output, estimate_contrast, first_level_glm, roi_output
 
 
 def _ar1_noise(size: int, rho: float, seed: int = 0) -> np.ndarray:
@@ -52,3 +53,58 @@ def test_unknown_noise_model_fails_closed():
         assert "noise_model" in str(exc)
     else:  # pragma: no cover - assertion helper
         raise AssertionError("unknown noise model was accepted")
+
+
+def test_ar1_nonzero_contrast_matches_whitened_reference_across_units():
+    import statsmodels.api as sm
+
+    size = 400
+    design = _design(size)
+    x = np.asarray(design["design_matrix"])
+    x = np.column_stack((x, np.cos(np.arange(size) / 17)))
+    design.update(design_matrix=x, regressor_names=["constant", "task", "control"], conditions=["task", "control"])
+    y = x @ np.array([0.5, 1.0, 0.1]) + _ar1_noise(size, rho=0.7, seed=28)
+    signals = np.vstack([y * 1e-6, y * 1e6])
+    fit = first_level_glm(SimpleNamespace(get_data=lambda: signals), design, noise_model=" AR1 ")
+    contrast = estimate_contrast(fit, [{"name": "difference", "weights": [1, -1]}])
+    weights = np.array([0, 1, -1])
+    np.testing.assert_allclose(fit["ar1_rho"][0], fit["ar1_rho"][1], atol=1e-12)
+    for index, (row, rho) in enumerate(zip(signals, fit["ar1_rho"], strict=True)):
+        first_sample_scale = np.sqrt(1 - rho**2)
+        x_whitened = np.vstack([first_sample_scale * x[0], x[1:] - rho * x[:-1]])
+        y_whitened = np.r_[first_sample_scale * row[0], row[1:] - rho * row[:-1]]
+        reference = sm.OLS(y_whitened, x_whitened).fit().t_test(weights)
+        result = channel_output(contrast)["channels"][index]
+
+        np.testing.assert_allclose(result["difference_beta"], reference.effect[0], rtol=1e-9)
+        np.testing.assert_allclose(result["difference_standard_error"], reference.sd[0, 0], rtol=1e-9)
+        np.testing.assert_allclose(result["difference_t_statistic"], reference.tvalue[0, 0], rtol=1e-9)
+        np.testing.assert_allclose(result["difference_p_value"], reference.pvalue, rtol=1e-9)
+        assert result["difference_df"] == size - 3
+
+
+def test_ar1_perfect_fit_retains_beta_and_leaves_inference_undefined():
+    design = _design(60)
+    x = np.asarray(design["design_matrix"])
+    signals = np.vstack([np.zeros(60), np.full(60, np.nan), 1e-6 * (2 + 3 * x[:, 1])])
+    fit = first_level_glm(
+        SimpleNamespace(get_data=lambda: signals), design, noise_model="ar1", nonfinite_policy="drop_channels",
+    )
+
+    assert fit["channel_indices"] == [0, 2]
+    assert fit["ar1_rho"] == [None, None]
+    assert fit["ar1_iterations"] == [0, 0]
+    channels = channel_output(estimate_contrast(fit, [{"name": "task", "weights": [1]}]))
+    assert channels["channels"][1]["task_beta"] == pytest.approx(3e-6)
+    assert all(row["task_t_statistic"] is None and row["task_p_value"] is None for row in channels["channels"])
+    roi = roi_output(channels, roi_mapping={"region": [0, 2]})["rois"][0]
+    assert roi == {"roi_name": "region", "n_channels": 2, "task_beta_mean": pytest.approx(1.5e-6)}
+
+
+def test_ar1_rejects_known_recording_discontinuities():
+    raw = SimpleNamespace(
+        get_data=lambda: np.ones((1, 40)),
+        annotations=SimpleNamespace(description=["BAD boundary"]),
+    )
+    with pytest.raises(ValueError, match="contiguous recording"):
+        first_level_glm(raw, _design(40), noise_model="ar1")

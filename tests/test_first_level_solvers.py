@@ -131,3 +131,15 @@ def test_covariance_numeric_gates_honor_tolerances():
         _check_covariance(np.array([[1.0, 1e-3], [0.0, 1.0]]), config)
     with pytest.raises(ValueError, match="COVARIANCE_NOT_PSD"):
         _check_covariance(np.array([[1.0, 0.0], [0.0, -1e-3]]), config)
+
+
+def test_ar1_covariance_is_stable_for_an_ill_conditioned_whitened_design():
+    rng = np.random.default_rng(73)
+    time = np.linspace(0, 8, 200)
+    x = np.c_[np.ones(len(time)), np.sin(time), np.sin(time) + 1e-7 * np.cos(time)]
+    y = x @ [0.5, 1.0, -1.0] + rng.normal(size=len(time))
+    fit = fit_first_level(y, x, solver_requested="ar1")
+
+    x_fit, y_fit = prais_winsten(x, y, float(fit["ar1_rho"]), True)
+    reference = sm.OLS(y_fit, x_fit).fit()
+    np.testing.assert_allclose(fit["covariance"], reference.cov_params(), rtol=1e-7)
