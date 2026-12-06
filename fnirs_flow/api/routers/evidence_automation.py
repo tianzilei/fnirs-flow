@@ -652,16 +652,25 @@ async def create_synthesis(
 
 
 @router.get("/lineage/{object_type}/{object_id}")
-async def lineage(object_type: str, object_id: str) -> dict[str, Any]:
+async def lineage(
+    object_type: str,
+    object_id: str,
+    limit: int = Query(default=200, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
     events = [
         event for event in _store().events() if event.object_type.value == object_type and event.object_id == object_id
     ]
     if not events:
         raise HTTPException(status_code=404, detail={"reason_code": "lineage_not_found"})
+    page = events[offset : offset + limit]
     return {
         "object_type": object_type,
         "object_id": object_id,
-        "events": [event.model_dump(mode="json") for event in events],
+        "events": [event.model_dump(mode="json") for event in page],
+        "total": len(events),
+        "limit": limit,
+        "offset": offset,
     }
 
 
