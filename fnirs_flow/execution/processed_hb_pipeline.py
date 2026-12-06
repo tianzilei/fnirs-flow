@@ -666,7 +666,7 @@ def run_processed_hb(
             if drift_order < 0 or drift_order > 10:
                 raise ValueError("DESIGN_DRIFT_ORDER_OUT_OF_RANGE")
             bundles = []
-            compilers = (compile_condition_glm, compile_post_event_fir, compile_event_order_glm)
+            compilers: tuple[Any, ...] = (compile_condition_glm, compile_post_event_fir, compile_event_order_glm)
             # An explicit, non-empty ``models`` list in the frozen preset limits
             # compilation to those estimands; an empty/absent list preserves the
             # historical behaviour of compiling every supported model.

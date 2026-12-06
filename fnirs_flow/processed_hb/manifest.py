@@ -213,6 +213,8 @@ def join_channel_annotation_table(
     if set(vendor_index) - set(numbers):
         raise ValueError("channel annotation contains unknown channels")
     for number, name in zip(numbers, names):
+        if number is None:  # guarded above; keeps the lookup type-safe
+            raise ValueError(f"channel identity is unknown for {name}")
         row: dict[str, Any] | None = vendor_index.get(number)
         if row is None:
             raise ValueError(f"missing channel annotation for {name}")

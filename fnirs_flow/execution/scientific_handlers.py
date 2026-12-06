@@ -707,7 +707,7 @@ def _execute(op: str, context: OperationContext) -> Any:
         # only the parameter-count difference.
         sse_null = float(np.sum(x**2))
         sse_alt = float(np.sum((x - np.mean(x)) ** 2))
-        eps = np.finfo(float).eps
+        eps = float(np.finfo(float).eps)
         bic_null = n * np.log(max(sse_null / n, eps)) + np.log(n)
         bic_alt = n * np.log(max(sse_alt / n, eps)) + 2 * np.log(n)
         return {"bf10": float(np.exp((bic_null - bic_alt) / 2)), "t": t}

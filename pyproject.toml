@@ -148,6 +148,7 @@ module = [
     "sklearn.*",
     "statsmodels.*",
     "torch.*",
+    "trimesh.*",
     "xarray.*",
 ]
 ignore_missing_imports = true

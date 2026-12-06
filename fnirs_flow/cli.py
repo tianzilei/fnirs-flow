@@ -1090,8 +1090,16 @@ def cmd_processed_hb_acceptance(args: argparse.Namespace) -> int:
 
 
 def cmd_run_fixed_event_processed_hb(args: argparse.Namespace) -> int:
-    """Run the standalone manifest-driven processed-Hb analysis."""
-    from fnirs_flow.processed_hb.pipeline import run_fixed_event_processed_hb_analysis
+    """Run the standalone manifest-driven processed-Hb analysis.
+
+    The pipeline module is only present in development trees; the parser is
+    registered only when that file exists, so import it dynamically.
+    """
+    from importlib import import_module
+
+    run_fixed_event_processed_hb_analysis = import_module(
+        "fnirs_flow.processed_hb.pipeline"
+    ).run_fixed_event_processed_hb_analysis
 
     try:
         summary = run_fixed_event_processed_hb_analysis(

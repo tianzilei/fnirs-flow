@@ -12,7 +12,8 @@ def parse_channel_number(value: Any) -> int | None:
     if isinstance(value, bool):
         return None
     if isinstance(value, Integral):
-        return int(value) if value > 0 else None
+        number_value = int(value)
+        return number_value if number_value > 0 else None
     if not isinstance(value, str):
         return None
     match = re.fullmatch(r"(?:ch(?:annel)?[\s_-]*|通道\s*)?(\d+)", value.strip(), re.IGNORECASE)
