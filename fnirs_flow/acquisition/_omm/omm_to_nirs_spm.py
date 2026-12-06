@@ -46,6 +46,26 @@ _ABS_CONSTANT = 4.515436681142
 _NEGATIVE_SIGNAL_FALLBACK = 4.515
 
 
+MARKER_FLAG_BIT = 0x40
+ZERO_FLAG = 10
+
+
+def supported_record_flag(flag: int) -> bool:
+    """Accept idle, single zero-reset and task/event-marker records.
+
+    Task recordings set marker bits above the documented 0x140 task flag
+    (observed values include 0x240, 0x340, 0x440 and 0x540) and a small 0x2
+    record appears in some recordings. Flag bits do not enter the haemoglobin
+    conversion, so any flag carrying the marker bit or the documented 0x2 code is
+    accepted; flags that are neither idle, zero-reset nor a known record type are
+    still rejected.
+    """
+    value = int(flag)
+    if value in {0, 2, ZERO_FLAG, 320}:
+        return True
+    return bool(value & MARKER_FLAG_BIT)
+
+
 def _decode_header(blob: bytes, schema: dict) -> tuple[dict, int]:
     """Decode the flattened, big-endian Header.vi cluster; skip private strings."""
     types = schema["schema"]
@@ -144,7 +164,7 @@ def _read_records(blob: bytes, base_end: int, nch: int) -> tuple[np.ndarray, int
     records, offset = candidates[0]
     if not np.allclose(np.diff(records["time"]), 0.051, atol=1e-09, rtol=0):
         raise UnsupportedOMM("Only the verified 0.051-second sampling interval is supported")
-    if not np.all(np.isin(records["flag"], [0, 10, 320])):
+    if not np.all([supported_record_flag(value) for value in records["flag"]]):
         raise UnsupportedOMM("This recording contains unverified event flag types")
     if np.count_nonzero(records["flag"] == 10) != 1:
         raise UnsupportedOMM("Additional in-recording zero resets are not verified")
@@ -206,8 +226,14 @@ def vendor_round(values: np.ndarray, decimals: int) -> np.ndarray:
     return result
 
 
-def intensity_to_hb(raw_adc: np.ndarray, coefficients: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Dark subtraction -> absolute absorbance -> absolute Hb -> first-frame zero.
+def intensity_to_hb(
+    raw_adc: np.ndarray, coefficients: np.ndarray, reset_mask: np.ndarray | None = None
+) -> tuple[np.ndarray, np.ndarray]:
+    """Dark subtraction -> absolute absorbance -> absolute Hb -> zero at each reset.
+
+    Vendors restart the reported relative haemoglobin at every zero-reset record
+    (flag 0x0A or 0x02); records without extra resets are zeroed at the first
+    frame exactly as before.
 
     Returned Hb is quantized exactly like the six-decimal vendor TXT. Do not
     replace this with log(I0/I) followed by a matrix multiplication: finite
@@ -225,7 +251,20 @@ def intensity_to_hb(raw_adc: np.ndarray, coefficients: np.ndarray) -> tuple[np.n
         + absorbance[:, :, 1:2] * coefficients[1]
         + absorbance[:, :, 2:3] * coefficients[2]
     ).astype("f4")
-    relative_hb = (absolute_hb - absolute_hb[:1]).astype("f4")
+    if reset_mask is None:
+        starts = [0]
+    else:
+        mask = np.asarray(reset_mask, dtype=bool)
+        if mask.shape != (absolute_hb.shape[0],):
+            raise ValueError("reset_mask must match the time axis")
+        starts = list(np.flatnonzero(mask))
+        if not starts or starts[0] != 0:
+            starts = [0] + starts
+    relative_hb = absolute_hb.copy()
+    for index, start in enumerate(starts):
+        end = starts[index + 1] if index + 1 < len(starts) else len(relative_hb)
+        relative_hb[start:end] = absolute_hb[start:end] - absolute_hb[start]
+    relative_hb = (relative_hb - relative_hb[:1]).astype("f4")
     return (vendor_round(relative_hb, 6), invalid)
 
 
@@ -239,9 +278,10 @@ def convert_omm(path: str | Path) -> ConversionResult:
     records, data_start = _read_records(blob, base_end, nch)
     wavelengths, wavelength_offset = _nominal_wavelengths(blob, base_end, data_start, ports)
     coefficients = hb_coefficients(schema)
-    hb, invalid = intensity_to_hb(records["adc"], coefficients)
+    reset_mask = np.isin(records["flag"], [ZERO_FLAG, 2])
+    hb, invalid = intensity_to_hb(records["adc"], coefficients, reset_mask)
     time = vendor_round(records["time"], 3)
-    task = (records["flag"] == 320).astype("f8")
+    task = ((records["flag"].astype(int) & MARKER_FLAG_BIT) != 0).astype("f8")
     zero_reset = records["flag"] == 10
     numeric = np.column_stack((time, task, np.zeros((len(time), 2)), hb.reshape(len(time), -1)))
     nirs_data = {

@@ -1,0 +1,141 @@
+"""Event ingestion shared by task preflight and execution."""
+
+from __future__ import annotations
+
+import csv
+from dataclasses import dataclass
+from math import isfinite
+from typing import Any
+
+import numpy as np
+
+
+@dataclass(frozen=True)
+class BidsEventAudit:
+    source_row: int
+    condition: str
+    onset_s: float | None
+    duration_s: float | None
+    onset_sample: int | None
+    duration_samples: int | None
+    exclusion: str = ""
+
+
+def _optional_time(value: Any) -> float | None:
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None
+    return seconds if isfinite(seconds) else None
+
+
+def parse_bids_events_tsv(
+    events_path: str,
+    sfreq: float,
+    *,
+    expected_conditions: Any = None,
+    excluded_conditions: Any = None,
+    strict: bool = False,
+    audit: list[BidsEventAudit] | None = None,
+) -> tuple[np.ndarray, dict[str, int]]:
+    """Parse a BIDS events TSV into MNE events array and event_id dict.
+
+    Returns:
+        (events, event_id) where events is (n_events, 3) array
+        with columns [sample, duration_samples, event_id_int], and event_id maps
+        condition names to integer IDs.
+    """
+    rows: list[dict[str, str]] = []
+    with open(events_path, encoding="utf-8-sig") as f:
+        reader = csv.DictReader(f, delimiter="\t")
+        if strict and not {"onset", "duration", "trial_type"}.issubset(reader.fieldnames or []):
+            raise ValueError("Expected onset, duration, and trial_type columns.")
+        for row in reader:
+            rows.append(row)
+
+    if not rows:
+        raise ValueError(f"Empty events file: {events_path}")
+
+    # Determine onset column
+    onset_key = None
+    for key in ("onset", "Onset", "ONSET"):
+        if key in rows[0]:
+            onset_key = key
+            break
+    if onset_key is None:
+        raise ValueError(f"No 'onset' column found in {events_path}. Columns: {list(rows[0].keys())}")
+
+    # Determine trial_type / condition column
+    cond_key = None
+    for key in ("trial_type", "condition", "stim_type", "value"):
+        if key in rows[0]:
+            cond_key = key
+            break
+
+    # Honor dataset-level exclusion decisions. BIDS permits extra columns;
+    # some datasets use ``include`` as the final trial eligibility flag.
+    has_include = "include" in rows[0]
+
+    def included(row: dict[str, str]) -> bool:
+        return not has_include or str(row.get("include", "1")).strip().lower() in {"1", "true", "yes"}
+
+    selected = [row for row in rows if included(row)]
+    if not selected:
+        raise ValueError(f"No included events in {events_path}")
+
+    excluded = {
+        str(value).strip()
+        for value in (excluded_conditions or [])
+        if str(value).strip()
+    }
+
+    # Build the observed condition set after explicit trial exclusions.
+    conditions_seen: list[str] = []
+    for row in selected:
+        cond = str(row.get(cond_key, "unknown") if cond_key else "unknown").strip()
+        if not cond or cond.lower() == "nan" or cond in excluded:
+            continue
+        if cond not in conditions_seen:
+            conditions_seen.append(cond)
+    if not conditions_seen:
+        raise ValueError(f"No task events after filtering {events_path}")
+    declared = [str(value).strip() for value in (expected_conditions or []) if str(value).strip()]
+    if declared:
+        missing = [condition for condition in declared if condition not in conditions_seen]
+        unexpected = [condition for condition in conditions_seen if condition not in declared]
+        if missing or unexpected:
+            raise ValueError(
+                "EVENT_CONDITION_MISMATCH: declared and observed event conditions differ; "
+                f"missing={missing}, unexpected={unexpected}, excluded={sorted(excluded)}"
+            )
+        ordered_conditions = declared
+    else:
+        ordered_conditions = conditions_seen
+    event_id = {name: i + 1 for i, name in enumerate(ordered_conditions)}
+
+    # Build events array [sample, duration_samples, event_id_int].
+    events = []
+    for row_number, row in enumerate(rows, start=2):
+        cond = str(row.get(cond_key, "unknown") if cond_key else "unknown").strip()
+        if not included(row):
+            if audit is not None:
+                audit.append(BidsEventAudit(
+                    row_number, cond, _optional_time(row.get(onset_key)),
+                    _optional_time(row.get("duration")), None, None, "include_flag",
+                ))
+            continue
+        onset = float(row[onset_key])
+        sample = int(onset * sfreq)
+        declared_duration = row.get("duration")
+        duration = float(declared_duration or 0)
+        duration_samples = max(1, int(round(duration * sfreq)))
+        eid = 0 if cond in excluded else event_id.get(cond, 0)
+        if eid:
+            events.append([sample, duration_samples, eid])
+        if audit is not None:
+            reason = "" if eid else "excluded_condition" if cond in excluded else "missing_condition"
+            audit.append(BidsEventAudit(
+                row_number, cond, onset, duration if declared_duration else None, sample, duration_samples, reason,
+            ))
+
+    return np.array(events, dtype=int), event_id

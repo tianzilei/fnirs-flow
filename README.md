@@ -20,10 +20,20 @@ fall back to serial before execution starts. Benchmark both modes on the target
 machine with `tools/benchmark/run_execution_benchmark.py`; Windows process
 startup can make small workloads slower.
 
+The MNE-NIRS SNIRF preprocessing cache lives in the project's
+`work/preprocessing-cache/` directory. Set `FNIRS_PREPROCESSING_CACHE=0` to
+disable reuse. Step provenance records cache hits and misses.
+
+Set `FNIRS_BACKEND_PYTHON_CEDALION` or `FNIRS_BACKEND_PYTHON_MNE_NIRS` to the
+Python executable of a compatible environment. Bound run steps execute in
+that environment. Mixed Cedalion and MNE-NIRS Flows require separate
+environments, and edges that cross backends require portable values such as
+files or numeric arrays.
+
 **v1.3.0** | Python 3.10+
 
-Public source sync: 2026-10-20. Changes since v1.3.0 are listed under
-`Unreleased` in `CHANGELOG.md`.
+Public source sync: 2026-12-06. Changes since v1.3.0 are listed under
+`Unreleased` in the [changelog](CHANGELOG.md).
 
 ---
 
@@ -128,6 +138,53 @@ cd webui && npm install && npm run dev               # Frontend :5173
 
 ---
 
+## Guided task analysis
+
+Use **Analyze my data** in the local WebUI for a standard BIDS-NIRS task
+dataset with SNIRF recordings and matching `events.tsv` files. **Run the
+example** uses the [public finger-tapping dataset](https://doi.org/10.5281/zenodo.5529797).
+Download and extract the dataset, then select its root as the project data
+folder. The guided path uses the MNE-NIRS environment.
+
+Find recordings, choose the contrast and short-channel regression, then
+select **Save and check task**. Review the effective model and recording scope,
+enter the approving researcher's name, and select **Confirm analysis plan**.
+**Run recording preview** produces first-level results for one recording.
+After reviewing it, select **Run confirmed analysis** to run the approved
+batch. **Export formal run package** saves a verified package tied to that
+run. **Open expert Flow** shows the saved configuration and its MethodAtoms.
+
+With the local WebUI server running, `python cli.py task actions` lists the
+same actions available to API clients. Run an action with its JSON arguments
+from a file or standard input. For a project started in WebUI, use its project
+ID and the formal run's ID to export the same verified package.
+
+```bash
+printf '%s\n' '{"run_id":"RUN_ID"}' | python cli.py task export_formal --project-id PROJECT_ID --input -
+```
+
+To free space in a long-running project, select a completed run in **Export
+Package** and choose **Archive run evidence**, or invoke the matching action.
+
+```bash
+printf '%s\n' '{"attempt_id":"RUN_ID"}' | python cli.py task archive_formal --project-id PROJECT_ID --input -
+```
+
+Keep the returned archive file with the project when moving it to another
+installation. Put it in that installation's `.run_archives` directory under
+the project store. The original run ID still selects the same evidence.
+
+Use `--api-url` when the local server uses a port other than 8000. The CLI
+uses `FNIRS_API_KEY` when the server requires an API key. Action results are
+JSON. Keep an idempotency key when submitting a preview or formal run so
+`recover_submission` can look up the same attempt after a lost response.
+
+Set `FNIRS_GUIDED_TASK=0` when launching the server to disable the guided
+entry points. Existing projects and their formal run interfaces remain
+available.
+
+---
+
 ## CLI Reference
 
 | Command | Purpose | Example |
@@ -189,6 +246,23 @@ python cli.py export outputs/demo --outdir outputs/demo --profile reproducibilit
 python cli.py export outputs/demo --outdir outputs/demo --profile submission_package
 python cli.py export outputs/demo --outdir outputs/demo --profile reviewer_package
 ```
+
+Packages default to 10 MiB for both the archive and extracted contents, and
+8 MiB per member. For larger derivative tables, set explicit limits and omit
+selected members by basename or shell-style pattern (repeat `--exclude-name`):
+
+```bash
+python cli.py export outputs/demo --outdir outputs/demo --profile reproducibility_package \
+  --max-size-mb 300 --max-member-mb 16 \
+  --exclude-name first_level_glm_covariance.csv --exclude-name first_level_glm_estimates.csv
+```
+
+`manifest.json` records `size_policy` and each `excluded_members` entry with its
+source size and `user_excluded` reason. Verification and import enforce the
+declared limits; older packages retain the defaults. An 8 GiB absolute limit,
+the extracted-size limit, and compression-ratio protection still apply.
+CSV and TSV local path cells become portable project or external-data URIs;
+`portable_path_rewrites.csv` records each change using a hash and basename.
 
 ---
 

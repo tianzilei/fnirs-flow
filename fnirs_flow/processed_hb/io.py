@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-import hashlib
 import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from fnirs_flow.infrastructure.filesystem import sha256_file
 
 
 class ProcessedHbParseError(ValueError):
@@ -26,14 +27,6 @@ class ProcessedHbData:
     mark: list[str]
     count: list[str]
     provenance: dict[str, Any] = field(default_factory=dict)
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _as_float(value: str, *, row: int, column: str) -> float:
@@ -69,7 +62,7 @@ def read_vendor_processed_hb(
     if not source.is_file():
         raise FileNotFoundError(source)
 
-    digest = _sha256(source)
+    digest = sha256_file(source)
     if expected_sha256 and digest.lower() != expected_sha256.strip().lower():
         raise ProcessedHbParseError(
             f"SHA-256 mismatch for {source.name}: expected {expected_sha256}, observed {digest}"

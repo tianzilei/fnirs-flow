@@ -6,6 +6,7 @@ from pydantic import ValidationError
 
 from fnirs_flow.flow.checklists import validate_checklist_coverage
 from fnirs_flow.flow.empty_markers import normalize_empty_markers
+from fnirs_flow.flow.operation_parameters import resolve_builtin_parameters
 from fnirs_flow.flow.schemas import validate_flow_dict
 from fnirs_flow.flow.serialization import load_canonical_flow
 from fnirs_flow.registry.validators import validate_scenario_constraints
@@ -53,6 +54,12 @@ def validate_flow(flow_dict: dict, scenario_id: str | None = None) -> Validation
         report.errors.append(f"Flow model parsing failed: {e}")
         report.readiness = report.derive_readiness()
         return report
+
+    for atom in flow.flow_atoms:
+        try:
+            resolve_builtin_parameters(str(atom.operation or atom.config.get("operation", atom.atom_type)), atom.config)
+        except ValueError as exc:
+            report.errors.append(f"Atom {atom.id}: {exc}")
 
     # 3. Graph validation
     graph_errors, graph_warnings, graph_risks = validate_graph(flow)

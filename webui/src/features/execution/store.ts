@@ -34,12 +34,17 @@ export function clearActiveAttempt(): void {
 }
 
 export function subscribeExecutionProgress(projectId: string, set: StoreSet, isCurrent = () => true): () => void {
-  return api.subscribeProgress(projectId, (event) => {
-    if (!isCurrent()) return;
+  let subscribed = true;
+  const unsubscribe = api.subscribeProgress(projectId, (event) => {
+    if (!subscribed || !isCurrent()) return;
     set((state) => ({
       progressEvents: [...state.progressEvents.slice(-50), event],
     }));
   });
+  return () => {
+    subscribed = false;
+    unsubscribe();
+  };
 }
 
 export async function restoreExecutionAttempt(
@@ -64,7 +69,7 @@ export async function restoreExecutionAttempt(
       failure_ids: result.failure_ids,
     } : null,
   });
-  if (isCurrent() && ['completed', 'failed', 'cancelled'].includes(latest.status)) clearActiveAttempt();
+  if (isCurrent() && !api.isExecutionActive(latest)) clearActiveAttempt();
 }
 
 export function createExecutionActions(set: StoreSet, get: StoreGet) {
@@ -98,7 +103,7 @@ export function createExecutionActions(set: StoreSet, get: StoreGet) {
         if (!request.isCurrent()) return;
         rememberActiveAttempt(project.id, job.attempt_id);
         set({ currentAttempt: job });
-        while (!['completed', 'failed', 'cancelled'].includes(job.status)) {
+        while (api.isExecutionActive(job)) {
           await new Promise((resolve) => setTimeout(resolve, 250));
           if (!request.isCurrent()) return;
           job = await api.getExecutionAttempt(project.id, job.attempt_id);
@@ -110,7 +115,7 @@ export function createExecutionActions(set: StoreSet, get: StoreGet) {
           if (request.isCurrent()) set({ error: { message: 'Execution cancelled' }, loading: false });
           return;
         }
-        if (job.status !== 'completed' || !job.result) {
+        if (!['completed', 'partial'].includes(job.status) || !job.result) {
           throw new Error(job.error || `Execution ${job.status}`);
         }
         const data = job.result;
@@ -140,7 +145,7 @@ export function createExecutionActions(set: StoreSet, get: StoreGet) {
       try {
         const job = await api.cancelExecutionAttempt(project.id, currentAttempt.attempt_id);
         if (!request.isCurrent() || get().currentAttempt?.attempt_id !== currentAttempt.attempt_id) return;
-        if (['completed', 'failed', 'cancelled'].includes(job.status)) clearActiveAttempt();
+        if (!api.isExecutionActive(job)) clearActiveAttempt();
         set({ currentAttempt: job, loading: false });
       } catch (error: unknown) {
         if (request.isCurrent()) set({ error: { message: 'Cancellation failed', detail: api.formatApiError(error) } });

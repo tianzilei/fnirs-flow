@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-import csv
 import math
 from dataclasses import dataclass
 from pathlib import Path
+
+from fnirs_flow.data.tabular import read_delimited_rows
 
 
 @dataclass(frozen=True)
@@ -38,8 +39,7 @@ def ingest_frozen_events(
     coverage: tuple[float, float] | None = None,
     coverage_tolerance_s: float = 0.0,
 ) -> FrozenEventSet:
-    with Path(path).open(newline="", encoding="utf-8-sig") as stream:
-        rows = list(csv.DictReader(stream, delimiter="\t"))
+    rows = read_delimited_rows(path, delimiter="\t", require_header=False)
     required = {"fnirs_record_id", "onset", "duration", "trial_type", "window_id"}
     if rows and not required.issubset(rows[0]):
         raise ValueError(f"events table missing columns: {sorted(required - set(rows[0]))}")

@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from starlette.concurrency import run_in_threadpool
 
-from fnirs_flow.api.error_responses import api_error
+from fnirs_flow.api.error_responses import api_error, project_capacity_error
+from fnirs_flow.api.jobs import STATUS_WAIT_MAX_SECONDS, ExecutionJobManager
 from fnirs_flow.api.models import DryRunResult, ExecutionJobRead
 from fnirs_flow.api.router_dependencies import (
     bind_router_context,
@@ -17,11 +18,13 @@ from fnirs_flow.api.router_dependencies import (
     current_store,
     validate_current_project,
 )
-from fnirs_flow.application.project_use_cases import (
+from fnirs_flow.application.errors import (
     ProjectDataNotReadyError,
     ProjectQuarantineError,
     StaleCompiledPlanError,
 )
+from fnirs_flow.application.models import ExecutionJobDetail, ExecutionJobReceipt, ExecutionJobView
+from fnirs_flow.infrastructure.project_bundle import ProjectBundleCapacityError
 
 logger = logging.getLogger(__name__)
 router = APIRouter(dependencies=[Depends(bind_router_context)])
@@ -35,7 +38,7 @@ def _service() -> Any:
     return current_service()
 
 
-def _jobs() -> Any:
+def _jobs() -> ExecutionJobManager:
     return current_job_manager()
 
 
@@ -86,7 +89,10 @@ async def execute_endpoint(project_id: str) -> Any:
         raise api_error(status, "PROJECT_NOT_FOUND" if status == 404 else "PLAN_NOT_COMPILED",
                         "Project or compiled plan not found", "execute", recoverable=status == 409,
                         suggested_action="Compile the Flow and discover data first")
-    return _jobs().create(project_id)
+    try:
+        return _jobs().create(project_id)
+    except ProjectBundleCapacityError as exc:
+        raise project_capacity_error(exc, "execute") from exc
 
 
 @router.get("/api/projects/{project_id}/attempts", response_model=list[ExecutionJobRead])
@@ -96,12 +102,18 @@ async def list_execution_attempts(project_id: str) -> Any:
     return _jobs().list(project_id)
 
 
-@router.get("/api/projects/{project_id}/attempts/{attempt_id}", response_model=ExecutionJobRead)
-async def get_execution_attempt(project_id: str, attempt_id: str) -> Any:
-    job = _jobs().get(project_id, attempt_id)
+@router.get("/api/projects/{project_id}/attempts/{attempt_id}")
+async def get_execution_attempt(
+    project_id: str, attempt_id: str, view: ExecutionJobView = "full",
+    wait_seconds: Annotated[
+        float, Query(ge=0, le=STATUS_WAIT_MAX_SECONDS, description="Wait for a locally executing attempt."),
+    ] = 0.0,
+) -> ExecutionJobDetail | ExecutionJobReceipt:
+    jobs = _jobs()
+    job = await jobs.wait_for_status(project_id, attempt_id, seconds=wait_seconds, resolve_artifacts=view == "full")
     if job is None:
         raise HTTPException(status_code=404, detail="Execution attempt not found")
-    return job
+    return jobs.describe_receipt(job) if view == "receipt" else jobs.describe_detail(job)
 
 
 @router.post("/api/projects/{project_id}/attempts/{attempt_id}/cancel", response_model=ExecutionJobRead)

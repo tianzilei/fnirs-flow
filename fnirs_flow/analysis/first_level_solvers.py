@@ -42,18 +42,31 @@ class SolverConfig:
     covariance_psd_tolerance: float = 1e-10
 
 
+def least_squares(
+    x: np.ndarray, y: np.ndarray, *, weights: np.ndarray | None = None, rcond: float | None = None
+) -> np.ndarray:
+    """Solve OLS or WLS for one response vector or multiple response columns."""
+    if weights is not None:
+        root_weights = np.sqrt(weights)
+        x = x * root_weights[:, None]
+        y = y * (root_weights if y.ndim == 1 else root_weights[:, None])
+    return cast(np.ndarray, np.linalg.lstsq(x, y, rcond=rcond)[0])
+
+
 def _weighted_fit(y: np.ndarray, x: np.ndarray, weights: np.ndarray, rcond: float | None):
-    sw = np.sqrt(weights)
-    xw, yw = x * sw[:, None], y * sw
-    beta = np.linalg.lstsq(xw, yw, rcond=rcond)[0]
+    beta = least_squares(x, y, weights=weights, rcond=rcond)
     return beta, y - _matrix_vector(x, beta)
 
 
-def _prais_winsten(x: np.ndarray, y: np.ndarray, rho: float, keep_first: bool):
+def prais_winsten(
+    x: np.ndarray, y: np.ndarray, rho: float, keep_first: bool, *, variance_floor: float = 0.0
+) -> tuple[np.ndarray, np.ndarray]:
+    """Apply fixed AR(1) whitening to the design and response columns."""
     xt, yt = x[1:] - rho * x[:-1], y[1:] - rho * y[:-1]
     if keep_first:
-        scale = np.sqrt(max(1.0 - rho * rho, 0.0))
-        xt, yt = np.vstack((scale * x[0], xt)), np.concatenate(([scale * y[0]], yt))
+        scale = np.sqrt(max(1.0 - rho * rho, variance_floor))
+        xt = np.concatenate(((scale * x[0])[None, ...], xt))
+        yt = np.concatenate(((scale * y[0])[None, ...], yt))
     return xt, yt
 
 
@@ -68,17 +81,32 @@ def _estimate_rho(residuals: np.ndarray, bound: float) -> float:
     return float(np.clip(rho, -bound, bound))
 
 
+def mad_scale(residuals: np.ndarray) -> float:
+    return 1.4826 * float(np.median(np.abs(residuals - np.median(residuals))))
+
+
+def huber_weights(standardized: np.ndarray, threshold: float) -> np.ndarray:
+    weights = np.ones_like(standardized)
+    mask = standardized > threshold
+    weights[mask] = threshold / standardized[mask]
+    return weights
+
+
 def _huber_weights(residuals: np.ndarray, c: float) -> tuple[np.ndarray, float]:
-    scale = float(1.4826 * np.median(np.abs(residuals - np.median(residuals))))
+    scale = mad_scale(residuals)
     if not np.isfinite(scale) or scale <= np.finfo(float).eps:
         scale = float(np.sqrt(np.mean(residuals**2)))
     if not np.isfinite(scale) or scale <= np.finfo(float).eps:
         return np.ones(len(residuals)), max(scale, float(np.finfo(float).eps))
-    standardized = np.abs(residuals) / scale
-    weights = np.ones(len(residuals))
-    mask = standardized > c
-    weights[mask] = c / standardized[mask]
-    return weights, scale
+    return huber_weights(np.abs(residuals) / scale, c), scale
+
+
+def sandwich_covariance(
+    bread: np.ndarray, scores_left: np.ndarray, scores_right: np.ndarray, *, optimize: bool
+) -> np.ndarray:
+    """Combine the inverse Gram matrix with a score cross-product."""
+    meat = np.einsum("ni,nj->ij", scores_left, scores_right, optimize=optimize)
+    return cast(np.ndarray, np.einsum("ij,jk,kl->il", bread, meat, bread, optimize=optimize))
 
 
 def _covariance(x, residuals, weights, df, method, rcond):
@@ -88,8 +116,7 @@ def _covariance(x, residuals, weights, df, method, rcond):
     bread = finite_pinv(gram, rcond=rcond or 1e-15)
     if method.casefold() in {"hc0_sandwich", "sandwich_hc0"}:
         score = xw * ew[:, None]
-        score_gram = np.einsum("ni,nj->ij", score, score, optimize=True)
-        return np.einsum("ij,jk,kl->il", bread, score_gram, bread, optimize=True)
+        return sandwich_covariance(bread, score, score, optimize=True)
     residual_sum_squares = float(np.einsum("i,i->", ew, ew, optimize=True))
     return residual_sum_squares / df * bread
 
@@ -148,7 +175,7 @@ def fit_first_level(
         ar_converged, previous_beta = False, beta
         for ar_iterations in range(1, config.ar_max_iterations + 1):
             new_rho = _estimate_rho(y - _matrix_vector(x, previous_beta), config.rho_bound)
-            fit_x, fit_y = _prais_winsten(x, y, new_rho, config.prais_winsten_first_row)
+            fit_x, fit_y = prais_winsten(x, y, new_rho, config.prais_winsten_first_row)
             beta, _ = _weighted_fit(fit_y, fit_x, np.ones(len(fit_y)), config.rank_rcond)
             if (
                 abs(new_rho - rho) <= config.ar_tolerance

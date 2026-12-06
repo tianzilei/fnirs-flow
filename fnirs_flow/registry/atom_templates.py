@@ -37,6 +37,7 @@ def _merge_compatible_operation_templates(
     merged. Backend-specific templates remain separate because selecting a
     backend is executable policy, not a presentation duplicate.
     """
+    descriptive_fields = {"template_id", "name", "description", "reference", "tags", "evidence_refs"}
     consolidated: list[MethodAtomTemplate] = []
     canonical_by_operation: dict[tuple[str, object], int] = {}
     merged_ids: dict[str, str] = {}
@@ -53,14 +54,12 @@ def _merge_compatible_operation_templates(
         if canonical.backend_binding is not None:
             consolidated.append(template)
             continue
-        # Different port contracts or executable defaults are distinct atoms,
-        # even when they share an operation name. They must remain selectable
-        # separately and are only linked through the operation alias.
-        if (
-            [port.model_dump(mode="json", by_alias=True) for port in canonical.ports]
-            != [port.model_dump(mode="json", by_alias=True) for port in template.ports]
-            or canonical.default_config != template.default_config
-        ):
+        # A matching operation cannot substitute for the template contract.
+        canonical_definition = canonical.model_dump(exclude=descriptive_fields)
+        canonical_metadata = canonical_definition["metadata"]
+        for field in ("merged_template_variants", "merged_template_ids"):
+            canonical_metadata.pop(field, None)
+        if canonical_definition != template.model_dump(exclude=descriptive_fields):
             consolidated.append(template)
             continue
         # Preserve a complete definition snapshot for evidence/audit views.

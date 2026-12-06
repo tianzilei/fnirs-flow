@@ -3,7 +3,10 @@ import { useNavigate } from 'react-router-dom';
 import { Archive, Boxes, ChevronLeft, Copy, Database, Download, FolderOpen, Play, ShieldCheck } from 'lucide-react';
 import { useStore } from '../store';
 import { selectProject as selectActiveProject, selectProjects } from '../features/project/store';
-import { formatApiError, listLocalFolders, type LocalFolder, type Project } from '../api/client';
+import {
+  formatApiError, guidedTaskEnabled, listLocalFolders, startGuidedTask,
+  type GuidedTaskMode, type LocalFolder, type Project,
+} from '../api/client';
 import { VersionHistoryPanel } from '../components/VersionHistoryPanel';
 import { DesignHistoryPanel } from '../components/DesignHistoryPanel';
 
@@ -33,23 +36,42 @@ export function ProjectWorkspace() {
   const [localFolderLoading, setLocalFolderLoading] = React.useState(false);
   const [localFolderError, setLocalFolderError] = React.useState('');
   const [showCreate, setShowCreate] = React.useState(false);
+  const [guided, setGuided] = React.useState(false);
+  const [guidedMode, setGuidedMode] = React.useState<GuidedTaskMode | null>(null);
+  const [setupError, setSetupError] = React.useState('');
   const [detailProject, setDetailProject] = React.useState<Project | null>(null);
 
   useEffect(() => {
     loadProjects();
   }, [loadProjects]);
 
+  useEffect(() => {
+    let current = true;
+    guidedTaskEnabled().then((enabled) => { if (current) setGuided(enabled); }).catch(() => undefined);
+    return () => { current = false; };
+  }, []);
+
   const handleCreate = async () => {
     if (newName.trim()) {
       try {
         const proj = await createProject(newName.trim(), newDesc.trim(), newDataRoot.trim());
+        if (guidedMode) {
+          try {
+            await startGuidedTask(proj.id, guidedMode, proj.revision);
+            await selectProject(proj);
+          } catch (failure) {
+            setSetupError(`Project created, but guided setup needs attention. ${formatApiError(failure)}`);
+            setShowCreate(false);
+            return;
+          }
+        }
         setNewName('');
         setNewDesc('');
         setNewDataRoot('');
         setFolderStatus(null);
         setFolderPickerOpen(false);
         setShowCreate(false);
-        navigate(`/projects/${proj.id}/flow`);
+        navigate(`/projects/${proj.id}/${guidedMode ? "task" : "flow"}`);
       } catch {
         // error handled in store
       }
@@ -135,11 +157,31 @@ export function ProjectWorkspace() {
         </div>
         <button
           className="primary-button"
-          onClick={() => setShowCreate(!showCreate)}
+          onClick={() => { setGuidedMode(null); setSetupError(''); setShowCreate(!showCreate); }}
         >
           {showCreate ? 'Cancel' : '+ New Project'}
         </button>
       </section>
+
+      {setupError && <p role="alert">{setupError}</p>}
+      {guided && !showCreate && (
+        <section className="workflow-panel">
+          <h3>Get started with a task analysis</h3>
+          <p>Work from BIDS-NIRS recordings to a task contrast, with checks as you go.</p>
+          <div className="quick-entry-buttons">
+            <button className="ghost-button" onClick={() => {
+              setGuidedMode('example'); setNewName('Finger-tapping example'); setSetupError(''); setShowCreate(true);
+            }}>Run the example</button>
+            <button className="ghost-button" onClick={() => {
+              setGuidedMode('own'); setNewName(''); setSetupError(''); setShowCreate(true);
+            }}>Analyze my data</button>
+          </div>
+        </section>
+      )}
+      {showCreate && guidedMode === 'example' && (
+        <p>Download and extract the <a href="https://doi.org/10.5281/zenodo.5529797">finger-tapping data</a>,
+          then select the extracted BIDS-NIRS folder below.</p>
+      )}
 
       {showCreate && (
         <div className="create-project">
@@ -359,6 +401,9 @@ export function ProjectWorkspace() {
                   Open Project
                 </button>
                 <div className="quick-entry-buttons">
+                  {guided && <button className="ghost-button" onClick={() => {
+                    selectProject(proj); navigate(`/projects/${proj.id}/task`);
+                  }}>Guided task</button>}
                   <button className="ghost-button" onClick={() => handleOpen(proj)}>
                     <Boxes size={14} /> Flow
                   </button>

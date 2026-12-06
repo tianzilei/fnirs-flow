@@ -8,6 +8,9 @@ from typing import Any, Protocol
 
 import numpy as np
 
+from fnirs_flow.analysis.hrf import canonical_hrf
+from fnirs_flow.analysis.numerics import design_rank_and_condition
+
 
 @dataclass(frozen=True)
 class DesignBundle:
@@ -67,6 +70,25 @@ def _design_digest(payload: dict[str, object]) -> str:
     return hashlib.sha256(serialized).hexdigest()
 
 
+def drift_columns(timestamps_s: np.ndarray, order: int) -> tuple[list[np.ndarray], list[str]]:
+    """Low-order polynomial drift regressors on a normalized time axis.
+
+    ``order=0`` adds nothing (historical behaviour). The axis is centred on the
+    record and scaled to [-0.5, 0.5] so polynomial terms stay conditioned; the
+    constant term is provided by each model separately.
+    """
+    if type(order) is not int or order < 0 or order > 10:
+        raise ValueError("drift_order must be an integer between 0 and 10")
+    if order == 0:
+        return [], []
+    t = np.asarray(timestamps_s, dtype=float)
+    span = float(t[-1] - t[0])
+    if not np.isfinite(span) or span <= 0:
+        raise ValueError("drift regressors require a strictly increasing time axis")
+    u = (t - (t[0] + t[-1]) / 2.0) / span
+    return [u ** power for power in range(1, order + 1)], [f"drift_{power}" for power in range(1, order + 1)]
+
+
 def _bundle(
     model_id: str,
     matrix: np.ndarray,
@@ -79,11 +101,15 @@ def _bundle(
 ) -> DesignBundle:
     matrix = np.asarray(matrix, dtype=float)
     canonical_matrix = np.ascontiguousarray(matrix, dtype="<f8")
+    hash_parameters = dict(design_parameters)
+    # Legacy hashes omitted the default of no polynomial drift.
+    if hash_parameters.get("drift_order") == 0:
+        hash_parameters.pop("drift_order")
     payload: dict[str, object] = {
         "basis_implementation_version": DESIGN_IMPLEMENTATION_VERSION,
         "contrast_definitions": [],
         "contrast_input_sha256": "",
-        "design_parameters": design_parameters,
+        "design_parameters": hash_parameters,
         "effective_events": _canonical_events(events),
         "matrix": {
             "dtype": "float64-le",
@@ -96,7 +122,7 @@ def _bundle(
         "regularized_time_axis": _time_axis_summary(timestamps_s),
     }
     digest = _design_digest(payload)
-    rank = int(np.linalg.matrix_rank(matrix))
+    rank, condition_number = design_rank_and_condition(matrix)
     nonestimable = tuple(names) if rank < matrix.shape[1] else ()
     return DesignBundle(
         model_id,
@@ -104,7 +130,7 @@ def _bundle(
         tuple(names),
         digest,
         rank,
-        float(np.linalg.cond(matrix)) if matrix.size else float("inf"),
+        condition_number,
         matrix.shape[0] - rank,
         dict(diagnostics or {}),
         "confirmatory",
@@ -146,14 +172,16 @@ def bind_design_contrasts(
 
 
 def compile_condition_glm(
-    timestamps_s: np.ndarray, events: Sequence[EventLike], *, hrf_model: str = "glover"
+    timestamps_s: np.ndarray,
+    events: Sequence[EventLike],
+    *,
+    hrf_model: str = "glover",
+    drift_order: int = 0,
 ) -> DesignBundle:
-    from fnirs_flow.adapters.mne_nirs_analysis import _canonical_hrf
-
     t = np.asarray(timestamps_s, dtype=float)
     dt = float(np.median(np.diff(t)))
     sfreq = 1 / dt
-    hrf = _canonical_hrf(sfreq, hrf_model)
+    hrf = canonical_hrf(sfreq, hrf_model)
     cols: list[np.ndarray] = []
     names: list[str] = []
     selected = [e for e in events if getattr(e, "event_eligible", True) and not getattr(e, "duplicate_of_window", "")]
@@ -168,11 +196,16 @@ def compile_condition_glm(
         cols += [conv, deriv]
         names += [f"{condition}__canonical", f"{condition}__temporal_derivative"]
     x = np.column_stack(cols) if cols else np.empty((len(t), 0))
+    drift, drift_names = drift_columns(t, drift_order)
+    if drift:
+        x = np.column_stack([x, *drift])
+        names += drift_names
     x = np.column_stack([x, np.ones(len(t))])
     names.append("constant")
     parameters: dict[str, object] = {
         "basis": "canonical_hrf_with_temporal_derivative",
         "hrf_model": hrf_model,
+        "drift_order": drift_order,
     }
     return _bundle(
         "glm_conditions_canonical_td_v1",
@@ -190,6 +223,7 @@ def compile_post_event_fir(
     events: Sequence[EventLike],
     *,
     bins: tuple[tuple[float, float], ...] = ((0, 10), (10, 20), (20, 30)),
+    drift_order: int = 0,
 ) -> DesignBundle:
     t = np.asarray(timestamps_s, dtype=float)
     cols = []
@@ -203,6 +237,10 @@ def compile_post_event_fir(
         cols.append(pooled)
         names.append(f"offset__{start:g}_{stop:g}s")
     x = np.column_stack(cols) if cols else np.empty((len(t), 0))
+    drift, drift_names = drift_columns(t, drift_order)
+    if drift:
+        x = np.column_stack([x, *drift])
+        names += drift_names
     x = np.column_stack([x, np.ones(len(t))])
     names.append("constant")
     return _bundle(
@@ -212,11 +250,17 @@ def compile_post_event_fir(
         {"bins": [list(b) for b in bins], "offset_0_30_weights": [1 / 3, 1 / 3, 1 / 3]},
         timestamps_s=t,
         events=events,
-        design_parameters={"basis": "piecewise_constant_fir", "bins": [list(b) for b in bins]},
+        design_parameters={
+            "basis": "piecewise_constant_fir",
+            "bins": [list(b) for b in bins],
+            "drift_order": drift_order,
+        },
     )
 
 
-def compile_event_order_glm(timestamps_s: np.ndarray, events: Sequence[EventLike]) -> DesignBundle:
+def compile_event_order_glm(
+    timestamps_s: np.ndarray, events: Sequence[EventLike], *, drift_order: int = 0
+) -> DesignBundle:
     t = np.asarray(timestamps_s, float)
     selected = [e for e in events if getattr(e, "event_eligible", True) and not getattr(e, "duplicate_of_window", "")]
     if len(selected) < 2:
@@ -230,9 +274,7 @@ def compile_event_order_glm(timestamps_s: np.ndarray, events: Sequence[EventLike
     for e in selected:
         stim += ((t >= e.onset) & (t < e.onset + e.duration)).astype(float)
     dt = float(np.median(np.diff(t)))
-    from fnirs_flow.adapters.mne_nirs_analysis import _canonical_hrf
-
-    hrf = _canonical_hrf(1 / dt, "glover")
+    hrf = canonical_hrf(1 / dt, "glover")
     main = np.convolve(stim, hrf, mode="full")[: len(t)]
     cols.extend([main, np.gradient(main)])
     names.extend(["events__canonical", "events__temporal_derivative"])
@@ -245,12 +287,17 @@ def compile_event_order_glm(timestamps_s: np.ndarray, events: Sequence[EventLike
     cols.extend([mod, np.gradient(mod)])
     names.extend(["event_order__linear_modulation__canonical", "event_order__linear_modulation__temporal_derivative"])
     x = np.column_stack(cols) if cols else np.empty((len(t), 0))
+    drift, drift_names = drift_columns(t, drift_order)
+    if drift:
+        x = np.column_stack([x, *drift])
+        names += drift_names
     x = np.column_stack([x, np.ones(len(t))])
     names.append("constant")
     parameters: dict[str, object] = {
         "basis": "canonical_hrf_with_temporal_derivative",
         "hrf_model": "glover",
         "trend_scores": list(scores),
+        "drift_order": drift_order,
     }
     return _bundle(
         "glm_event_order_linear_canonical_td_v1",

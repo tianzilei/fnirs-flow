@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import csv
 import hashlib
 import json
 import platform
@@ -10,7 +9,7 @@ import subprocess
 import sys
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
 import numpy as np
@@ -19,23 +18,28 @@ import fnirs_flow
 from fnirs_flow.adapters.processed_hb_mne_bridge import regularize_processed_hb_time
 from fnirs_flow.adapters.vendor_processed_hb import PARSER_VERSION, parse_vendor_processed_hb
 from fnirs_flow.analysis.contrasts import estimate_contrast
-from fnirs_flow.analysis.design_models import (
-    DESIGN_IMPLEMENTATION_VERSION,
-    bind_design_contrasts,
-    compile_condition_glm,
-    compile_event_order_glm,
-    compile_post_event_fir,
-)
-from fnirs_flow.analysis.first_level_solvers import SolverConfig, fit_first_level
-from fnirs_flow.analysis.numerics import finite_pinv
+from fnirs_flow.analysis.design_models import DESIGN_IMPLEMENTATION_VERSION, bind_design_contrasts
+from fnirs_flow.analysis.first_level_solvers import SolverConfig, fit_first_level, least_squares
+from fnirs_flow.analysis.numerics import lag_one_correlation
 from fnirs_flow.data.frozen_events import ingest_frozen_events
 from fnirs_flow.data.processed_hb_models import DataManifest
+from fnirs_flow.execution.processed_hb_designs import (
+    PROCESSED_HB_MODEL_IDS as PROCESSED_HB_MODEL_IDS,
+)
+from fnirs_flow.execution.processed_hb_designs import (
+    _contrast_definitions,
+    _requested_models,
+    compile_record_designs,
+)
+from fnirs_flow.execution.processed_hb_inputs import read_record_window_config
 from fnirs_flow.execution.processed_hb_outputs import (
     object_dict,
     write_design_matrix,
     write_native_timestamps,
     write_processed_hb_derivatives,
 )
+from fnirs_flow.infrastructure.filesystem import sha256_file
+from fnirs_flow.infrastructure.portability import is_absolute_local_path
 from fnirs_flow.processed_hb import (
     aggregate_window_modality_availability,
     evaluate_processed_hb_window_qc,
@@ -47,12 +51,6 @@ from fnirs_flow.processed_hb import (
     read_processed_hb_artifact_mask,
     write_processed_hb_ml_derivatives,
 )
-
-PROCESSED_HB_MODEL_IDS = {
-    "glm_conditions_canonical_td_v1",
-    "fir_post_event_0_30_10s_v1",
-    "glm_event_order_linear_canonical_td_v1",
-}
 
 
 def _load_manifest(compiled_dir: str | Path) -> DataManifest:
@@ -130,92 +128,6 @@ def _unfrozen_preset_values(preset: dict[str, Any]) -> list[str]:
     return missing
 
 
-def _contrast_definitions(path: Path, bundles: list[Any]) -> dict[str, list[dict[str, Any]]]:
-    by_model: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    if path.exists():
-        with path.open(newline="", encoding="utf-8-sig") as stream:
-            rows = list(csv.DictReader(stream))
-        grouped: dict[tuple[str, str, str], dict[str, float]] = defaultdict(dict)
-        component_order: dict[tuple[str, str], list[str]] = defaultdict(list)
-        for row in rows:
-            model_id, contrast_id = row.get("model_id", "").strip(), row.get("contrast_id", "").strip()
-            regressor = row.get("regressor", row.get("regressor_name", "")).strip()
-            component = (row.get("component_id") or row.get("component_name") or "component_1").strip()
-            if not model_id or not contrast_id or not regressor:
-                raise ValueError("contrast_matrix.csv requires model_id, contrast_id, regressor, and weight")
-            key = (model_id, contrast_id, component)
-            if regressor in grouped[key]:
-                raise ValueError(f"duplicate contrast weight: {model_id}/{contrast_id}/{component}/{regressor}")
-            grouped[key][regressor] = float(row.get("weight", ""))
-            contrast_key = (model_id, contrast_id)
-            if component not in component_order[contrast_key]:
-                component_order[contrast_key].append(component)
-        known_models = {bundle.model_id for bundle in bundles}
-        unknown_models = sorted({model_id for model_id, _, _ in grouped} - PROCESSED_HB_MODEL_IDS)
-        if unknown_models:
-            raise ValueError(f"contrast table references unknown models: {unknown_models}")
-        for bundle in bundles:
-            contrast_ids = sorted({contrast_id for model_id, contrast_id, _ in grouped if model_id == bundle.model_id})
-            for contrast_id in contrast_ids:
-                model_id = bundle.model_id
-                component_names = component_order[(model_id, contrast_id)]
-                component_weights = []
-                for component in component_names:
-                    weights_by_name = grouped[(model_id, contrast_id, component)]
-                    unknown = sorted(set(weights_by_name) - set(bundle.regressor_names))
-                    if unknown:
-                        raise ValueError(f"contrast {contrast_id} references unknown regressors: {unknown}")
-                    weights = [weights_by_name.get(name, 0.0) for name in bundle.regressor_names]
-                    if not any(weights):
-                        raise ValueError(f"contrast {contrast_id}/{component} is all zero")
-                    component_weights.append(weights)
-                c = np.asarray(component_weights, dtype=float)
-                if np.linalg.matrix_rank(c) != len(component_names):
-                    raise ValueError(f"contrast {contrast_id} has linearly dependent components")
-                projection = np.einsum(
-                    "ij,jk,kl->il",
-                    c,
-                    finite_pinv(bundle.matrix),
-                    bundle.matrix,
-                    optimize=True,
-                )
-                if not np.allclose(c, projection, rtol=1e-8, atol=1e-10):
-                    raise ValueError(f"contrast {contrast_id} is not estimable")
-                by_model[model_id].append(
-                    {
-                        "contrast_id": contrast_id,
-                        "component_names": component_names,
-                        "weights": c if len(component_names) > 1 else c[0],
-                    }
-                )
-        if rows:
-            missing_models = sorted(known_models - set(by_model))
-            if missing_models:
-                raise ValueError(f"contrast table is missing model definitions: {missing_models}")
-    for bundle in bundles:
-        if by_model[bundle.model_id]:
-            continue
-        if bundle.model_id == "fir_post_event_0_30_10s_v1":
-            weights = [1 / 3 if name.startswith("offset__") else 0.0 for name in bundle.regressor_names]
-            by_model[bundle.model_id].append(
-                {"contrast_id": "offset__0_30s", "component_names": ["offset__0_30s"], "weights": weights}
-            )
-        else:
-            for index, name in enumerate(bundle.regressor_names):
-                if name.endswith("__canonical"):
-                    weights = [0.0] * len(bundle.regressor_names)
-                    weights[index] = 1.0
-                    by_model[bundle.model_id].append(
-                        {
-                            "contrast_id": name.removesuffix("__canonical"),
-                            "component_names": [name.removesuffix("__canonical")],
-                            "weights": weights,
-                        }
-                    )
-        by_model[bundle.model_id].sort(key=lambda definition: definition["contrast_id"])
-    return by_model
-
-
 def dry_run_processed_hb(
     compiled_dir: str | Path,
     *,
@@ -224,6 +136,8 @@ def dry_run_processed_hb(
     record_pair_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     manifest = _load_manifest(compiled_dir)
+    preset, _ = _load_preset(Path(compiled_dir))
+    models = _requested_models(preset)
     selected = [
         run
         for run in manifest.runs
@@ -245,9 +159,11 @@ def dry_run_processed_hb(
                 "discovery_status": discovery_status,
                 "reason_code": reason or ("FROZEN_EXCLUDED" if not run.analysis_included else ""),
                 "eligible": eligible,
-                "expected_models": 3,
+                "expected_models": len(models),
                 "declared_channel_count": run.declared_channel_count,
-                "expected_series_fits": (run.declared_channel_count * 2 * 3 if run.declared_channel_count else None),
+                "expected_series_fits": (
+                    run.declared_channel_count * 2 * len(models) if run.declared_channel_count else None
+                ),
             }
         )
     eligible_count = sum(bool(record["eligible"]) for record in records)
@@ -259,21 +175,8 @@ def dry_run_processed_hb(
             "eligible": eligible_count,
             "missing": sum(r["discovery_status"] == "missing" for r in records),
         },
-        "estimands": {
-            model: {"eligible_record_pairs": eligible_count}
-            for model in (
-                "glm_conditions_canonical_td_v1",
-                "fir_post_event_0_30_10s_v1",
-                "glm_event_order_linear_canonical_td_v1",
-            )
-        },
+        "estimands": {model: {"eligible_record_pairs": eligible_count} for model in models},
     }
-
-
-def _lag1(values: np.ndarray) -> float | None:
-    if len(values) < 3 or np.std(values[:-1]) == 0 or np.std(values[1:]) == 0:
-        return None
-    return float(np.corrcoef(values[:-1], values[1:])[0, 1])
 
 
 def _task_mark_observation(recording: Any, onset_s: float) -> str:
@@ -307,8 +210,11 @@ def _portable_execution_command(arguments: list[str] | None = None) -> str:
     """Retain every CLI argument while redacting machine-specific absolute roots."""
     portable = []
     for argument in arguments if arguments is not None else sys.argv:
-        path = Path(argument)
-        portable.append(f"<absolute>/{path.name}" if path.is_absolute() else argument)
+        prefix, separator, value = argument.partition("=") if argument.startswith("-") else ("", "", argument)
+        if is_absolute_local_path(value):
+            basename = PurePosixPath(value.replace("\\", "/")).name
+            value = f"<absolute>/{basename}"
+        portable.append(f"{prefix}{separator}{value}")
     return subprocess.list2cmdline(portable)
 
 
@@ -341,6 +247,7 @@ def run_processed_hb(
     compiled = Path(compiled_dir)
     manifest = _load_manifest(compiled)
     preset, preset_path = _load_preset(compiled)
+    models = _requested_models(preset)
     missing_preset_values = _unfrozen_preset_values(preset)
     if missing_preset_values:
         raise ValueError("UNFROZEN_CONFIRMATORY_THRESHOLDS:" + ",".join(sorted(missing_preset_values)))
@@ -484,15 +391,36 @@ def run_processed_hb(
             # P0 frozen-window QC/feature branch.  Keep this separate from the
             # first-level GLM rows so failures remain auditable and do not
             # alter model eligibility.
-            window_cfg = preset.get("windows")
-            if window_cfg:
-                window_set = ingest_frozen_window_set(
+            window_set = None
+            try:
+                if run.window_set_uri:
+                    content, _ = read_record_window_config(
+                        run.window_set_uri, run.window_set_sha256, compiled, data_root
+                    )
+                    window_set = ingest_frozen_window_set(content)
+                elif preset.get("windows"):
+                    window_set = ingest_frozen_window_set(
+                        {
+                            "window_set_version": preset.get("window_set_version", ""),
+                            "closure": preset.get("window_closure", "left"),
+                            "windows": preset["windows"],
+                        }
+                    )
+            except Exception as exc:
+                rows["exclusions"].append(
                     {
-                        "window_set_version": preset.get("window_set_version", ""),
-                        "closure": preset.get("window_closure", "left"),
-                        "windows": window_cfg,
+                        **base,
+                        "stage": "window_qc",
+                        "scope_type": "record",
+                        "scope_id": run.fnirs_record_id,
+                        "status": "fail",
+                        "reason_code": "WINDOW_SET_INVALID",
+                        "message": str(exc),
+                        "source_artifact": run.window_set_uri,
                     }
                 )
+                continue
+            if window_set is not None:
                 # Channel annotation is a required analysis input; a missing
                 # or invalid mapping closes this record before feature output.
                 mapping_path = preset.get("channel_annotation_path") or preset.get("channel_mapping_path")
@@ -641,69 +569,15 @@ def run_processed_hb(
                 rows["window_features"].extend([{**base, **r} for r in window_features])
                 rows["window_availability"].extend([{**base, **r} for r in window_availability])
                 rows["channel_annotations"].extend(dict(row) for row in channel_annotations)
-            eligible_events = list(event_set.events)
-            bundles = []
-            compilers = (compile_condition_glm, compile_post_event_fir, compile_event_order_glm)
-            for compiler in compilers:
-                try:
-                    bundles.append(compiler(regularized.timestamps_s, eligible_events))
-                except Exception as exc:
-                    model_id = {
-                        "compile_condition_glm": "glm_conditions_canonical_td_v1",
-                        "compile_post_event_fir": "fir_post_event_0_30_10s_v1",
-                        "compile_event_order_glm": "glm_event_order_linear_canonical_td_v1",
-                    }[compiler.__name__]
-                    rows["exclusions"].append(
-                        {
-                            **base,
-                            "model_id": model_id,
-                            "stage": "event_design",
-                            "scope_type": "model",
-                            "scope_id": model_id,
-                            "status": "fail",
-                            "reason_code": "INSUFFICIENT_EVENTS",
-                            "message": str(exc),
-                            "observed_value": sum(event.event_eligible for event in eligible_events),
-                            "threshold": "model_contract",
-                            "policy_id": "processed_hb_design_v2",
-                            "source_artifact": manifest.events_uri,
-                        }
-                    )
-            design_gates = preset["design_gates"]
-            gated_bundles = []
-            for bundle in bundles:
-                if bundle.condition_number > design_gates["condition_number_max"]:
-                    reason, observed, threshold = (
-                        "CONDITION_NUMBER_EXCEEDED",
-                        bundle.condition_number,
-                        design_gates["condition_number_max"],
-                    )
-                elif bundle.residual_df < design_gates["minimum_residual_df"]:
-                    reason, observed, threshold = (
-                        "INSUFFICIENT_RESIDUAL_DF",
-                        bundle.residual_df,
-                        design_gates["minimum_residual_df"],
-                    )
-                else:
-                    gated_bundles.append(bundle)
-                    continue
-                rows["exclusions"].append(
-                    {
-                        **base,
-                        "model_id": bundle.model_id,
-                        "stage": "design",
-                        "scope_type": "model",
-                        "scope_id": bundle.model_id,
-                        "status": "fail",
-                        "reason_code": reason,
-                        "message": "Frozen design threshold was not met",
-                        "observed_value": observed,
-                        "threshold": threshold,
-                        "policy_id": "processed_hb_design_gates_v1",
-                        "source_artifact": manifest.events_uri,
-                    }
-                )
-            bundles = gated_bundles
+            bundles = compile_record_designs(
+                regularized.timestamps_s,
+                list(event_set.events),
+                models,
+                preset,
+                lambda exclusion: rows["exclusions"].append(
+                    {**base, **exclusion, "source_artifact": manifest.events_uri}
+                ),
+            )
             definitions = _contrast_definitions(contrast_path, bundles)
             requested_estimands.update(
                 (bundle.model_id, definition["contrast_id"], chromophore)
@@ -712,7 +586,7 @@ def run_processed_hb(
                 for chromophore in ("hbo", "hbr")
             )
             contrast_input_sha256 = (
-                hashlib.sha256(contrast_path.read_bytes()).hexdigest() if contrast_path.is_file() else ""
+                sha256_file(contrast_path) if contrast_path.is_file() else ""
             )
             bundles = [
                 bind_design_contrasts(
@@ -817,7 +691,7 @@ def run_processed_hb(
                 )
             if hbt_failed:
                 continue
-            record_pair_success = len(bundles) == 3
+            record_pair_success = len(bundles) == len(models)
             for bundle in bundles:
                 matrix_uri = write_design_matrix(derivatives, run.fnirs_record_id, bundle)
                 rows["designs"].append(
@@ -878,10 +752,10 @@ def run_processed_hb(
                                 }
                             )
                             continue
-                        ols_beta = np.linalg.lstsq(bundle.matrix, y, rcond=None)[0]
+                        ols_beta = least_squares(bundle.matrix, y)
                         ols_fitted = np.einsum("ij,j->i", bundle.matrix, ols_beta, optimize=True)
-                        residual_before = _lag1(y - ols_fitted)
-                        residual_after = _lag1(np.asarray(fit_result["whitened_residuals"]))
+                        residual_before = lag_one_correlation(y - ols_fitted)
+                        residual_after = lag_one_correlation(np.asarray(fit_result["whitened_residuals"]))
                         whitening_improvement = (
                             abs(residual_before) - abs(residual_after)
                             if residual_before is not None and residual_after is not None
@@ -1184,6 +1058,7 @@ def run_processed_hb(
             else "completed_with_exclusions"
         ),
         "successful_record_pairs_by_chromophore": {"hbo": len(successful_pairs), "hbr": len(successful_pairs)},
+        "requested_models": list(models),
         "available_record_pairs_by_model_chromophore": {
             f"{model}:{chromophore}": len(
                 {
@@ -1194,7 +1069,7 @@ def run_processed_hb(
                     and row["calculation_status"] == "success"
                 }
             )
-            for model in preset["models"]
+            for model in models
             for chromophore in ("hbo", "hbr")
         },
         "record_pairs_by_contrast_chromophore": contrast_counts,
@@ -1268,10 +1143,36 @@ def run_processed_hb(
             freeze_id=analysis_manifest.get("analysis_version", preset.get("analysis_version", "v1")),
         )
     analysis_manifest["output_artifact_sha256"] = {
-        path.relative_to(derivatives).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        path.relative_to(derivatives).as_posix(): sha256_file(path)
         for path in sorted(derivatives.rglob("*"))
         if path.is_file() and path != paths["analysis_manifest"]
     }
+    dag_path = compiled / "execution_dag.json"
+    if dag_path.is_file() and successful_pairs:
+        outputs_by_operation = {
+            "frozen_manifest_discovery": ("run_manifest.csv",),
+            "read_vendor_processed_hb": ("input_provenance.csv", "channel_map.csv"),
+            "ingest_frozen_events": ("event_ingestion_audit.csv",),
+            "regularize_processed_hb_time": ("input_provenance.csv",),
+            "compile_processed_hb_designs": ("design_matrix_manifest.csv",),
+            "fit_processed_hb_first_level": ("first_level_glm_estimates.csv", "first_level_glm_covariance.csv"),
+            "estimate_full_contrasts": ("first_level_contrasts.csv",),
+            "write_processed_hb_derivatives": ("run_manifest.csv", "first_level_contrasts.csv"),
+        }
+        digests = analysis_manifest["output_artifact_sha256"]
+        analysis_manifest["atom_artifacts"] = [
+            {
+                "atom_id": atom["atom_id"],
+                "template_id": atom["template_id"],
+                "template_definition_sha256": atom["template_definition_sha256"],
+                "operation": atom["operation"],
+                "artifacts": {name: digests[name] for name in outputs_by_operation[atom["operation"]]},
+            }
+            for atom in json.loads(dag_path.read_text(encoding="utf-8"))["atoms"]
+            if atom.get("template_id") and atom.get("template_definition_sha256")
+            and atom.get("operation") in outputs_by_operation
+            and all(name in digests for name in outputs_by_operation[atom["operation"]])
+        ]
     # ``Path.replace`` is not reliable here on Windows when the destination
     # was created earlier in the same pipeline run (it can fail with
     # ``WinError 5`` despite both files being writable).  The manifest is a

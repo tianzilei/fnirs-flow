@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
 import { formatApiError, getExampleFlow, listExampleFlows, type ExampleFlowSummary } from '../api/client';
 import { useStore } from '../store';
 import { AIDraftReviewPanel } from '../components/AIDraftReviewPanel';
@@ -7,8 +8,10 @@ import { FlowChecklistPanel } from '../components/FlowChecklistPanel';
 import { Sidebar } from '../components/Sidebar';
 import { ValidationPanel } from '../components/ValidationPanel';
 import { RecommendationDecisionPanel } from '../components/RecommendationDecisionPanel';
+import { GuidedPlanBanner } from '../features/guided-task/GuidedPlanBanner';
 
 export function FlowBuilder() {
+  const { id: projectId } = useParams();
   const [showAIDraft, setShowAIDraft] = useState(false);
   const [configuringNode, setConfiguringNode] = useState(false);
   const [focusedAtomId, setFocusedAtomId] = useState<string | null>(null);
@@ -25,6 +28,8 @@ export function FlowBuilder() {
   } | null>(null);
   const project = useStore((s) => s.project);
   const flow = useStore((s) => s.flow);
+  const flowVersion = useStore((s) => s.flowVersion);
+  const compiledRevision = useStore((s) => s.readiness?.compiled_revision);
   const setFlow = useStore((s) => s.setFlow);
   const flowConflict = useStore((s) => s.flowConflict);
   const reloadFlow = useStore((s) => s.reloadFlow);
@@ -32,6 +37,7 @@ export function FlowBuilder() {
   const readOnly = useStore((s) => s.importStatus?.read_only ?? false);
   const dataSemantics = (flow.data_semantics as Record<string, unknown>) || {};
   const processedHb = dataSemantics.branch === 'vendor_processed_hb';
+  const metadata = flow.metadata as { checklist?: { guided_task?: unknown } } | undefined;
 
   useEffect(() => {
     let active = true;
@@ -108,6 +114,10 @@ export function FlowBuilder() {
             Vendor-processed Hb · absolute units unverified · raw-intensity, optical-density, motion-correction, filtering, and MBLL claims are unavailable.
           </div>
         )}
+        {project && project.id === projectId && (
+          <GuidedPlanBanner key={project.id} projectId={project.id}
+            flowVersion={flowVersion} compiledRevision={compiledRevision} />
+        )}
         <FlowCanvas
           key={canvasResetVersion}
           flow={flow}
@@ -134,6 +144,9 @@ export function FlowBuilder() {
       ) : (
         !configuringNode && (
           <div className="flow-side-stack">
+            {project && Boolean(metadata?.checklist?.guided_task) && (
+              <Link className="ghost-button" to={`/projects/${project.id}/task`}>Back to guided task</Link>
+            )}
             {examples.length > 0 && !readOnly && (
               <section className="workflow-panel example-flow-panel">
                 <div className="section-heading compact">

@@ -255,6 +255,8 @@ def compute_group_statistics(
     for r in roi_results:
         if r.subject in exclude:
             continue
+        if not np.isfinite([r.beta, r.t_stat]).all():
+            raise ValueError("Group summary requires finite subject coefficients and t statistics.")
         key = (r.source_atom_id, r.roi, r.chromophore, r.contrast)
         if key not in groups:
             groups[key] = []

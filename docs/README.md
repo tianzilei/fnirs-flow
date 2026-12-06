@@ -1,6 +1,6 @@
 # Documentation Index
 
-> Last updated: 2026-10-20
+> Last updated: 2026-12-06
 
 This page indexes the public documentation shipped with the release tree.
 Private research notes, literature worktables, generated outputs, caches, and
@@ -28,6 +28,8 @@ platform metadata are excluded from the public release.
 - MNE-NIRS execution path with optional Cedalion-backed adapters
 - Separate MNE and Cedalion dependency profiles with mixed-profile conflict checks
 - Versioned Flow saves with ETag conflict detection and project-scoped WebUI requests
+- Guided task setup, recording preflight, restart-safe submission, and verified run exports
+- Optional project-scoped SNIRF preprocessing cache and isolated scientific backend workers
 - Optical acquisition, SNIRF export, geometry, spatial registration, and anatomical labeling
 - Homer3 and AnalyzIR import/export adapters
 - Package export/import/rerun with portable URI relinking
@@ -53,16 +55,13 @@ kept outside this code-oriented release tree.
 The public repository does not ship hosted CI/CD workflows. Maintainers run
 the local commands below before publishing release artifacts.
 
-The 2026-10-20 public source sync passed 1,539 Python tests with 7 skips on
-Python 3.12.14, MNE 1.12.1, and NumPy 2.5.4. The skips require optional
-Cedalion/PyTorch installations or external reference/sample data. All 37 WebUI
-unit tests, 13 Chromium end-to-end tests, Ruff, core/MNE type checks, WebUI
-build, package-content checks, and isolated wheel checks passed. The installed
-Python environment and locked npm dependencies reported no known vulnerabilities.
+The 2026-12-06 public source sync passed 2,633 Python tests with 64 skips
+on Python 3.12.14, MNE 1.12.1, and NumPy 1.26.4. It also passed 41 WebUI
+unit tests, 16 Chromium end-to-end tests, Ruff, development and production
+WebUI builds, package-content checks, and installed-wheel smoke checks.
 
-Firefox/WebKit, other Python versions, and the separate Cedalion environment
-were not validated in this sync. See `CHANGELOG.md` for the scope and reasons.
-Earlier release counts describe their recorded revisions.
+The skips cover optional dependencies and external data or reference fixtures.
+See the [changelog](../CHANGELOG.md) for the validation scope.
 
 The primary local reproduction commands are:
 
@@ -84,7 +83,7 @@ npm --prefix webui run test:e2e
 | `webui/` | React + Vite WebUI source, package metadata, local test runner, and Playwright specs |
 | `configs/` | Demo and evidence-backed FlowGraph configurations |
 | `schemas/` | Public JSON schemas |
-| `scripts/` | Public runtime, benchmark, audit, and release-sync scripts |
+| `scripts/` | Public benchmark and release-sync scripts |
 | `tests/` | Public test suite |
 | `config/` | Tooling configuration |
 | `generated/openapi.json` | OpenAPI contract used by generated WebUI types |

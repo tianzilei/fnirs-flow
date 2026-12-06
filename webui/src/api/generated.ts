@@ -84,6 +84,7 @@ export interface AtomTemplate {
   "implementation_status"?: string;
   "capability_manifest"?: Record<string, unknown> | null;
   "operation_contract"?: OperationContract | null;
+  "evidence_conditions"?: Record<string, unknown>;
 }
 
 export interface AuthorInfo {
@@ -247,6 +248,9 @@ export interface ExampleFlowSummary {
 
 export interface ExecuteResult {
   "attempt_id"?: string;
+  "snapshot_id"?: string;
+  "commit_id"?: string;
+  "run_archive_sha256"?: string | null;
   "total_runs": number;
   "successful": number;
   "failed": number;
@@ -254,25 +258,106 @@ export interface ExecuteResult {
   "failure_ids"?: Array<string>;
 }
 
-export interface ExecutionJobRead {
+export interface ExecutionJobDetail {
   "attempt_id": string;
   "project_id": string;
   "commit_id"?: string;
   "snapshot_id"?: string;
+  "confirmation_id"?: string;
+  "submission_digest"?: string;
+  "submission_scope"?: string;
   "status": string;
+  "status_url"?: string;
   "created_at": string;
   "started_at"?: string;
   "completed_at"?: string;
   "recovery_count"?: number;
   "cancel_requested"?: boolean;
-  "result"?: ExecuteResult | null;
   "error"?: string | null;
+  "error_code"?: string | null;
+  "next_request"?: Record<string, unknown> | null;
+  "details_request"?: Record<string, unknown> | null;
+  "result"?: ExecuteResult | null;
+}
+
+export interface ExecutionJobRead {
+  "attempt_id": string;
+  "project_id": string;
+  "commit_id"?: string;
+  "snapshot_id"?: string;
+  "confirmation_id"?: string;
+  "submission_digest"?: string;
+  "submission_scope"?: string;
+  "status": string;
+  "status_url"?: string;
+  "created_at": string;
+  "started_at"?: string;
+  "completed_at"?: string;
+  "recovery_count"?: number;
+  "cancel_requested"?: boolean;
+  "error"?: string | null;
+  "error_code"?: string | null;
+  "result"?: ExecuteResult | null;
+}
+
+export interface ExecutionJobReceipt {
+  "attempt_id": string;
+  "project_id": string;
+  "commit_id"?: string;
+  "snapshot_id"?: string;
+  "confirmation_id"?: string;
+  "submission_digest"?: string;
+  "submission_scope"?: string;
+  "status": string;
+  "status_url"?: string;
+  "created_at": string;
+  "started_at"?: string;
+  "completed_at"?: string;
+  "recovery_count"?: number;
+  "cancel_requested"?: boolean;
+  "error"?: string | null;
+  "error_code"?: string | null;
+  "view": string;
+  "next_request": Record<string, unknown> | null;
+  "details_request"?: Record<string, unknown> | null;
+  "result": ExecutionResultReceipt | null;
+  "preview": ExecutionPreviewReceipt | null;
+}
+
+export interface ExecutionPreviewReceipt {
+  "record_id": string;
+  "positive": string;
+  "negative": string;
+  "short_channel": "apply" | "omit";
+}
+
+export interface ExecutionRecordingReceipt {
+  "run_id": string;
+  "status": string;
+  "short_channel_status": string | null;
+  "failures": Array<ExecutionStepFailureReceipt>;
+}
+
+export interface ExecutionResultReceipt {
+  "total_runs": number;
+  "successful": number;
+  "failed": number;
+  "failure_ids": Array<string>;
+  "runs": Array<ExecutionRecordingReceipt>;
+}
+
+export interface ExecutionStepFailureReceipt {
+  "atom_id": string;
+  "status": string;
+  "error": string | null;
+  "warnings": Array<string>;
 }
 
 export interface ExportRequest {
   "profile"?: string;
   "snapshot_id"?: string | null;
   "attempt_id"?: string | null;
+  "run_id"?: string | null;
   "include_history"?: boolean;
 }
 
@@ -280,7 +365,13 @@ export interface ExportResult {
   "package_path": string;
   "size_bytes": number;
   "profile"?: string;
+  "project_id"?: string | null;
+  "run_id"?: string | null;
+  "snapshot_id"?: string | null;
+  "verified"?: boolean | null;
+  "run_evidence"?: RunExportEvidence | null;
   "contents"?: Array<string>;
+  "submission_lookup"?: string | null;
 }
 
 export interface FlowChecklist {
@@ -335,6 +426,191 @@ export interface GenerateAIDraftRequest {
   "ai_settings"?: AIDraftSettings | null;
 }
 
+export interface GuidedBatchPreflight {
+  "project_id": string;
+  "revision": number;
+  "inspections": Array<GuidedRecordPreflight>;
+}
+
+export interface GuidedBindRequest {
+  "data_path"?: string | null;
+  "revision": number;
+}
+
+export interface GuidedConfirmationRead {
+  "status": "missing" | "stale" | "current";
+  "revision": number;
+  "next_action"?: string | null;
+  "next_request"?: Record<string, unknown> | null;
+  "confirmation": TaskConfirmation | null;
+}
+
+export interface GuidedConfirmationReceipt {
+  "confirmation": TaskConfirmation;
+  "revision": number;
+  "next_action": "preview" | "read_confirmation";
+  "next_request": Record<string, unknown>;
+}
+
+export interface GuidedConfirmationStatusReceipt {
+  "status": "missing" | "stale" | "current";
+  "revision": number;
+  "next_action"?: string | null;
+  "next_request"?: Record<string, unknown> | null;
+  "confirmation": TaskConfirmationSummary | null;
+  "view"?: string;
+  "details_url": string;
+}
+
+export interface GuidedConfirmationSummaryReceipt {
+  "view": string;
+  "details_url": string;
+  "confirmation": TaskConfirmationSummary;
+  "revision": number;
+  "next_action": "preview" | "read_confirmation";
+  "next_request": Record<string, unknown>;
+}
+
+export interface GuidedHistoryAttempt {
+  "attempt_id": string;
+  "kind": "preview" | "formal";
+  "status": string;
+  "created_at": string;
+  "completed_at": string | null;
+  "status_url": string;
+  "confirmation_id": string | null;
+  "snapshot_id": string | null;
+  "preview_id"?: string | null;
+  "total_runs": number | null;
+  "successful": number | null;
+  "failed": number | null;
+  "completed_record_ids": Array<string> | null;
+  "short_channel_completed": number | null;
+  "snapshot_design"?: GuidedSnapshotDesign | null;
+  "preview"?: ExecutionPreviewReceipt | null;
+  "next_request": Record<string, unknown>;
+}
+
+export interface GuidedHistoryPage {
+  "project_id": string;
+  "attempts": Array<GuidedHistoryAttempt>;
+  "next_before": string | null;
+}
+
+export interface GuidedPlanReceipt {
+  "plan_id": string;
+  "preview_record_id": string;
+  "formal_record_ids": Array<string>;
+  "mode": string;
+  "dataset_id": string;
+  "data_sha256": string;
+  "bindings_sha256": string;
+  "execution_plan_sha256": string;
+  "revision": number;
+  "conditions": Array<string>;
+  "contrasts": Array<Record<string, unknown>>;
+  "records": Record<string, unknown>;
+  "short_channel": string;
+  "short_distance_mm": number;
+  "omission_reason": string;
+  "effective_parameters": Record<string, unknown>;
+  "environment": Record<string, unknown>;
+  "input_files": Record<string, unknown>;
+  "next_action"?: string;
+  "next_request": Record<string, unknown>;
+}
+
+export interface GuidedPlanReviewReceipt {
+  "plan_id": string;
+  "preview_record_id": string;
+  "formal_record_ids": Array<string>;
+  "mode": string;
+  "dataset_id": string;
+  "data_sha256": string;
+  "bindings_sha256": string;
+  "execution_plan_sha256": string;
+  "revision": number;
+  "conditions": Array<string>;
+  "contrasts": Array<Record<string, unknown>>;
+  "records": Record<string, unknown>;
+  "short_channel": string;
+  "short_distance_mm": number;
+  "omission_reason": string;
+  "effective_parameters": Record<string, unknown>;
+  "environment": Record<string, unknown>;
+  "view": string;
+  "details_url": string;
+  "next_action"?: string;
+  "next_request": Record<string, unknown>;
+}
+
+export interface GuidedPrepareRequest {
+  "record_id": string;
+  "positive": string;
+  "negative": string;
+  "short_channel": "apply" | "omit";
+  "omission_reason"?: string;
+  "revision": number;
+}
+
+export interface GuidedRecordPreflight {
+  "record_id": string;
+  "event_counts"?: Record<string, unknown>;
+  "raw_event_counts"?: Record<string, unknown>;
+  "excluded_conditions"?: Record<string, unknown>;
+  "short_channels"?: number | null;
+  "short_distance_mm"?: number;
+  "diagnostics"?: Array<TaskDiagnostic>;
+}
+
+export interface GuidedRunRequest {
+  "preview_id": string;
+  "confirmation_id": string;
+  "idempotency_key": string;
+}
+
+export interface GuidedSnapshotDesign {
+  "record_id": string;
+  "positive": string;
+  "negative": string;
+  "short_channel": "apply" | "omit";
+  "conditions": Array<string>;
+  "short_distance_mm": number | null;
+}
+
+export interface GuidedTaskChoice {
+  "record_id": string;
+  "positive": string;
+  "negative": string;
+  "short_channel": "apply" | "omit";
+  "omission_reason"?: string;
+  "revision": number;
+}
+
+export interface GuidedTaskStart {
+  "mode": "example" | "own";
+  "revision": number;
+}
+
+export interface GuidedTaskStatus {
+  "active": boolean;
+  "revision": number;
+  "guided_write_sha256"?: string | null;
+  "mode"?: "example" | "own" | null;
+  "dataset_id"?: string;
+  "records"?: Array<TaskRecord>;
+  "record_id"?: string;
+  "event_counts"?: Record<string, unknown>;
+  "raw_event_counts"?: Record<string, unknown>;
+  "excluded_conditions"?: Record<string, unknown>;
+  "short_channels"?: number | null;
+  "short_distance_mm"?: number;
+  "diagnostics"?: Array<TaskDiagnostic>;
+  "selection"?: GuidedTaskChoice | null;
+  "next_action"?: string;
+  "next_request"?: Record<string, unknown> | null;
+}
+
 export interface HTTPValidationError {
   "detail"?: Array<ValidationError>;
 }
@@ -373,11 +649,15 @@ export interface LocalFolderList {
 export interface OperationContract {
   "canonical_operation": string;
   "execution_scope": string;
+  "execution_route"?: string;
+  "environment_status"?: string;
+  "numerical_equivalence"?: string;
   "capabilities"?: Array<string>;
   "supported_backends"?: Array<string>;
   "handler_backends"?: Array<string>;
   "artifact_contract"?: Record<string, unknown>;
   "allow_reviewed_noop"?: boolean;
+  "blocked_reason"?: string | null;
 }
 
 export interface PackageProfile {
@@ -422,10 +702,80 @@ export interface PortDescription {
   "required": boolean;
 }
 
+export interface PreviewPoint {
+  "sample": number;
+  "value": number;
+  "connected": boolean;
+}
+
+export interface PreviewQC {
+  "channels": number | null;
+  "flagged_channels": number | null;
+  "representative_status": "pass" | "flagged" | "unavailable";
+  "glm_excluded_channels": number;
+}
+
+export interface PreviewTimelineItem {
+  "kind": "modeled_event" | "excluded_event" | "missing" | "bad";
+  "start_s": number | null;
+  "end_s": number | null;
+  "source_row"?: number | null;
+  "condition"?: string | null;
+  "onset_s"?: number | null;
+  "duration_s"?: number | null;
+  "start_sample"?: number | null;
+  "end_sample"?: number | null;
+  "reason"?: string;
+}
+
+export interface PreviewTimelineMetadata {
+  "schema_version": number;
+  "record_id": string;
+  "revision": number;
+  "input_seal": string;
+  "compiled_seal": string;
+  "sfreq": number;
+  "n_samples": number;
+  "time_origin": string;
+  "duration_s": number;
+  "channel": string | null;
+  "signal_stage": string;
+  "signal_unit": string;
+  "qc": PreviewQC;
+}
+
+export interface PreviewTimelinePage {
+  "metadata": PreviewTimelineMetadata;
+  "start_s": number;
+  "end_s": number;
+  "items": Array<PreviewTimelineItem>;
+  "previous_offset": number | null;
+  "next_offset": number | null;
+  "hbo": Array<PreviewPoint>;
+  "hbr": Array<PreviewPoint>;
+}
+
 export interface ProjectCreate {
   "name": string;
   "description"?: string;
   "data_root"?: string;
+}
+
+export interface ProjectCreateReceipt {
+  "id": string;
+  "name": string;
+  "description": string;
+  "data_root"?: string;
+  "flow_id"?: string;
+  "package_path"?: string;
+  "storage_format"?: string;
+  "revision"?: number;
+  "integrity_status"?: string;
+  "last_verified_at"?: string | null;
+  "verification_scope"?: string | null;
+  "integrity_error"?: string | null;
+  "busy_operation"?: string | null;
+  "next_request"?: Record<string, unknown> | null;
 }
 
 export interface ProjectDataFolderList {
@@ -534,6 +884,44 @@ export interface ResultFile {
   "rows_truncated"?: boolean;
 }
 
+export interface RunArchiveResult {
+  "run_id": string;
+  "snapshot_id": string;
+  "archive_sha256": string;
+  "archive_path": string;
+}
+
+export interface RunExportEvidence {
+  "include_history": boolean;
+  "result_table_count": number;
+  "result_tables_sha256"?: Record<string, unknown> | null;
+  "method_evidence"?: RunExportMethodEvidence | null;
+}
+
+export interface RunExportLookup {
+  "package_path": string;
+  "size_bytes": number;
+  "profile"?: string;
+  "project_id": string;
+  "run_id": string;
+  "snapshot_id": string;
+  "verified": boolean;
+  "run_evidence"?: RunExportEvidence | null;
+  "contents"?: Array<string>;
+  "submission_lookup"?: string | null;
+}
+
+export interface RunExportMethodEvidence {
+  "confirmation_id"?: string | null;
+  "execution_plan_sha256"?: string | null;
+  "recordings"?: Array<RunExportRecordingEvidence> | null;
+}
+
+export interface RunExportRecordingEvidence {
+  "record_id": string;
+  "short_channel_status": string | null;
+}
+
 export interface RunRequest {
   "source_ids"?: Array<string>;
   "slot_ids"?: Array<string>;
@@ -576,6 +964,107 @@ export interface StaticRecommendationRequest {
   "slot_id": string;
   "candidate_id": string;
   "reasons"?: Array<string>;
+}
+
+export interface TaskApprovalRequest {
+  "plan_id": string;
+  "approved_by": string;
+  "preview_record_id": string;
+  "formal_record_ids": Array<string>;
+}
+
+export interface TaskConfirmation {
+  "confirmation_id": string;
+  "project_id": string;
+  "approved_by": string;
+  "approved_at": string;
+  "plan": TaskPlan;
+}
+
+export interface TaskConfirmationSummary {
+  "confirmation_id": string;
+  "project_id": string;
+  "approved_by": string;
+  "approved_at": string;
+  "plan": TaskPlanScope;
+}
+
+export interface TaskDiagnostic {
+  "code": string;
+  "message": string;
+}
+
+export interface TaskPlan {
+  "plan_id": string;
+  "preview_record_id": string;
+  "formal_record_ids": Array<string>;
+  "mode": string;
+  "dataset_id": string;
+  "data_sha256": string;
+  "bindings_sha256": string;
+  "execution_plan_sha256": string;
+  "revision": number;
+  "conditions": Array<string>;
+  "contrasts": Array<Record<string, unknown>>;
+  "records": Record<string, unknown>;
+  "short_channel": string;
+  "short_distance_mm": number;
+  "omission_reason": string;
+  "effective_parameters": Record<string, unknown>;
+  "environment": Record<string, unknown>;
+  "input_files": Record<string, unknown>;
+}
+
+export interface TaskPlanScope {
+  "plan_id": string;
+  "preview_record_id": string;
+  "formal_record_ids": Array<string>;
+  "mode": string;
+  "dataset_id": string;
+  "data_sha256": string;
+  "bindings_sha256": string;
+  "execution_plan_sha256": string;
+}
+
+export interface TaskPreviewRead {
+  "attempt_id": string;
+  "project_id": string;
+  "commit_id"?: string;
+  "snapshot_id"?: string;
+  "confirmation_id"?: string;
+  "submission_digest"?: string;
+  "submission_scope"?: string;
+  "status": string;
+  "status_url"?: string;
+  "created_at": string;
+  "started_at"?: string;
+  "completed_at"?: string;
+  "recovery_count"?: number;
+  "cancel_requested"?: boolean;
+  "error"?: string | null;
+  "error_code"?: string | null;
+  "next_request"?: Record<string, unknown> | null;
+  "details_request"?: Record<string, unknown> | null;
+  "result"?: ExecuteResult | null;
+  "record_id": string;
+  "positive": string;
+  "negative": string;
+  "short_channel": "apply" | "omit";
+  "artifact_urls"?: Record<string, unknown>;
+}
+
+export interface TaskPreviewRequest {
+  "record_id": string;
+  "confirmation_id"?: string;
+  "idempotency_key"?: string;
+}
+
+export interface TaskRecord {
+  "record_id": string;
+  "subject": string;
+  "session": string;
+  "task": string;
+  "run": string;
 }
 
 export interface ValidationError {
@@ -645,10 +1134,13 @@ export const API_PATHS = {
   "/api/example-flows/{example_id}": true,
   "/api/flow-checklists": true,
   "/api/flow-checklists/{scenario_id}": true,
+  "/api/guided-task": true,
+  "/api/guided-task/actions": true,
   "/api/health": true,
   "/api/local-folders": true,
   "/api/package-profiles": true,
   "/api/projects": true,
+  "/api/projects/creation/receipt": true,
   "/api/projects/{project_id}": true,
   "/api/projects/{project_id}/ai/confirm-draft": true,
   "/api/projects/{project_id}/ai/draft": true,
@@ -656,6 +1148,7 @@ export const API_PATHS = {
   "/api/projects/{project_id}/ai/validate-draft": true,
   "/api/projects/{project_id}/attempts": true,
   "/api/projects/{project_id}/attempts/{attempt_id}": true,
+  "/api/projects/{project_id}/attempts/{attempt_id}/archive": true,
   "/api/projects/{project_id}/attempts/{attempt_id}/cancel": true,
   "/api/projects/{project_id}/bind-dataset": true,
   "/api/projects/{project_id}/bundle": true,
@@ -668,6 +1161,19 @@ export const API_PATHS = {
   "/api/projects/{project_id}/export-package": true,
   "/api/projects/{project_id}/flow": true,
   "/api/projects/{project_id}/fork": true,
+  "/api/projects/{project_id}/guided-task": true,
+  "/api/projects/{project_id}/guided-task/bind": true,
+  "/api/projects/{project_id}/guided-task/confirmation": true,
+  "/api/projects/{project_id}/guided-task/history": true,
+  "/api/projects/{project_id}/guided-task/plan": true,
+  "/api/projects/{project_id}/guided-task/prepare": true,
+  "/api/projects/{project_id}/guided-task/previews": true,
+  "/api/projects/{project_id}/guided-task/previews/{attempt_id}": true,
+  "/api/projects/{project_id}/guided-task/previews/{attempt_id}/artifact": true,
+  "/api/projects/{project_id}/guided-task/previews/{attempt_id}/cancel": true,
+  "/api/projects/{project_id}/guided-task/previews/{attempt_id}/timeline": true,
+  "/api/projects/{project_id}/guided-task/runs": true,
+  "/api/projects/{project_id}/guided-task/submission": true,
   "/api/projects/{project_id}/history": true,
   "/api/projects/{project_id}/history/branches": true,
   "/api/projects/{project_id}/history/branches/{name}": true,

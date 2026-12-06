@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
+from math import isfinite
 from pathlib import Path
 from typing import Any
 
 from fnirs_flow.compiler.execution_dag import DagNode, ExecutionDag
 from fnirs_flow.compiler.manifests import (
+    template_definition_sha256,
     write_adapter_manifest,
     write_artifact_manifest,
     write_method_atom_manifest,
@@ -23,8 +25,10 @@ from fnirs_flow.compiler.manifests import (
 from fnirs_flow.dependencies.models import PlanStatus
 from fnirs_flow.dependencies.resolver import resolve_dependencies
 from fnirs_flow.execution.operations import create_default_registry
+from fnirs_flow.flow.data_export_contract import export_type
 from fnirs_flow.flow.empty_markers import normalize_empty_markers
 from fnirs_flow.flow.models import FlowGraph
+from fnirs_flow.flow.operation_parameters import LEGACY_MNE_OLS_SOURCE, canonical_operation, resolve_builtin_parameters
 from fnirs_flow.flow.serialization import load_canonical_flow
 from fnirs_flow.infrastructure.filesystem import remove_macos_metadata_paths
 from fnirs_flow.validation.api import validate_flow
@@ -67,6 +71,7 @@ def _plan_atom_record(node: DagNode) -> dict[str, Any]:
         "atom_type": node.atom_type,
         "operation": node.operation,
         "template_id": node.template_id,
+        "template_definition_sha256": node.template_definition_sha256,
         "description": node.description,
         "reference": node.reference,
         "tags": node.tags,
@@ -75,6 +80,7 @@ def _plan_atom_record(node: DagNode) -> dict[str, Any]:
         "security_status": node.security_status,
         "capability_manifest": node.capability_manifest,
         "parameters": node.parameters,
+        "parameter_sources": node.parameter_sources,
         "evidence_refs": node.evidence_refs,
     }
 
@@ -192,25 +198,57 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
 
     flow_dict = normalize_empty_markers(flow_dict)
 
-    # The study design is the authoritative condition/contrast contract.  Copy
-    # it into the executable atoms so runtime event parsing does not silently
-    # fall back to per-run first-occurrence ordering.
-    study_design = flow_dict.get("study_design", {})
+    flow = load_canonical_flow(flow_dict)
+    if any(node.template_id and not node.template_snapshot for node in flow.flow_atoms):
+        from fnirs_flow.registry.atom_templates import create_method_atom_library
+
+        library = create_method_atom_library()
+        for node in flow.flow_atoms:
+            if not node.template_id or node.template_snapshot:
+                continue
+            template = library.get(node.template_id)
+            if template and template.operation == (node.operation or node.atom_type):
+                authored = library.create_atom(node.template_id, atom_id=node.id)
+                if authored:
+                    node.template_snapshot = authored.template_snapshot
+    # The project design takes precedence over design-Atom defaults.
+    design_atoms = [atom for atom in flow.flow_atoms if (atom.operation or atom.atom_type) == "study_design"]
+    if len(design_atoms) > 1:
+        raise ValueError("A flow can declare only one study design Atom.")
+    declaration = design_atoms[0].config if design_atoms else {}
+    study_design = {
+        **{key: value for key, value in declaration.items() if key in (
+            "design_type", "conditions", "contrasts", "excluded_event_conditions",
+        )},
+        **flow.study_design,
+    }
     conditions = study_design.get("conditions", [])
     contrasts = study_design.get("contrasts", [])
     declared_condition_names = [
-        str(condition.get("name", "")).strip()
+        name
         for condition in conditions
-        if isinstance(condition, dict) and str(condition.get("name", "")).strip()
+        if (name := str(condition.get("name", "") if isinstance(condition, dict) else condition).strip())
     ]
+    if declaration.get("conditions"):
+        if len(declared_condition_names) != len(conditions) or len(set(declared_condition_names)) != len(conditions):
+            raise ValueError("Study-design conditions must have unique nonempty names.")
+        for contrast in contrasts:
+            if not isinstance(contrast, dict) or "weights" not in contrast:
+                continue
+            tested = contrast.get("conditions", declared_condition_names)
+            weights = contrast["weights"]
+            if (
+                not isinstance(tested, list) or not all(isinstance(name, str) for name in tested)
+                or not set(tested).issubset(declared_condition_names) or len(set(tested)) != len(tested)
+                or not isinstance(weights, list) or len(tested) != len(weights)
+                or any(type(weight) not in {int, float} or not isfinite(weight) for weight in weights)
+            ):
+                raise ValueError("A study-design contrast requires finite weights for distinct declared conditions.")
     excluded_event_conditions = [
         str(value).strip()
         for value in study_design.get("excluded_event_conditions", [])
         if str(value).strip()
     ]
-
-    # Parse flow
-    flow = load_canonical_flow(flow_dict)
 
     # Validate: errors (schema/graph) = hard fail, fatal risks = hard fail
     report = validate_flow(flow_dict)
@@ -258,7 +296,8 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
 
             # MethodAtom-first: populate atom fields
             atom_type = node.atom_type
-            operation = node.operation or node.config.get("operation", atom_type)
+            operation = str(node.operation or node.config.get("operation", atom_type))
+            canonical = canonical_operation(operation)
             execution_scope = node.execution_scope
             if "execution_scope" in node.config:
                 execution_scope = str(node.config["execution_scope"])
@@ -277,12 +316,52 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
             if operation_errors:
                 raise ValueError("Invalid operation contract: " + "; ".join(operation_errors))
 
-            parameters = dict(node.config)
-            if operation == "build_design_matrix" and declared_condition_names:
-                parameters["conditions"] = declared_condition_names
-                if excluded_event_conditions:
+            parameters = resolve_builtin_parameters(operation, node.config)
+            parameter_sources = {
+                key: "flow_config" if key in node.config else "operation_default" for key in parameters
+            }
+            if canonical == "first_level_glm" and node.metadata.get("legacy_noise_model") == "ar1":
+                parameter_sources["noise_model"] = LEGACY_MNE_OLS_SOURCE
+            if canonical == "data_export":
+                if flow.data_semantics.branch == "vendor_processed_hb":
+                    raise ValueError(
+                        "DATA_EXPORT_UNSUPPORTED_BRANCH: use the processed-Hb derivative writer for this flow."
+                    )
+                export = export_type(parameters.get("artifact_type"))
+                inputs = [edge for edge in flow.edges if edge.target == nid]
+                if len(inputs) != 1 or inputs[0].target_handle != "input_data":
+                    raise ValueError("DATA_EXPORT_INPUT_REQUIRED: connect exactly one typed producer to input_data.")
+                source = node_map[inputs[0].source]
+                if (source.operation or source.atom_type) != export.producer_operation or not any(
+                    port.direction == "out" and port.name == inputs[0].source_handle
+                    and export.accepts_port(port.name, port.port_schema) for port in source.ports
+                ):
+                    raise ValueError(
+                        "DATA_EXPORT_INPUT_TYPE_MISMATCH: the upstream port does not produce artifact_type."
+                    )
+                if any(edge.source == nid for edge in flow.edges):
+                    raise ValueError("DATA_EXPORT_TERMINAL: project data export is a terminal Atom.")
+            if canonical == "short_channel_regression":
+                if "short_channel_distance_mm" in node.config and "short_channel_threshold" not in node.config:
+                    parameter_sources["short_channel_threshold"] = "flow_config:short_channel_distance_mm"
+                if "regression_type" in node.config and "method" not in node.config:
+                    parameter_sources["method"] = "flow_config:regression_type"
+            if canonical == "filtering":
+                if operation in {"bandpass", "notch", "lowpass"}:
+                    parameter_sources["filter_type"] = "operation_alias"
+                if "method" in node.config and "implementation" not in node.config:
+                    parameter_sources["implementation"] = "flow_config:method"
+            if canonical == "study_design":
+                parameters["design_spec"] = study_design
+                parameter_sources["design_spec"] = "study_design"
+            elif canonical == "build_design_matrix":
+                if declared_condition_names:
+                    parameters["conditions"] = declared_condition_names
+                    parameter_sources["conditions"] = "study_design"
+                if "excluded_event_conditions" in study_design:
                     parameters["excluded_event_conditions"] = excluded_event_conditions
-            elif operation == "estimate_contrast" and contrasts:
+                    parameter_sources["excluded_event_conditions"] = "study_design"
+            elif canonical == "estimate_contrast" and contrasts:
                 # Preserve an explicit atom-level selection when present, but
                 # enrich matching contrasts with their condition-name order.
                 atom_contrasts = parameters.get("contrasts")
@@ -301,6 +380,8 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
                         enriched["conditions"] = contract.get("conditions", declared_condition_names)
                     enriched_contrasts.append(enriched)
                 parameters["contrasts"] = enriched_contrasts
+                if not isinstance(atom_contrasts, list):
+                    parameter_sources["contrasts"] = "study_design"
 
             dag_nodes.append(
                 DagNode(
@@ -312,6 +393,7 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
                     reference=node.reference,
                     tags=list(node.tags),
                     template_snapshot=dict(node.template_snapshot),
+                    template_definition_sha256=template_definition_sha256(node.template_snapshot),
                     origin=(node.origin.value if hasattr(node.origin, "value") else str(node.origin)),
                     execution_trust_level=(
                         node.execution_trust_level.value
@@ -338,6 +420,7 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
                     required_capabilities=required_capabilities,
                     dependency_optional=dependency_optional,
                     parameters=parameters,
+                    parameter_sources=parameter_sources,
                     evidence_refs=list(node.evidence_refs),
                     dependencies=deps,
                 )

@@ -2,9 +2,35 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
+from importlib.resources import files
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
+
+from fnirs_flow.application.errors import StaleCompiledPlanError
+from fnirs_flow.application.models import CompileResult, ProjectSnapshot, ValidationResult
+from fnirs_flow.application.ports.project_repository import (
+    ProjectEdit,
+    ProjectRepository,
+    TransactionalProjectRepository,
+)
+from fnirs_flow.application.project_flow import assert_project_editable, get_import_metadata
+from fnirs_flow.compiler.execution_dag import ExecutionDag
+from fnirs_flow.execution.dag_payload import normalize_execution_dag_payload
+from fnirs_flow.infrastructure.filesystem import is_visible_data_file
+from fnirs_flow.infrastructure.project_store import ProjectStore
+
+if TYPE_CHECKING:
+    from fnirs_flow.compiler.compiler import CompileResult as CompiledFlow
+
+
+def load_example_flow(filename: str) -> dict[str, Any]:
+    """Read a canonical example from a source checkout or an installed wheel."""
+    source = Path(__file__).resolve().parents[2] / "configs" / filename
+    resource = source if source.is_file() else files("fnirs_flow.resources") / "example_flows" / filename
+    return cast(dict[str, Any], json.loads(resource.read_text(encoding="utf-8")))
 
 
 def validate_flow_payload(flow: dict[str, Any]) -> Any:
@@ -14,7 +40,7 @@ def validate_flow_payload(flow: dict[str, Any]) -> Any:
     return validate_flow(flow)
 
 
-def compile_flow_payload(flow: dict[str, Any], outdir: str | Path) -> Any:
+def compile_flow_payload(flow: dict[str, Any], outdir: str | Path) -> CompiledFlow:
     """Compile a Flow payload independently of its interface adapter."""
     from fnirs_flow.compiler.compiler import compile_flow
 
@@ -31,3 +57,158 @@ class FlowUseCases:
 
     def compile(self, repository: Any, project_id: str, **kwargs: Any) -> Any:
         return self._compile(repository, project_id, **kwargs)
+
+
+def validate_project_flow(store: ProjectRepository, project_id: str) -> ValidationResult:
+    """Validate and record the same revision of the project's flow."""
+    edit: AbstractContextManager[ProjectEdit | None]
+    if isinstance(store, TransactionalProjectRepository):
+        if not store.project_exists(project_id):
+            return ValidationResult(is_valid=False, errors=["No flow found for project"])
+        edit = store.edit_project(project_id, "project_state_updated")
+    else:
+        edit = nullcontext()
+    with edit as transaction:
+        flow = store.get_flow(project_id)
+        if not flow:
+            return ValidationResult(is_valid=False, errors=["No flow found for project"])
+        report = validate_flow_payload(flow)
+        result = ValidationResult(
+            is_valid=report.is_valid and not report.has_fatal_risks,
+            errors=report.errors,
+            warnings=report.warnings,
+            risks=[r.model_dump() for r in report.risks],
+        )
+        store.update_state(
+            project_id,
+            validated_flow=flow if result.is_valid else {},
+            validated_revision=(int(getattr(store.get(project_id), "revision", 0)) if result.is_valid else 0),
+        )
+        if transaction is not None:
+            transaction.commit()
+    return result
+
+
+def compile_project_flow_to_staging(store: ProjectStore, project_id: str, output_dir: Path) -> CompiledFlow | None:
+    """Compile the current Flow inside the caller's project transaction."""
+    flow = store.get_flow(project_id)
+    if not flow:
+        return None
+    result = compile_flow_payload(flow, output_dir)
+    # The prepared plan and its receipt become visible in the next bundle revision.
+    store.update_state(project_id, compiled_revision=store.read_current_revision(project_id) + 1)
+    return result
+
+
+def compile_project_flow(
+    store: ProjectStore,
+    project_id: str,
+    *,
+    base_revision: int | None = None,
+) -> CompileResult | None:
+    """Compile a project's flow to plan/dag.
+
+    Outputs are written to ``<project>/outputs/compiled/``.
+    """
+    if not store.get_flow(project_id):
+        return None
+
+    with store.write_transaction(project_id, "compile", base_revision=base_revision) as tx:
+        assert_project_editable(store, project_id)
+        result = compile_project_flow_to_staging(store, project_id, tx.output_dir)
+        if result is None:
+            return None
+        revision = int(tx.commit()["revision"])
+
+    compiled_dir = store.get_output_dir(project_id) / "compiled"
+    atom_types = list({atom.atom_type for atom in result.execution_dag.atoms})
+    node_by_id = {atom.atom_id: atom for atom in result.execution_dag.atoms}
+    dag_layers = [
+        [
+            {
+                "id": node.atom_id,
+                "atom_type": node.atom_type,
+                "operation": node.operation or "",
+            }
+            for atom_id in layer
+            if (node := node_by_id.get(atom_id)) is not None
+        ]
+        for layer in result.execution_dag.execution_layers
+    ]
+
+    return CompileResult(
+        flow_id=result.flow_graph.flow_id,
+        revision=revision,
+        steps=len(result.execution_dag.atoms),
+        layers=len(result.execution_dag.execution_layers),
+        output_files=[f.name for f in sorted(compiled_dir.iterdir()) if is_visible_data_file(f, root=compiled_dir)],
+        dag_layers=dag_layers,
+        atoms=len(result.execution_dag.atoms),
+        atom_types=sorted(atom_types),
+    )
+
+
+def load_project_compile_result(store: ProjectStore, project_id: str) -> CompileResult | None:
+    """Read the plan, DAG and compilation revision from one committed bundle."""
+    if store.get(project_id) is None:
+        return None
+    committed = store.read_committed_outputs(project_id, "compiled", ("plan.json", "execution_dag.json"))
+    if committed is None:
+        return None
+    metadata, outputs, output_files = committed
+    plan = outputs["plan.json"]
+    dag = outputs["execution_dag.json"]
+
+    execution_dag = ExecutionDag.model_validate(normalize_execution_dag_payload(dag))
+    nodes = [atom.model_dump(mode="json", exclude_none=True) for atom in execution_dag.atoms]
+    layers = execution_dag.execution_layers
+    node_by_id = {str(node.get("atom_id") or node.get("id")): node for node in nodes}
+    dag_layers = [
+        [
+            {
+                "id": str(node.get("atom_id") or atom_id),
+                "atom_type": str(node.get("atom_type") or ""),
+                "operation": str(node.get("operation") or ""),
+            }
+            for atom_id in layer
+            if (node := node_by_id.get(str(atom_id))) is not None
+        ]
+        for layer in layers
+    ]
+    atom_types = sorted({str(node.get("atom_type") or "") for node in nodes if node.get("atom_type")})
+    return CompileResult(
+        flow_id=str(plan.get("flow_id") or dag.get("flow_id") or ""),
+        revision=int(metadata.get("state", {}).get("compiled_revision", 0)),
+        steps=len(nodes),
+        layers=len(layers),
+        output_files=output_files,
+        dag_layers=dag_layers,
+        atoms=len(nodes),
+        atom_types=atom_types,
+    )
+
+
+def assert_compiled_plan_current(store: ProjectStore, project_id: str) -> None:
+    """Fail closed when a run/export action targets an obsolete compiled plan."""
+    from fnirs_flow.compiler.matching import flows_match
+
+    flow = store.get_flow(project_id)
+    if flow is None or not flow:
+        return
+    plan_path = store.get_output_dir(project_id) / "compiled" / "plan.json"
+    if not plan_path.exists():
+        return
+    if get_import_metadata(store, project_id).get("read_only", False):
+        # Imported plans are immutable at the service boundary.
+        return
+    try:
+        compiled_flow = json.loads((plan_path.parent / "flow.json").read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError) as exc:
+        raise StaleCompiledPlanError("Compiled plan is unreadable; compile the Flow again") from exc
+    if not flows_match(compiled_flow, flow):
+        raise StaleCompiledPlanError("STALE_COMPILED_PLAN: the Flow changed after compilation; compile it again")
+
+
+def create_snapshot(store: ProjectStore, project_id: str) -> ProjectSnapshot | None:
+    """Create an immutable snapshot of the current flow."""
+    return store.create_snapshot(project_id)

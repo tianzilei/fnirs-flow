@@ -114,9 +114,13 @@ async def generate_ai_draft_for_project_endpoint(project_id: str, body: Generate
     store = _store()
     if store.get(project_id) is None:
         raise HTTPException(status_code=404, detail="Project not found")
-    store.save_draft(project_id, flow)
     if external:
-        store.update_flow(project_id, flow)
+        with store.edit_project(project_id, "draft_saved") as transaction:
+            store.save_draft(project_id, flow)
+            store.update_flow(project_id, flow)
+            transaction.commit()
+    else:
+        store.save_draft(project_id, flow)
     return {"status": "draft_pending", "flow_id": flow.get("flow_id"),
             "ai_generation": flow.get("metadata", {}).get("ai_generation"), "imported_to_flow": external,
             "message": ("Draft saved. Confirm with POST /api/projects/{id}/ai/confirm-draft"
@@ -156,10 +160,10 @@ async def confirm_ai_draft_endpoint(project_id: str, body: dict[str, Any] | None
     store = _store()
     if store.get(project_id) is None:
         raise HTTPException(status_code=404, detail="Project not found")
-    draft = store.get_draft(project_id)
-    if draft is None:
-        raise HTTPException(status_code=404, detail="No pending draft to confirm")
-    if body:
+
+    def review(draft: dict[str, Any]) -> None:
+        if not body:
+            return
         ai_generation = draft.get("metadata", {}).get("ai_generation", {})
         required = [str(item) for item in ai_generation.get("requires_user_confirmation", [])]
         reviewed = list(dict.fromkeys(str(item) for item in body.get("confirmed_parameters", [])))
@@ -173,7 +177,7 @@ async def confirm_ai_draft_endpoint(project_id: str, body: dict[str, Any] | None
                             suggested_action="Review every listed item and identify the human reviewer")
         ai_generation.update({"confirmed_parameters": reviewed, "confirmed_by": confirmed_by,
                               "confirmed_at": datetime.now(timezone.utc).isoformat(), "not_used_for_execution": False})
-    confirmed = store.confirm_draft(project_id)
+    confirmed = store.confirm_draft(project_id, review=review)
     if confirmed is None:
         raise HTTPException(status_code=404, detail="No pending draft to confirm")
     ai_generation = confirmed.get("metadata", {}).get("ai_generation", {})

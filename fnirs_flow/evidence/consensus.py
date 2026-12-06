@@ -7,7 +7,7 @@ from enum import Enum
 
 from pydantic import BaseModel, ConfigDict
 
-from fnirs_flow.history.canonical import canonical_json_bytes
+from fnirs_flow.infrastructure.canonical_json import canonical_json_bytes
 
 from .deterministic_verifier import DeterministicVerificationResult
 from .extraction_proposals import (

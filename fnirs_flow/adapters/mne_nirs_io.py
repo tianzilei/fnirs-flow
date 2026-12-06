@@ -6,6 +6,43 @@ from pathlib import Path
 from typing import Any
 
 
+class MneSignalStageError(ValueError):
+    """The recording is readable but incompatible with the requested signal stage."""
+
+
+def _channel_types(raw: Any) -> set[str]:
+    try:
+        return set(raw.get_channel_types())
+    except (AttributeError, TypeError, ValueError):
+        return set()
+
+
+def _artifact_type(channel_types: set[str]) -> str:
+    if channel_types & {"hbo", "hbr"}:
+        return "HaemoglobinData"
+    if "fnirs_od" in channel_types:
+        return "OpticalDensity"
+    if channel_types & {"fnirs_cw_amplitude", "fnirs_fd_ac_amplitude", "fnirs_fd_phase"}:
+        return "RawIntensity"
+    return "SignalData"
+
+
+def signal_artifact_type(raw: Any) -> str:
+    """Describe the signal stage using the channel types returned by MNE."""
+    return _artifact_type(_channel_types(raw))
+
+
+def require_cw_intensity(raw: Any) -> None:
+    channel_types = _channel_types(raw)
+    actual = _artifact_type(channel_types)
+    if actual != "RawIntensity" or "fnirs_cw_amplitude" not in channel_types:
+        detected = ", ".join(sorted(channel_types)) or "unknown channels"
+        raise MneSignalStageError(
+            f"Optical-density conversion requires raw continuous-wave intensity. "
+            f"Detected {actual} ({detected}). Select a raw recording or a flow configured for this signal stage."
+        )
+
+
 def read_raw_snirf(filepath: str | Path, **kwargs: Any) -> Any:
     """Read a SNIRF file using MNE-Python.
 

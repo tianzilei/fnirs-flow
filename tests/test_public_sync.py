@@ -75,10 +75,40 @@ def test_public_ci_tools_are_in_copy_plan(tmp_path):
     copied = {item.source.relative_to(root).as_posix() for item in plan}
 
     assert set(module.PUBLIC_TOOL_FILES) <= copied
+    assert "fnirs_flow/infrastructure/project_store.py" in copied
+    assert "fnirs_flow/application/project_flow.py" in copied
+    assert "fnirs_flow/application/project_recommendations.py" in copied
+    assert {
+        "fnirs_flow/cli_commands.py",
+        "fnirs_flow/cli_parser.py",
+        "fnirs_flow/cli_transport.py",
+        "fnirs_flow/execution/execution_reports.py",
+        "fnirs_flow/execution/group_model.py",
+        "fnirs_flow/execution/group_summary.py",
+        "fnirs_flow/execution/run_dag.py",
+        "fnirs_flow/execution/run_scheduler.py",
+        "fnirs_flow/execution/scientific_inputs.py",
+        "fnirs_flow/execution/scientific_model_handlers.py",
+        "fnirs_flow/execution/scientific_network_handlers.py",
+        "fnirs_flow/execution/scientific_reporting_handlers.py",
+        "fnirs_flow/execution/scientific_signal_handlers.py",
+        "fnirs_flow/execution/scientific_statistics_handlers.py",
+    } <= copied
     assert "webui/scripts/run-playwright.mjs" in copied
     assert not any(any(part.startswith("._") for part in Path(path).parts) for path in copied)
     assert any(path.startswith("fnirs_flow/resources/webui/dist/") for path in copied)
+    assert "fnirs_flow/resources/registry/node_templates.json" in copied
+    assert "fnirs_flow/resources/registry/common_parameters.json" in copied
     assert "docs/processed_hb_analysis.md" not in copied
+    assert {
+        "fnirs_flow/analysis/contrasts.py",
+        "fnirs_flow/analysis/design_models.py",
+        "fnirs_flow/analysis/first_level_solvers.py",
+        "fnirs_flow/analysis/hrf.py",
+        "fnirs_flow/analysis/numerics.py",
+        "fnirs_flow/data/tabular.py",
+        "fnirs_flow/execution/processed_hb_designs.py",
+    } <= copied
     assert any(path.startswith("fnirs_flow/processed_hb/") for path in copied)
     assert "fnirs_flow/processed_hb/modeling.py" not in copied
     assert "fnirs_flow/processed_hb/pipeline.py" not in copied
@@ -89,6 +119,14 @@ def test_public_ci_tools_are_in_copy_plan(tmp_path):
     assert "tests/test_evidence_count_report.py" not in copied
     assert "tests/test_evidence_inventory.py" not in copied
     assert "tests/test_v130_readiness.py" not in copied
+    assert "tests/test_atom_agi_adaptation.py" not in copied
+    assert "tests/test_atom_agi_inventory.py" not in copied
+    assert "tests/test_atom_agi_nirs_spm_references.py" not in copied
+    assert "tests/test_atom_agi_remaining.py" not in copied
+    assert "tests/test_atom_agi_scored_templates.py" not in copied
+    assert "tests/test_atom_agi_spm_inference.py" not in copied
+    assert "tests/test_atom_agi_unblocked.py" not in copied
+    assert "fnirs_flow/registry/methodatom_lib/qa_report.md" not in copied
     assert "tests/test_release_governance.py" not in copied
 
 
@@ -116,7 +154,8 @@ def test_public_tree_includes_only_generic_processed_hb_modules(tmp_path):
         [
             sys.executable,
             "-c",
-            "import fnirs_flow.adapters; import fnirs_flow.cli; import fnirs_flow.processed_hb",
+            "import fnirs_flow.adapters; import fnirs_flow.cli; import fnirs_flow.processed_hb; "
+            "import fnirs_flow.execution.processed_hb_pipeline; import fnirs_flow.execution.processed_hb_handlers",
         ],
         cwd=target,
         env=environment,

@@ -22,6 +22,7 @@ environment. The direct runtime and optional dependencies declared by
 the project include Pydantic, JSON Schema, FastAPI, Uvicorn, HTTPX2,
 MNE, MNE-NIRS, MNE-BIDS,
 NumPy, SciPy, h5py (BSD-3-Clause), scikit-learn, PyWavelets, PyTorch, NetworkX, statsmodels,
+pandas (BSD-3-Clause), neuroCombat (MIT), csaps (MIT),
 setuptools, pytest, pytest-cov, mypy, Ruff, pip-audit, pip-licenses, React, React DOM,
 React Router, React Flow, Zustand, Axios, DOMPurify, Lucide React, TypeScript,
 Vite, the Vite React plugin, Playwright, and the axe-core Playwright integration.
@@ -45,6 +46,11 @@ passed, and the installed Python environment plus locked WebUI dependencies
 reported no known vulnerabilities. Uninstalled optional Cedalion and PyTorch
 packages were outside this environment audit.
 
+For the 2026-12-06 source sync, the direct dependency check passed using the
+installed Python license metadata and the locked WebUI license declarations.
+The optional `harmonization` and `motion-splines` extras declare neuroCombat
+(MIT), pandas (BSD-3-Clause), SciPy (BSD-3-Clause), and csaps (MIT).
+
 No GPL, AGPL, commercial, or proprietary dependency license was found in these
 release environments. The WebUI inventory reports the private root package as
 `UNLICENSED`; this is the project itself, not a third-party dependency. The
@@ -67,7 +73,7 @@ Reference-only materials include:
 | Langflow | MIT License (`LICENSE`) | Engineering reference only; not vendored or redistributed. |
 | LangChain | MIT License (`LICENSE`) | Engineering reference only; not vendored or redistributed. |
 | MNE-Python | BSD 3-Clause style license (`LICENSE.txt`) | Runtime/adapter ecosystem reference; dependency is installed from upstream packages, not vendored. |
-| neuroCombat | MIT License (`LICENSE`) | Methodological reference only; not vendored or redistributed. |
+| neuroCombat | MIT License (`LICENSE`) | Optional `harmonization` dependency installed from the upstream package. |
 | fMRIPrep | Apache License 2.0 (`LICENSE`) with `NOTICE` file | Architecture/reproducibility reference only; not vendored or redistributed. |
 | ComBatHarmonization | MIT License in `Matlab/LICENSE` | Methodological reference only; not vendored or redistributed. |
 | Homer3 | BSD-style Homer3 license (`LICENSE.txt`) | Interoperability/method comparison reference only; not vendored or redistributed. |

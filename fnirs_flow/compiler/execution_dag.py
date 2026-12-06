@@ -34,6 +34,7 @@ class DagNode(BaseModel):
     reference: str = ""
     tags: list[str] = Field(default_factory=list)
     template_snapshot: dict[str, Any] = Field(default_factory=dict)
+    template_definition_sha256: str | None = None
     origin: str = "builtin"
     execution_trust_level: str = "builtin_managed"
     security_status: str = "trusted"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+from hashlib import sha256
 from pathlib import Path, PurePosixPath
 
 MACOS_METADATA_NAMES = {".DS_Store", ".AppleDouble", ".LSOverride", "__MACOSX"}
@@ -52,3 +53,12 @@ def remove_macos_metadata_paths(root: str | Path) -> list[Path]:
         except FileNotFoundError:
             continue
     return removed
+
+
+def sha256_file(path: Path) -> str:
+    """Hash an input file without buffering the entire recording in memory."""
+    digest = sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()

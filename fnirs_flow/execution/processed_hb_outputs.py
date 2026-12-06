@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import csv
 import gzip
-import hashlib
 import json
 import math
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any, cast
+
+from fnirs_flow.infrastructure.filesystem import sha256_file
 
 
 def _fields(*groups: str) -> list[str]:
@@ -103,7 +104,7 @@ def write_native_timestamps(root: Path, record_id: str, timestamps: Any) -> tupl
     path = root / "native_timestamps" / f"{record_id}.csv.gz"
     rows = ({"sample_index": index, "native_timestamp_s": float(value)} for index, value in enumerate(timestamps))
     write_table(path, ["sample_index", "native_timestamp_s"], rows)
-    return path.relative_to(root).as_posix(), hashlib.sha256(path.read_bytes()).hexdigest()
+    return path.relative_to(root).as_posix(), sha256_file(path)
 
 
 def write_design_matrix(root: Path, record_id: str, bundle: Any) -> str:
@@ -128,6 +129,7 @@ def write_processed_hb_derivatives(
     channel_map=(),
     analysis_manifest: Mapping[str, object] | None = None,
 ) -> dict[str, Path]:
+    manifest_text = json.dumps(dict(analysis_manifest or {}), indent=2, ensure_ascii=False, allow_nan=False)
     root = Path(outdir)
     root.mkdir(parents=True, exist_ok=True)
     tables = {
@@ -144,9 +146,7 @@ def write_processed_hb_derivatives(
     }
     result = {key: write_table(root / name, fields, rows) for key, (name, fields, rows) in tables.items()}
     manifest_path = root / "analysis_manifest.json"
-    manifest_path.write_text(
-        json.dumps(dict(analysis_manifest or {}), indent=2, ensure_ascii=False, allow_nan=False), encoding="utf-8"
-    )
+    manifest_path.write_text(manifest_text, encoding="utf-8")
     result["analysis_manifest"] = manifest_path
     return result
 

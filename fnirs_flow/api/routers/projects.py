@@ -24,17 +24,34 @@ from fnirs_flow.api.models import (
     ValidationResult,
 )
 from fnirs_flow.api.router_dependencies import bind_router_context, current_service, current_store
-from fnirs_flow.application.project_use_cases import (
+from fnirs_flow.application.errors import (
+    ProjectCreationConflictError,
+    ProjectDescriptionNotPortableError,
     ProjectReadOnlyError,
-    assert_project_editable,
-    create_snapshot,
-    get_project_status,
-    load_project_compile_result,
 )
+from fnirs_flow.application.execution_use_cases import get_project_status
+from fnirs_flow.application.flow_use_cases import create_snapshot, load_project_compile_result
+from fnirs_flow.application.guided_task import guided_start_request
+from fnirs_flow.application.project_flow import assert_project_editable
 from fnirs_flow.infrastructure.project_bundle import ProjectBundleError
 
 logger = logging.getLogger(__name__)
 router = APIRouter(dependencies=[Depends(bind_router_context)])
+_CREATION_KEY_PATTERN = r"^[A-Za-z0-9_-]{16,128}$"
+
+
+class ProjectCreateReceipt(ProjectRead):
+    next_request: dict[str, Any] | None = None
+
+
+def _creation_receipt(project: ProjectRead) -> ProjectCreateReceipt:
+    request = None
+    if os.environ.get("FNIRS_GUIDED_TASK", "1") == "1":
+        if project.revision == 1:
+            request = guided_start_request(project.id, project.revision)
+        else:
+            request = {"action": "read_task_state", "method": "GET", "path": f"/api/projects/{project.id}/guided-task"}
+    return ProjectCreateReceipt(**project.model_dump(), next_request=request)
 
 
 def _store() -> Any:
@@ -107,9 +124,45 @@ async def list_projects() -> Any:
     return _store().list_all()
 
 
-@router.post("/api/projects", response_model=ProjectRead)
-async def create_project(data: ProjectCreate) -> Any:
-    return _store().create(data.name, data.description, data_root=data.data_root)
+@router.post("/api/projects", response_model=ProjectCreateReceipt)
+async def create_project(
+    data: ProjectCreate,
+    idempotency_key: str | None = Header(None, alias="Idempotency-Key", pattern=_CREATION_KEY_PATTERN),
+) -> ProjectCreateReceipt:
+    try:
+        project = await run_in_threadpool(
+            _store().create, data.name, data.description, data_root=data.data_root,
+            **({"creation_key": idempotency_key} if idempotency_key is not None else {}),
+        )
+    except ProjectCreationConflictError as exc:
+        raise api_error(409, "PROJECT_CREATION_CONFLICT", str(exc), "create_project", recoverable=False,
+                        suggested_action="Check the original project creation inputs and key") from exc
+    except ProjectDescriptionNotPortableError as exc:
+        raise api_error(
+            422, "PROJECT_DESCRIPTION_NOT_PORTABLE", str(exc), "create_project", recoverable=True,
+            suggested_action="Use a plain-text description and pass the local data folder as data_root",
+            field="description",
+            next_request={
+                "action": "create_project", "method": "POST", "path": "/api/projects",
+                "body": {"name": data.name, "data_root": data.data_root},
+            },
+        ) from exc
+    return _creation_receipt(project)
+
+
+@router.get("/api/projects/creation/receipt", response_model=ProjectCreateReceipt)
+async def read_project_creation_receipt(
+    idempotency_key: str = Header(..., alias="Idempotency-Key", pattern=_CREATION_KEY_PATTERN),
+) -> ProjectCreateReceipt:
+    try:
+        project = await run_in_threadpool(_store().get_created_project, idempotency_key)
+    except ProjectCreationConflictError as exc:
+        raise api_error(409, "PROJECT_CREATION_CONFLICT", str(exc), "create_project", recoverable=False,
+                        suggested_action="Check the original project creation inputs and key") from exc
+    if project is None:
+        raise api_error(404, "PROJECT_CREATION_NOT_FOUND", "No project receipt was found for this key.",
+                        "create_project", recoverable=True, suggested_action="Read again with the original key")
+    return _creation_receipt(project)
 
 
 @router.get("/api/projects/{project_id}", response_model=ProjectRead)
@@ -156,7 +209,7 @@ async def update_flow(
     except ProjectReadOnlyError as exc:
         raise api_error(409, "PROJECT_READ_ONLY", str(exc), "flow", recoverable=True,
                         suggested_action="Fork the imported project before editing") from exc
-    if _store().get_flow(project_id) is None:
+    if _store().get_flow_state(project_id) is None:
         raise api_error(404, "PROJECT_NOT_FOUND", "Project not found", "flow", recoverable=False,
                         suggested_action="Select an existing project")
     if not if_match or len(if_match) < 3 or not (if_match.startswith('"') and if_match.endswith('"')):
@@ -164,6 +217,9 @@ async def update_flow(
                         suggested_action="Keep your draft and reload the saved Flow in another view")
     try:
         version = await run_in_threadpool(_store().save_flow_versioned, project_id, data.flow, if_match[1:-1])
+    except ProjectReadOnlyError as exc:
+        raise api_error(409, "PROJECT_READ_ONLY", str(exc), "flow", recoverable=True,
+                        suggested_action="Fork the imported project before editing") from exc
     except ProjectBundleError as exc:
         raise api_error(422, "FLOW_PATH_INVALID", str(exc), "flow", recoverable=True,
                         suggested_action="Use a project-relative path under the project's data folder") from exc
@@ -191,6 +247,9 @@ async def compile_flow_endpoint(project_id: str, base_revision: int | None = Que
                         suggested_action="Fork the imported project before compiling") from exc
     try:
         result = await run_in_threadpool(_service().compile, project_id, base_revision=base_revision)
+    except ProjectReadOnlyError as exc:
+        raise api_error(409, "PROJECT_READ_ONLY", str(exc), "compile", recoverable=True,
+                        suggested_action="Fork the imported project before compiling") from exc
     except (ValueError, KeyError) as exc:
         raise api_error(422, "COMPILE_VALIDATION_FAILED", str(exc), "compile", recoverable=True,
                         suggested_action="Fix validation errors and compile again") from exc
@@ -218,7 +277,7 @@ async def get_compile_result_endpoint(project_id: str) -> Any:
 
 @router.post("/api/projects/{project_id}/snapshots", response_model=ProjectSnapshot)
 async def create_snapshot_endpoint(project_id: str) -> Any:
-    result = create_snapshot(_store(), project_id)
+    result = await run_in_threadpool(create_snapshot, _store(), project_id)
     if result is None:
         raise HTTPException(status_code=404, detail="Flow not found")
     return result

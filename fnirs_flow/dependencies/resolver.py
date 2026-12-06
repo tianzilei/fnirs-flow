@@ -14,11 +14,14 @@ from __future__ import annotations
 import importlib.metadata
 import importlib.util
 import sys
+from pathlib import Path
 from typing import Any
 
 from fnirs_flow.adapters.backend_compatibility import backend_conflict
+from fnirs_flow.adapters.backend_worker_profiles import worker_profiles
 from fnirs_flow.dependencies.models import (
     DependencyPlan,
+    DependencyProfile,
     EnvironmentAction,
     EnvironmentActionType,
     PackageRequirement,
@@ -31,6 +34,7 @@ from fnirs_flow.registry.dependency_profiles import (
     DependencyProfileRegistry,
     get_profile_registry,
 )
+from fnirs_flow.settings import Settings
 
 
 class DependencyResolver:
@@ -43,8 +47,10 @@ class DependencyResolver:
     def __init__(
         self,
         profile_registry: DependencyProfileRegistry | None = None,
+        runtime_settings: Settings | None = None,
     ) -> None:
         self._profiles = profile_registry or get_profile_registry()
+        self._workers = worker_profiles(runtime_settings or Settings.from_env())
 
     def resolve(
         self,
@@ -102,29 +108,51 @@ class DependencyResolver:
         # Deduplicate requirements per profile
         resolved_requirements: list[ResolvedRequirement] = []
         environment_actions: list[EnvironmentAction] = []
+        worker_errors: list[str] = []
+        prefixes = dict.fromkeys(backend_ids, Path(sys.prefix).resolve())
 
         for profile_id, packages in requirements_by_profile.items():
             profile = self._profiles.get(profile_id)
             if profile is None:
                 continue
+            worker = self._workers.get(profile.backend_id)
+            metadata = None
+            if worker:
+                try:
+                    metadata = worker.inspect((p.distribution, p.import_name) for p in packages)
+                    prefixes[profile.backend_id] = Path(metadata["prefix"]).resolve()
+                except ValueError as exc:
+                    worker_errors.append(str(exc))
+                    continue
 
             # Deduplicate packages
             seen_distributions: set[str] = set()
             for package in packages:
-                if package.python_requires and not self._check_python_version(package.python_requires):
+                python_version = metadata["python"] if metadata else None
+                if package.python_requires and not self._check_python_version(
+                    package.python_requires, python_version,
+                ):
                     continue
                 if package.distribution in seen_distributions:
                     continue
                 seen_distributions.add(package.distribution)
 
                 # Resolve this single requirement
-                resolved = self._resolve_package(package, profile)
+                resolved = (
+                    self._resolve_worker_package(package, profile, metadata)
+                    if metadata else self._resolve_package(package, profile)
+                )
                 resolved_requirements.append(resolved)
 
                 # Generate environment action if not satisfied
                 if resolved.status != RequirementStatus.SATISFIED:
-                    action = self._create_environment_action(package, profile, resolved)
-                    environment_actions.append(action)
+                    if worker:
+                        worker_errors.append(
+                            f"{profile.backend_id} worker at {worker.python}: {resolved.error_message}"
+                        )
+                    else:
+                        action = self._create_environment_action(package, profile, resolved)
+                        environment_actions.append(action)
 
         # Build affected atoms mapping
         affected_atoms_str: dict[str, list[str]] = {
@@ -148,14 +176,41 @@ class DependencyResolver:
         plan.requires_user_approval = requires_approval
         plan.network_required = network_required
         plan.status = PlanStatus.SATISFIED if all_satisfied else PlanStatus.APPROVAL_REQUIRED
-        conflict = backend_conflict(backend_ids)
-        if conflict:
+        conflict = backend_conflict(backend_ids, self._workers)
+        if self._workers and {"cedalion", "mne_nirs"}.issubset(prefixes) and (
+            prefixes["cedalion"] == prefixes["mne_nirs"]
+        ):
+            conflict = backend_conflict(backend_ids)
+        if conflict or worker_errors:
             plan.status = PlanStatus.BLOCKED
             plan.requires_user_approval = False
             plan.network_required = False
             plan.environment_actions = []
-            plan.warnings.append(conflict)
+            plan.warnings.extend([*([conflict] if conflict else []), *worker_errors])
         return plan
+
+    def _resolve_worker_package(
+        self, package: PackageRequirement, profile: DependencyProfile, metadata: dict[str, Any],
+    ) -> ResolvedRequirement:
+        version, importable = metadata["packages"][package.distribution]
+        result = ResolvedRequirement(
+            package=package, profile_id=profile.profile_id, installed_version=version,
+            status=RequirementStatus.SATISFIED,
+        )
+        result.python_compatible = self._check_python_version(profile.python_requires, metadata["python"])
+        if not result.python_compatible:
+            result.status = RequirementStatus.INCOMPATIBLE_PYTHON
+            result.error_message = f"Python {metadata['python']} does not satisfy {profile.python_requires}"
+        elif version is None:
+            result.status = RequirementStatus.MISSING
+            result.error_message = f"Package '{package.distribution}' is not installed"
+        elif not self._check_version_match(version, package.version_specifier):
+            result.status = RequirementStatus.INCOMPATIBLE_VERSION
+            result.error_message = f"Installed version {version} does not match {package.version_specifier}"
+        elif not importable:
+            result.status = RequirementStatus.BROKEN_IMPORT
+            result.error_message = f"Import '{package.import_name}' not found"
+        return result
 
     def _resolve_package(
         self,
@@ -215,12 +270,12 @@ class DependencyResolver:
 
         return result
 
-    def _check_python_version(self, python_requires: str) -> bool:
+    def _check_python_version(self, python_requires: str, python_version: str | None = None) -> bool:
         """Check if current Python version satisfies the requirement."""
         if not python_requires:
             return True
 
-        current = sys.version_info
+        current = tuple(map(int, python_version.split("."))) if python_version else tuple(sys.version_info[:3])
         # Simple parsing for common specifiers like ">=3.11,<3.13"
         for spec in python_requires.split(","):
             spec = spec.strip()
@@ -260,7 +315,7 @@ class DependencyResolver:
             for spec in specifier.split(","):
                 spec = spec.strip()
                 if spec.startswith("=="):
-                    required = tuple(int(x) for x in spec[2:].strip().split("."))
+                    required = tuple(int(x) for x in spec[2:].strip().removesuffix(".*").split("."))
                     if installed_parts[:len(required)] != required:
                         return False
                 elif spec.startswith(">="):

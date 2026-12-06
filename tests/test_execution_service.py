@@ -680,7 +680,6 @@ class TestOperationRegistry:
     @pytest.mark.parametrize(
         "operation",
         [
-            "combat_harmonization",
             "linear_mixed_effects_glm",
             "nuisance_glm",
             "site_covariate_glm",
@@ -1260,7 +1259,11 @@ class TestDagBranchIsolation:
                 super().__init__()
                 self.glm_raw = None
 
-            def to_optical_density(self, _raw):
+            def read_run(self, _path):
+                return "recorded-raw"
+
+            def to_optical_density(self, raw):
+                assert raw == "recorded-raw"
                 return "optical-density"
 
             def fit_first_level_glm(self, raw, design_matrix, **kwargs):
@@ -1293,7 +1296,7 @@ class TestDagBranchIsolation:
             "edges": [
                 {"source": "dataset", "target": "design"},
                 {"source": "dataset", "target": "read"},
-                {"source": "read", "target": "od"},
+                {"source": "read", "source_handle": "raw_data", "target": "od", "target_handle": "raw_data"},
                 {"source": "design", "target": "glm"},
                 {"source": "od", "target": "glm"},
             ],
@@ -2036,7 +2039,7 @@ class TestGroupScopeExecution:
         assert projection_result.output_handles["type"] == "NirsspmSurfaceProjection"
         assert projection_result.output_handles["rows"] == 1
         assert projection_result.output_handles["validation"]["max_distance_mm"] == 0
-        assert (tmp_path / "derivatives" / "localization" / "G1_nirsspm_surface_projection.csv").exists()
+        assert Path(projection_result.output_handles["projection_csv"]).is_file()
         manifest = json.loads((tmp_path / "logs" / "artifact_manifest.json").read_text(encoding="utf-8"))
         assert any(item["artifact_type"] == "NirsspmSurfaceProjection" for item in manifest["artifacts"])
 
@@ -2281,7 +2284,8 @@ class TestGroupSummary:
     def test_generate_channel_group_summary_without_roi(self, tmp_path):
         from fnirs_flow.execution.service import RunExecutionResult
 
-        result = ExecutionService()._generate_group_summary(
+        service = ExecutionService()
+        result = service._generate_group_summary(
             [
                 RunExecutionResult(
                     run_id="sub-01_task-test",
@@ -2301,6 +2305,11 @@ class TestGroupSummary:
         with result.open(encoding="utf-8") as stream:
             rows = list(csv.DictReader(stream))
         assert rows[0]["mean_beta"] == "3.0"
+        artifacts = {artifact["type"]: artifact for artifact in service._collect_group_result_artifacts(tmp_path)}
+        for artifact_type, extension in (("ChannelGroupSummaryTable", ".csv"), ("ChannelGroupSummaryJson", ".json")):
+            artifact = artifacts[artifact_type]
+            assert artifact["uri"] == f"project://outputs/derivatives/group/channel_group_summary{extension}"
+            assert artifact["checksum"]
 
     def test_channel_group_summary_does_not_count_runs_as_subjects(self, tmp_path):
         from fnirs_flow.execution.service import RunExecutionResult
@@ -2508,7 +2517,7 @@ class TestGroupSummary:
             group_config={
                 "design_type": "full_factorial",
                 "factors": ["group", "sex"],
-                "covariance": "hc0",
+                "covariance": "ols",
                 "permutation_count": 5,
                 "cluster_inference": True,
                 "cluster_alpha": 1.0,
@@ -2523,12 +2532,13 @@ class TestGroupSummary:
         spec = json.loads((group_dir / "group_design_spec.json").read_text(encoding="utf-8"))
         assert spec["design_type"] == "full_factorial"
         assert spec["factors"] == ["group", "sex"]
-        assert spec["covariance"] == "hc0"
+        assert spec["covariance"] == "ols"
         assert spec["permutation_count"] == 5
         assert spec["cluster_inference"]
         with (group_dir / "multiple_comparison_results.csv").open(encoding="utf-8") as stream:
             rows = list(csv.DictReader(stream))
-        assert rows[0]["covariance"] == "hc0"
+        assert rows[0]["covariance"] == "ols"
+        assert rows[0]["permutation_method"] == "freedman_lane_ols"
         assert rows[0]["permutation_count"] == "5"
         assert (group_dir / "sensitivity_analysis_results.csv").exists()
         assert (group_dir / "cluster_inference_results.csv").exists()

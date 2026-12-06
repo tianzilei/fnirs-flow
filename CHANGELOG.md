@@ -1,6 +1,36 @@
 # Changelog
 
-## [Unreleased] - 2026-10-20
+## [Unreleased] - 2026-12-06
+
+### Public source sync - 2026-12-06
+
+- Add guided task setup, recording preflight, recoverable submission, and
+  verification of the formal run export.
+- Add project-scoped SNIRF preprocessing reuse and isolated backend workers
+  for supported scientific profiles.
+- Split execution, CLI, and WebUI internals while retaining the existing Flow
+  and DAG entry points. Bundle example flows and registry templates in the wheel.
+- Exercise dataset discovery with local fixtures so the default test suite
+  can run without downloading the MNE sample.
+- Exclude audit-only tests that require private scope inventories and refresh
+  the OpenAPI snapshot, generated WebUI types, and bundled frontend.
+
+The package version remains 1.3.0. Existing Flow saves continue to use the
+ETag migration described below.
+
+#### Validation for this sync
+
+- Python 3.12.14 with MNE 1.12.1 and NumPy 1.26.4 passed 2,633 tests with
+  64 skips for optional dependencies and external data or reference fixtures.
+- Ruff, the generated OpenAPI and TypeScript contract check, release-version
+  consistency, and the direct dependency license and notice check passed.
+- All 41 WebUI unit tests and the development and production builds passed.
+  Chromium passed 16 end-to-end tests with one opt-in external-data test skipped.
+- Wheel and sdist content checks and the isolated wheel CLI and API smoke
+  checks passed.
+- Firefox and WebKit were unavailable in the browser versions pinned by this
+  snapshot. Other Python versions, separate optional backend environments,
+  and vulnerability audits were outside this validation run.
 
 ### Reference compatibility updates
 

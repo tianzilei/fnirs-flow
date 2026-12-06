@@ -1,5 +1,6 @@
 """Scientific invariants and executable port routing for acquisition atoms."""
 
+import hashlib
 import json
 from dataclasses import replace
 
@@ -67,6 +68,17 @@ def test_validity_and_pair_selection_preserve_time_and_ids(signal):
         select(replace(corrected, metadata={"source_sha256": "other"}), report=check)
     with pytest.raises(ValueError, match="SELECTION_EMPTY"):
         select(corrected, exclude_channels=[1, 2])
+
+
+def test_validity_serializes_missing_wavelength_and_rejects_concentrations(signal):
+    corrected = dark_correct(signal)
+    monochromator_failure = corrected.data.astype(float)
+    monochromator_failure[:, 1, 0] = np.nan
+    result = validity(replace(corrected, data=monochromator_failure))
+    assert result["minimum"][1][0] is None and not result["keep_pairs"][1]
+    json.dumps(result, allow_nan=False)
+    with pytest.raises(ValueError, match="INTENSITY_REQUIRED"):
+        validity(native_hb(corrected))
 
 
 def test_native_contract_retains_pathlength_and_rejects_processed_input(signal):
@@ -194,6 +206,11 @@ def test_compiled_acquisition_dag_runs_without_loading_mne(tmp_path, monkeypatch
     assert result.status == "completed", [(a.atom_id, a.error) for a in result.atom_results]
     assert len(result.atom_results) == len(ids)
     assert all(a.artifacts for a in result.atom_results)
+    for atom in result.atom_results:
+        for artifact in atom.artifacts:
+            file = tmp_path / "output" / artifact["relative_path"]
+            assert artifact["atom_id"] == atom.atom_id
+            assert hashlib.sha256(file.read_bytes()).hexdigest() == artifact["checksum"]
     assert list((tmp_path / "output").rglob("*.snirf"))
     assert list((tmp_path / "output").rglob("nirs_data.mat"))
     assert not any("ADC" in p.name for p in (tmp_path / "output").rglob("*.json"))
@@ -263,6 +280,14 @@ def test_compiled_standard_dag_resolves_geometry_and_pathlength_fan_in(tmp_path,
         result,
     )
     assert result.status == "completed", [(a.atom_id, a.error) for a in result.atom_results]
+    for atom_id in ("assign_probe_geometry", "resolve_pathlength_factors"):
+        node = compiled.execution_dag.atom_map()[atom_id]
+        assert node.template_id == atom_id and len(node.template_definition_sha256) == 64
+        receipt = next(atom for atom in result.atom_results if atom.atom_id == atom_id)
+        assert receipt.artifacts
+        for artifact in receipt.artifacts:
+            file = tmp_path / "output" / artifact["relative_path"]
+            assert hashlib.sha256(file.read_bytes()).hexdigest() == artifact["checksum"]
     metadata = json.loads(next((tmp_path / "output").rglob("hb_metadata.json")).read_text())
     assert metadata["unit"] == "mol/L"
     assert metadata["provenance"]["pathlength"]["source"] == "synthetic fixture"

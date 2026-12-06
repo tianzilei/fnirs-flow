@@ -1,3 +1,4 @@
+import { useExecutionProgress } from '../features/execution/useExecutionProgress';
 import { useEffect, useCallback, useState } from 'react';
 import { Outlet, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useShallow } from 'zustand/react/shallow';
@@ -60,7 +61,7 @@ export function AppShell() {
   const validate = useStore((s) => s.validate);
   const compile = useStore((s) => s.compile);
   const execute = useStore((s) => s.execute);
-  const subscribeExecutionProgress = useStore((s) => s.subscribeExecutionProgress);
+  useExecutionProgress();
   const readOnly = useStore((s) => s.importStatus?.read_only ?? false);
 
   // Auto-load project when URL has :id
@@ -83,12 +84,6 @@ export function AppShell() {
     query.addEventListener('change', handleChange);
     return () => query.removeEventListener('change', handleChange);
   }, []);
-
-  // Subscribe to SSE progress
-  useEffect(() => {
-    if (!project) return;
-    return subscribeExecutionProgress(project.id);
-  }, [project, subscribeExecutionProgress]);
 
   const getActiveNav = useCallback((): NavId => {
     const path = location.pathname;

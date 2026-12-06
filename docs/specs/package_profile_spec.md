@@ -40,9 +40,23 @@ import/export behavior, and custom executable atom quarantine rules.
 - Compiled manifests (`plan.json`, `execution_dag.json`,
   `data_manifest.json`, `reproducibility_manifest.json`)
 - Data layer (`data_registry.json`, `relink_instructions.md`)
-- Selected ActionAttempt (`run/artifact_manifest.json`,
-  `run/failure_manifest.json`)
+- Selected ActionAttempt (`action_attempt.json`, `artifact_manifest.json`,
+  `failure_manifest.json`)
 - Reports (`run_report.md`)
+
+A formal Task GLM package selected by batch run ID contains the original
+compiled inputs, execution summary, artifact and failure manifests, and
+the original channel and group tables. The archive must pass both package
+integrity and run-ownership checks. A snapshot-only export has its own
+package scope. Missing historical approval is recorded as unknown. Original
+data availability for rerunning is checked separately when relinking.
+The artifact manifest indexes both channel-level and group-level results.
+Older runs can lack a recorded group-table checksum.
+Formal exports read one committed revision and save the package outside the
+replaceable workspace, so a later project save preserves the returned path.
+The editable project may share byte-identical compiled inputs across runs.
+Formal export restores the original files and verifies their SHA-256 digests.
+Packages from inline and shared archives use the same exchange format.
 
 **Excluded**:
 

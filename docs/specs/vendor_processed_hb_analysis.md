@@ -37,6 +37,29 @@ The event and contrast tables are authoritative inputs. Unknown columns,
 duplicate identifiers, non-finite timing, missing model definitions, and
 non-estimable contrasts fail closed.
 
+## Channel identity and record-specific windows
+
+Annotation IDs and artifact-mask headers align by positive vendor channel
+number. Aliases such as `ch-1`, `ch_1`, `ch001`, `channel 1` and localized
+channel labels with the same numeric suffix identify the same channel.
+Annotation output IDs retain the recording's names, and mask
+columns follow the recording's order. Duplicate, unknown, missing or conflicting
+identities fail closed rather than falling back to column position.
+
+The population or signal table can specify `window_set_uri` (alias
+`window_set_path`), with population values taking precedence. A nonempty value
+loads a frozen window-set JSON for that recording and overrides the preset's
+static `windows`. Empty values retain the static-window behavior. An unreadable
+or invalid window set emits `WINDOW_SET_INVALID` at stage `window_qc`, excludes
+that record, and permits the remaining batch to run.
+
+Discovery records the SHA-256 of a readable window set or retains the checksum
+declared by the selected source table. Portable archives embed the exact JSON
+for each included record under `frozen_inputs/windows/<sha256>.json` and store
+the relative path and checksum in `data_manifest.json`. The runner verifies that
+checksum before using the windows. Signal files and masks still use external
+data bindings.
+
 ## Generic design models
 
 The default experimental preset provides three reusable model structures:
@@ -50,6 +73,15 @@ The default experimental preset provides three reusable model structures:
 Condition labels and event counts come from the frozen event table. No model
 assumes a study-specific label sequence. Contrast definitions bind by model ID
 and regressor name, never by column position.
+
+## Low-order drift regressors
+
+A frozen preset may set `design_models.drift_order` (integer 0-10, default 0).
+The condition, FIR and event-order designs then append `drift_1..drift_k`
+polynomials of the centred, record-scaled time axis before the constant term.
+Nonzero orders are included in the design hash. Order `0` preserves the
+historical matrix and design hash. Drift terms are auxiliary nuisance
+regressors and must not be used in contrasts.
 
 ## Statistical and release constraints
 

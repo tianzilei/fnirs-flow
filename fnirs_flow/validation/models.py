@@ -4,29 +4,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
-
-class RiskItem(BaseModel):
-    risk_id: str
-    rule_id: str = ""
-    code: str = Field(
-        default="",
-        description="Typed error code for filtering",
-    )
-    severity: str = Field(pattern="^(low|medium|high|fatal)$")
-    domain: str = Field(
-        pattern=(
-            "^(schema|graph|adapter|security|qc|design|analysis|reproducibility|reporting|harmonization|multi_site)$"
-        )
-    )
-    affected_object: str = ""
-    subject: str = ""
-    session: str = ""
-    run: str = ""
-    message: str
-    rationale: str = ""
-    suggested_action: str = ""
-    evidence_ids: list[str] = Field(default_factory=list)
-    status: str = Field(default="open", pattern="^(open|acknowledged|resolved|ignored)$")
+from fnirs_flow.reporting.readiness import RiskItem as RiskItem
 
 
 class ReadinessCheck(BaseModel):
