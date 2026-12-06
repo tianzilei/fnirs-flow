@@ -148,10 +148,11 @@ class InclusionAuditor:
             if field.required:
                 completeness = result.field_completeness.get(field.field_id, 0.0)
                 if completeness < 1.0:
+                    count = field_counts.get(field.field_id, 0)
                     for subject in subjects:
                         if field.field_id not in subject.fields or subject.fields[field.field_id] is None:
                             subjects_with_any_missing.add(subject.subject_id)
-                    missing = int((1.0 - completeness) * n)
+                    missing = n - count
                     result.risks.append(
                         RiskItem(
                             risk_id=f"inclusion-missing-{field.field_id}",
