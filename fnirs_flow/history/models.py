@@ -76,6 +76,7 @@ class HistoryState(BaseModel):
     """The persisted state of the design history."""
 
     schema_version: str = "1.0.0"
+    revision: int = 0
     head: HeadRef = Field(default_factory=HeadRef)
     refs: RefsState = Field(default_factory=RefsState)
 

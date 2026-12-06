@@ -16,6 +16,7 @@ from typing import Any
 
 from fnirs_flow.history.canonical import compute_commit_id, compute_object_id
 from fnirs_flow.history.errors import (
+    BranchHeadConflict,
     CommitNotFound,
     HistoryHashMismatch,
     HistoryNotInitialized,
@@ -101,7 +102,14 @@ class ZipJsonHistoryStore:
         return HistoryState.model_validate(self._read_json(path))
 
     def save_state(self, state: HistoryState) -> None:
-        self._write_json(self._state_path(), state.model_dump())
+        current = self.get_state()
+        if int(current.revision) != int(state.revision):
+            raise BranchHeadConflict(
+                "History state changed concurrently; reload before saving"
+            )
+        updated = state.model_copy(deep=True)
+        updated.revision = int(state.revision) + 1
+        self._write_json(self._state_path(), updated.model_dump())
 
     def get_object(self, object_id: str) -> DesignObject:
         path = self._object_path(object_id)
