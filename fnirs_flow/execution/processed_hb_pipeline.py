@@ -60,33 +60,60 @@ def _load_manifest(compiled_dir: str | Path) -> DataManifest:
     return DataManifest.model_validate_json(path.read_text(encoding="utf-8"))
 
 
+def _resolve_within(root: Path, relative: str, *, allow_basename: bool = False) -> Path | None:
+    """Resolve *relative* under *root*, rejecting absolute or escaping paths.
+
+    ``allow_basename`` is only used for an explicitly bound external data root:
+    vendor packages publish frozen inputs as ``frozen_inputs/<name>`` while the
+    bound root may store them flat. The exact relative path always wins.
+    """
+    base = root.resolve()
+    candidate = (base / relative).resolve()
+    if candidate.is_relative_to(base) and candidate.exists():
+        return candidate
+    if allow_basename:
+        name = Path(relative).name
+        if name != relative:
+            candidate = (base / name).resolve()
+            if candidate.is_relative_to(base) and candidate.exists():
+                return candidate
+    return None
+
+
 def _resolve(value: str, data_root: str | Path | None) -> Path:
+    if value.startswith("external-data://"):
+        if not data_root:
+            raise FileNotFoundError(value)
+        remainder = value[len("external-data://"):]
+        dataset_id, _, relative = remainder.partition("/")
+        if not dataset_id or not relative:
+            raise FileNotFoundError(value)
+        candidate = _resolve_within(Path(data_root), relative, allow_basename=True)
+        if candidate is not None:
+            return candidate
+        raise FileNotFoundError(value)
     path = Path(value)
     if path.is_file():
         return path
     if data_root:
-        relative = value.split("external-data://", 1)[-1]
-        if "/" in relative and value.startswith("external-data://"):
-            relative = relative.split("/", 1)[1]
-        candidate = Path(data_root) / relative
-        if candidate.exists():
+        candidate = _resolve_within(Path(data_root), value, allow_basename=True)
+        if candidate is not None:
             return candidate
     raise FileNotFoundError(value)
 
 
 def _resolve_manifest_artifact(value: str, compiled_dir: Path, data_root: str | Path | None) -> Path:
     path = Path(value)
-    if path.exists():
-        return path
+    if path.is_absolute():
+        if path.exists():
+            return path
+        raise FileNotFoundError(value)
     for root in (compiled_dir, compiled_dir.parent, Path(data_root) if data_root else None):
         if root is None:
             continue
-        candidate = root / value
-        if candidate.exists():
+        candidate = _resolve_within(root, value)
+        if candidate is not None:
             return candidate
-        basename_candidate = root / Path(value).name
-        if basename_candidate.exists():
-            return basename_candidate
     return _resolve(value, data_root)
 
 

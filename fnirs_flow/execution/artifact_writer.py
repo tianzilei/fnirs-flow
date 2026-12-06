@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import io
 import json
 import math
+import os
+import tempfile
+from numbers import Real
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -50,6 +54,40 @@ def path_artifact_summary(
     }
 
 
+def _non_finite_paths(value: Any, prefix: str = "") -> list[str]:
+    """Return paths of non-finite numeric values, including nested containers."""
+    if isinstance(value, bool) or value is None or isinstance(value, str):
+        return []
+    if isinstance(value, Real):
+        return [] if math.isfinite(float(value)) else [prefix or "<value>"]
+    if isinstance(value, dict):
+        found: list[str] = []
+        for key, item in value.items():
+            child = f"{prefix}.{key}" if prefix else str(key)
+            found.extend(_non_finite_paths(item, child))
+        return found
+    if isinstance(value, (list, tuple)):
+        found = []
+        for index, item in enumerate(value):
+            found.extend(_non_finite_paths(item, f"{prefix}[{index}]"))
+        return found
+    return []
+
+
+def _write_text_atomic(path: Path, text: str) -> None:
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8", newline="") as stream:
+            stream.write(text)
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
+
+
 def write_run_result_tables(run_result: RunResultLike, outdir: Path) -> None:
     """Persist finite channel and ROI tables for one completed run."""
     for kind, rows in (("channel", run_result.channel_results), ("roi", run_result.roi_results)):
@@ -57,19 +95,27 @@ def write_run_result_tables(run_result: RunResultLike, outdir: Path) -> None:
             continue
         for row_index, row in enumerate(rows):
             for key, value in row.items():
-                if isinstance(value, float) and not math.isfinite(value):
-                    raise ValueError(f"Non-finite {kind} result at row {row_index}, field '{key}'")
+                bad_paths = _non_finite_paths(value)
+                if bad_paths:
+                    raise ValueError(
+                        f"Non-finite {kind} result at row {row_index}, field '{key}' ({bad_paths[0]})"
+                    )
         result_dir = outdir / "derivatives" / kind
         result_dir.mkdir(parents=True, exist_ok=True)
         stem = f"{run_result.run_id}_{kind}_results"
         json_path = result_dir / f"{stem}.json"
         csv_path = result_dir / f"{stem}.csv"
-        json_path.write_text(json.dumps(rows, indent=2), encoding="utf-8")
         fieldnames = list(dict.fromkeys(key for row in rows for key in row))
-        with csv_path.open("w", newline="", encoding="utf-8") as stream:
-            writer = csv.DictWriter(stream, fieldnames=fieldnames)
-            writer.writeheader()
-            writer.writerows(rows)
+        buffer = io.StringIO()
+        writer = csv.DictWriter(buffer, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
+        _write_text_atomic(json_path, json.dumps(rows, indent=2, allow_nan=False))
+        try:
+            _write_text_atomic(csv_path, buffer.getvalue())
+        except BaseException:
+            json_path.unlink(missing_ok=True)
+            raise
         for path in (json_path, csv_path):
             source_atom_ids = sorted({str(row.get("source_atom_id", "")) for row in rows if row.get("source_atom_id")})
             artifact = path_artifact_summary(
