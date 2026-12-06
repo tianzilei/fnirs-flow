@@ -580,10 +580,12 @@ def cbsi_motion_correction(
     corrected_hbr = np.zeros_like(hbr)
 
     for ch in range(n_channels):
-        # CBSI correction
-        alpha = np.std(hbo[ch, :]) / np.std(hbr[ch, :]) if np.std(hbr[ch, :]) > 0 else 1.0
-        corrected_hbo[ch, :] = (hbo[ch, :] + alpha * hbr[ch, :]) / 2
-        corrected_hbr[ch, :] = (hbo[ch, :] - alpha * hbr[ch, :]) / 2
+        # CBSI (Cui et al. 2010): remove the negatively correlated HbR
+        # component from HbO, then reconstruct HbR from the corrected HbO.
+        hbr_std = float(np.std(hbr[ch, :]))
+        alpha = float(np.std(hbo[ch, :])) / hbr_std if hbr_std > 0 else 1.0
+        corrected_hbo[ch, :] = (hbo[ch, :] - alpha * hbr[ch, :]) / 2
+        corrected_hbr[ch, :] = -corrected_hbo[ch, :] / alpha if alpha > 0 else 0.0
 
     return corrected_hbo, corrected_hbr
 

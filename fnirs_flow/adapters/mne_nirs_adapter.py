@@ -53,6 +53,14 @@ def _copy_raw_with_data(raw: Any, new_data: np.ndarray) -> Any:
 
         info = raw.info.copy()
         new_raw = mne.io.RawArray(new_data, info, first_samp=raw.first_samp, verbose=False)
+        annotations = getattr(raw, "annotations", None)
+        if annotations is not None:
+            new_raw.set_annotations(annotations)
+        acquisition = getattr(raw, "_fnirs_flow_acquisition", None)
+        if acquisition is not None:
+            # Without the acquisition geometry, a later MBLL falls back to the
+            # default DPF instead of the flow's explicit ppf/wavelengths.
+            setattr(new_raw, "_fnirs_flow_acquisition", acquisition)
         return new_raw
     except ImportError:
         raise ImportError("MNE-Python is required. Install with: pip install fnirs-flow[mne]") from None
@@ -65,14 +73,13 @@ def _compute_raw_hash(raw: Any) -> str:
         n_channels = str(len(raw.ch_names)).encode()
         n_times = str(len(raw.times)).encode()
 
-        data = raw.get_data()
-        sample = np.concatenate([data[:, :100], data[:, -100:]]) if data.shape[1] > 200 else data
-        data_bytes = sample.tobytes()
+        data = np.ascontiguousarray(raw.get_data())
+        data_bytes = data.tobytes()
 
         combined = ch_names + n_channels + n_times + data_bytes
-        return hashlib.sha256(combined).hexdigest()[:16]
+        return hashlib.sha256(combined).hexdigest()
     except (AttributeError, ValueError, TypeError):
-        return hashlib.sha256(str(raw.ch_names).encode()).hexdigest()[:16]
+        return hashlib.sha256(str(raw.ch_names).encode()).hexdigest()
 
 
 def _artifact_type_for_raw(raw: Any) -> str:
