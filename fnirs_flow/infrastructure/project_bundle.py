@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 
 
 BUNDLE_SUFFIX = ".fnirsflow"
+WORKSPACE_STATE_FILE = ".workspace_state.json"
 BUNDLE_MANIFEST = "bundle_manifest.json"
 BUNDLE_SCHEMA_VERSION = "1.1.0"
 SUPPORTED_BUNDLE_SCHEMA_VERSIONS = {"1.0.0", BUNDLE_SCHEMA_VERSION}
@@ -67,6 +68,15 @@ class ProjectBundleManager:
         self.retained_versions = retained_versions
         for directory in (self.base_dir, self.workspace_root, self.version_root, self.temp_root):
             directory.mkdir(parents=True, exist_ok=True)
+
+    def _write_workspace_state(self, workspace: Path, revision: int) -> None:
+        """Record that this workspace is a complete extraction, not a stub."""
+        try:
+            (workspace / WORKSPACE_STATE_FILE).write_text(
+                json.dumps({"revision": revision}), encoding="utf-8"
+            )
+        except OSError:
+            pass
 
     def bundle_path(self, project_id: str) -> Path:
         return self.base_dir / f"{validate_project_id(project_id)}{BUNDLE_SUFFIX}"
@@ -222,6 +232,13 @@ class ProjectBundleManager:
             raise ProjectBundleError(f"Managed workspace has no project.json: {project_id}")
 
         bundle = self.bundle_path(project_id)
+        if bundle.exists() and not (workspace / WORKSPACE_STATE_FILE).is_file():
+            # The disposable workspace was cleared or never extracted. Restore
+            # its tracked members from the canonical bundle, keeping the
+            # metadata that the caller just wrote, instead of saving a stub.
+            metadata_payload = metadata_path.read_bytes()
+            self._extract_bundle(bundle, project_id)
+            metadata_path.write_bytes(metadata_payload)
         previous_manifest: dict[str, Any] = {}
         bundle_was_valid = False
         if bundle.exists():
@@ -337,6 +354,7 @@ class ProjectBundleManager:
             remove_macos_metadata_paths(workspace)
             remove_macos_metadata_paths(self.base_dir)
             self._prune_versions(project_id)
+            self._write_workspace_state(workspace, revision)
             return manifest
         finally:
             temp_path.unlink(missing_ok=True)
@@ -475,7 +493,7 @@ class ProjectBundleManager:
                     shutil.copyfileobj(source, destination)
 
     def _extract_bundle(self, bundle: Path, project_id: str) -> Path:
-        self.verify(bundle, expected_project_id=project_id)
+        manifest = self.verify(bundle, expected_project_id=project_id)
         workspace = self.workspace_path(project_id)
         staging = self.workspace_root / f".x{project_id}"
         if staging.exists():
@@ -494,6 +512,7 @@ class ProjectBundleManager:
             if workspace.exists():
                 shutil.rmtree(workspace, ignore_errors=True)
             staging.replace(workspace)
+            self._write_workspace_state(workspace, int(manifest.get("revision", 0)))
             return workspace
         finally:
             if staging.exists():
@@ -628,6 +647,7 @@ class ProjectBundleManager:
             shutil.move(str(staging_dir), str(workspace))
             remove_macos_metadata_paths(workspace)
             remove_macos_metadata_paths(self.base_dir)
+            self._write_workspace_state(workspace, revision)
 
             self._prune_versions(project_id)
             return manifest

@@ -646,6 +646,12 @@ class ProjectStore:
         proj = self._projects.get(project_id)
         if proj is None:
             return None
+        if project_id not in self._materialized_projects:
+            if not self.ensure_project_loaded(project_id):
+                return None
+            proj = self._projects.get(project_id)
+            if proj is None:
+                return None
         return proj.get("pending_draft")
 
     def confirm_draft(self, project_id: str) -> dict[str, Any] | None:
