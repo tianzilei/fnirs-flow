@@ -58,7 +58,7 @@ artifacts.
 The Python package audit re-ran the full local suite on Python 3.12.14, MNE
 1.12.1, mne-nirs 0.7.3, and NumPy 1.26.4:
 
-- **1,784 passed, 6 skipped** with `FNIRS_SAMPLE_DATA_ROOT` pointing at the
+- **1,928 passed, 7 skipped** with `FNIRS_SAMPLE_DATA_ROOT` pointing at the
   local BIDS-NIRS-Tapping sample. The skips require optional
   Cedalion/PyTorch installations or external reference data.
 - Ruff lint and `ruff format --check` pass for `cli.py`, `fnirs_flow`,

@@ -201,9 +201,19 @@ python cli.py export outputs/demo --outdir outputs/demo --profile reproducibilit
 ```
 
 `manifest.json` records `size_policy` and each `excluded_members` entry with its
-source size and `user_excluded` reason. Verification and import enforce the
-declared limits; older packages retain the defaults. An 8 GiB absolute limit,
-the extracted-size limit, and compression-ratio protection still apply.
+source size and `user_excluded` reason. Verification and import treat the
+manifest as untrusted and cap each declared limit at the local defaults. For a
+package you exported with larger limits, opt in explicitly on verification or
+import (only after confirming the package source):
+
+```bash
+python cli.py verify-package package.fnirsflow.zip --allow-large-package
+python cli.py import-package package.fnirsflow.zip --outdir outputs/imported --allow-large-package
+```
+
+The exporter's own post-write self-check keeps the declared limits. An 8 GiB
+absolute limit, the extracted-size limit, duplicate-path checks, file-count
+limits, and compression-ratio protection still apply even with the opt-in.
 CSV and TSV local path cells become portable project or external-data URIs;
 `portable_path_rewrites.csv` records each change using a hash and basename.
 

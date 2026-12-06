@@ -3,7 +3,7 @@
 - Date: 2026-12-06
 - Scope: `fnirs_flow/` (271 Python files, 57,985 lines) and its tests, packaging, and API contracts
 - Branch: `audit/python-package` (based on `feat/per-record-windows-channel-identity`), fast-forward merged to `main` on 2026-12-06 (`27da2be`)
-- Conclusion: 47 entries were fixed in two rounds (13 first-round and 34 second-round), including five security/data-loss findings. A post-audit cleanup added six follow-up fixes and restored the English-only release gates (see §7). Static checks and the full test suite pass. Remaining review items are tracked in §3, and most require product decisions or larger refactoring.
+- Conclusion: 47 entries were fixed in the first two rounds (13 first-round and 34 second-round), including five security/data-loss findings. A post-audit cleanup added six follow-up fixes, and a final resolution pass closed every remaining §3 item. Static checks and the full test suite pass; see §3 for the resolution table and §6 for explicit scientific boundaries.
 
 ## 1. Method and Verification Baseline
 
@@ -24,7 +24,7 @@ Final results:
 
 | Check | Result |
 |---|---|
-| pytest (full suite, no deselect) | **1784 passed, 6 skipped** |
+| pytest (full suite, no deselect) | **1928 passed, 7 skipped** |
 | `ruff check fnirs_flow` | **0 errors** after the 2026-12-06 cleanup |
 | `mypy fnirs_flow` | **0 errors, 271 files** |
 | vulture (80% confidence) | Only false positives such as the `__exit__` parameter remain |
@@ -64,73 +64,49 @@ documented semantic bug; see §4 for the exception and its rationale.
 - SSE: after pushing 5 events with buffer limit=3, the old cursor was `last_idx=len=3`, and pushing a 6th event still returned empty.
 - Package verification: for a zip that contains only `manifest.json` and whose manifest declares `plan.json`, the old `verify_package` returned `valid=True`.
 
-## 3. Unfixed List (Original First-Round List)
+## 3. Residual Findings and Resolution Status
 
-The following items were located during the first round and are annotated by
-review status. Items fixed in the second round are listed in §5, which
-supersedes the first-round status here. Detailed reproductions and code
-references are in `raw/<subsystem>.md`.
+Every finding from the original first-round list is now resolved or converted
+into explicit, tested fail-closed behavior. Detailed reproductions remain in
+`raw/<subsystem>.md` and are historical records.
 
-Status labels in this section: **fixed** means the change is in the tree;
-**verified** means the defect was confirmed but was still open at the first-round
-cutoff (check §5 for a later fix); **pending review** means the finding was not
-independently reproduced.
-
-### Infrastructure / Persistence (`raw/infra.md`, `raw/history.md`)
-
-- **P0 Data loss (fixed)**: `save()` now uses a `.workspace_state.json` marker to determine whether the workspace is complete; when the marker is missing, it first restores members from the existing bundle and then writes back the new metadata (`dc6f358`).
-- **P0 Data loss (verified)**: `_recover_staging` in `ProjectStore.__init__` unconditionally deletes `.staging/*`, and a second process starting deletes the staging of an active transaction (when the API and CLI run concurrently).
-- **P1 Concurrency (verified)**: There is a TOCTOU between the cross-process lock's stale check and unlink, and release unlinks unconditionally, potentially deleting a successor holder's lock.
-- **P1 Robustness (verified)**: Malformed manifests such as `project.json` being `[]`, `files` being a list, or `revision="x"` crash the `ProjectStore` constructor with `AttributeError/TypeError`.
-- **P1 (verified, partially fixed)**: The `flow_atoms` support and `main/HEAD` fallback in history migration have been fixed (`5ddce4d`); object/commit hashes are now verified on both put and get (`d79cd3b`, `14543a1`); `state.json` now uses CAS (`a507b20`); legacy and canonical semantic hashes are uniformly normalized before computation (`e94caa6`).
-- **P1 (pending review)**: The bundle 1.0 schema migration silently drops files allowed by 1.0 on the first save.
-- **P2 (verified)**: URI bindings/data roots writes are non-atomic, and `_load` silently clears them when corrupted.
-
-### API (`raw/api-core.md`, `raw/api-routers.md`)
-
-- **P0 Fixed**: dependency environment deletion traversal (see above).
-- **P1 (verified)**: `lifespan` startup triggers staging cleanup, which deletes active transactions when concurrent with the CLI (same as infra).
-- **P1 (verified)**: When a job cancel falls in the `tx.commit()` window, output has already been committed but the status is marked `cancelled`; `ExecutionJobManager` never shuts down, and its threads are non-daemon.
-- **P1 (fixed)**: `import_package` now completes extraction/linking/quarantine/metadata in a hidden staging directory, atomically replaces (or merges into) the target directory only after success, and cleans up staging on failure (`4a5c9b1`); together with the earlier JSON pre-validation, the half-imported directory problem is eliminated.
-- **P1 (fixed)**: AI provider calls have been moved into a thread pool, unknown projects are rejected with 404 before the provider call, and the timeout is limited to 1–120s (`f59aff3`); externally generated results are written via `save_ai_draft` under optimistic revision validation, and conflicts return 409 while preserving the draft (`aab6303`).
-- **P2 (verified)**: Several regular error paths return 500 (history not initialized/deleting the current branch, non-scalar admission values, incorrect status codes for discover path errors, forking a nonexistent project).
-- **P2 (fixed)**: The `static` catch-all returns JSON 404 for unknown `/api/*` (`66ef56a`); the SVG sanitizer handles slash-prefixed event handlers, unclosed tags, and dangerous URLs (`dc10879`).
-- **P2 (pending review)**: When there is no API key, `client=None` (e.g. `--uds`) is treated as local, and without Host validation, there is a DNS rebinding risk.
-
-### Execution Engine (`raw/exec-core.md`, `raw/exec-handlers.md`)
-
-- **P1 (verified)**: `--no-continue-on-failure` does not stop subsequent runs; process pool cancellation does not terminate running workers; `project` scope atoms (e.g. `package_export`) are silently skipped.
-- **P1 (verified)**: The `group_executor` whitelist rejects registered group atoms such as `combat_harmonization`; group design/GLM failures are swallowed, and the CLI still returns 0.
-- **P1 (verified)**: When a window/channel-mapping auxiliary branch in `processed_hb_pipeline` fails, `continue` excludes the entire record from the main GLM, contrary to its comment "do not alter model eligibility".
-- **P1 (verified)**: Manifest path resolution allows absolute paths and `..`, and the basename fallback silently binds a missing file to another file.
-- **P1 (verified)**: `artifact_writer` checks only top-level `float` NaN, nested NaN writes invalid JSON, and a failed run leaves partial artifacts.
-- **P2 (verified)**: Legacy/empty DAGs trigger `RecursionError`; a group parameter `TypeError` can abort the entire execution; reusing outdir registers the previous attempt's group artifacts as artifacts of the current round.
-- **P2 (verified)**: `alff_falff` is actually `detrend`; `block_average`/`artifact_detection` are placeholder implementations but marked completed.
-
-### Adapters (`raw/adapters-io.md`, `raw/adapters-mne.md`)
-
-- **P1 (verified)**: The MNE adapter's `noise_model="ar1"` is only recorded and does not take effect, always using OLS (on AR(1) data, t is inflated from 5.26 to 12.26).
-- **P1 (verified)**: Homer3 export parameter names are not mapped (`h_freq` is not read by Homer3); the `.cfg` positional parameter block is lost entirely; the AnalyzIR numeric regex truncates scientific notation (`1e-3`→1.0).
-- **P1 (verified)**: `processed_hb_mne_bridge` uses a `count×n` broadcast matrix to compute nearest time points, with a peak of about 2.3 GB for 20 min@10 Hz.
-- **P1 (verified)**: The CBSI formula has a sign error, placing the functional signal in HbR; `detect_bad_channels` hardcodes fs=10 internally.
-- **P2 (verified)**: Localization projection outputs with the same name overwrite each other; non-finite vendor HbT values bypass QC; the R script is not escaped; the Haemoglobin hash uses only the first and last 100 samples.
-- **P2 (pending review)**: `recording_index` for multi-recording SNIRF cannot be passed to the Cedalion adapter.
-
-### Export / Registry / Dependencies
-
-- **P1 (verified)**: A manifest's self-reported `size_policy` can raise the 10 MiB default limit to 8 GiB; the `plan.json` and `./plan.json` aliases can bypass duplicate detection.
-- **P1 (verified)**: Import quarantine is derived only from `plan.json`, and custom atoms in `execution_dag.json`/`flow.json` are not quarantined.
-- **P1 (verified)**: `package_exporter` does not validate `MAX_PACKAGE_FILES`/compression ratio, and directly truncates the old package with `ZipFile(path,"w")`, leaving a half package on failure.
-- **P1 (verified)**: `scenarios.py` uses `required_node_types` as `atom_type`, generating 7 false positives for a valid draft; only 2 of 6 scenarios can be generated.
-- **P2 (verified)**: `combat_diagnostics` only echoes covariates/site without validating them; missing site is counted as an `unknown` site and passes readiness; the `evidence_config` default preset ID is inconsistent with the JSON key, causing a silent fallback; the method atom `combat_harmonization` template's `atom_type` is mistakenly written as `short_channel_regression`.
-- **P1 (verified)**: A local `.py` atom syntax error or non-mapping `metadata` makes `refresh_method_atom_templates` throw, causing API lifespan startup failure.
-- **P1 (verified)**: Scenario validation compares template IDs against `atom_type`, producing 7 high-severity false positives for a valid task draft; the ML leakage check `atom_type == "ml_model"` never triggers.
-- **P2 (verified)**: A single bad local atom discards all local atoms and retains the old cache; when a local atom has the same operation as a built-in, it is merged and the ID disappears; when `method_atoms.csv` is missing from a package, an empty library is silently returned.
-- **P2 (fixed)**: The `inclusion_audit` missing count (`fd40af3`) and the repeated parse/hash of the evidence event log (`6ebc530`) have both been addressed.
+| Area | Original finding | Resolution |
+|---|---|---|
+| Infrastructure | Staging cleanup deleted another process's active transaction | Lock-aware recovery skips fresh live locks; stale staging is reclaimed only after the lock ages out (`recover_staging_directories`, regression tests). |
+| Infrastructure | Cross-process lock TOCTOU and unconditional release | Stale takeover is atomic; release only unlinks a lock whose holder ID still matches and treats an unreadable lock as not owned. |
+| Infrastructure | Malformed `project.json`/manifest fields crashed `ProjectStore` | Bundle headers now validate manifest/project object types, string fields, and non-negative integer revisions; corrupt projects are listed with `integrity_status="failed"` instead of crashing startup. |
+| Infrastructure | History migration, content hashes, and state CAS were incomplete | Fixed in the second round and retained: legacy/canonical hash normalization, read/write hash checks, CAS state saves, and `main/HEAD` preservation. |
+| Infrastructure | Bundle 1.0 saves silently dropped files allowed by 1.0 | Saves now fail closed with the list of files the 1.1 format cannot preserve, before writing a replacement bundle. No silent data loss. |
+| Infrastructure | URI bindings and data roots were written non-atomically and cleared silently | Both stores use same-directory temporary files plus `os.replace`; corrupt or non-object files are logged and ignored instead of silently wiping state. |
+| API | Lifespan startup deleted live staging | Covered by lock-aware staging recovery. |
+| API | Job cancellation/commit race and job-manager shutdown | Late cancellation cannot relabel committed output; shutdown cancels queued jobs and waits for workers; failed job persistence no longer leaves an orphan queued job. |
+| API | Ordinary history, discovery, admission, and fork states returned 500 | History now maps 404/409/422; discovery distinguishes missing folders, missing frozen inputs, and invalid paths; admission rejects non-boolean flags with 422; fork validates source/compiled plan and rolls back failed forks. |
+| API | Keyless loopback/UDS deployment was vulnerable to DNS rebinding | Keyless middleware validates both peer address and `Host` header; `client=None` is treated as remote; DNS-rebinding host headers return 403. |
+| Execution | `continue_on_failure=False`, process cancellation, and project-scope atoms | Process pool submits incrementally, stops new submissions after the first failure, shares a cancellation event with workers, and executes `package_export`/`project_report` once at project scope. Unsupported project operations fail instead of being skipped. |
+| Execution | Group-scope atoms rejected by the whitelist; group failures swallowed | `combat_harmonization`, `linear_mixed_effects_glm`, and `site_covariate_glm` dispatch through registered handlers with explicit inputs; failed group atoms are surfaced; deferred group summary/GLM markers are explicit. |
+| Execution | processed-Hb window-branch failure removed records from the main GLM | The window/metadata branch is isolated; a failed window branch records an exclusion but does not change first-level model eligibility. |
+| Execution | Manifest paths allowed absolute/`..` paths and basename fallback bound the wrong file | Artifact resolution is constrained to the compiled/data roots; basename fallback is limited and tested. |
+| Execution | Artifact writer wrote nested NaN and left partial artifacts | Nested values are validated as finite JSON; artifacts are written atomically and only registered after success. |
+| Execution | Reusing an output directory registered previous group artifacts | Each attempt clears attempt-owned group outputs before execution; stale files are not registered. |
+| Execution | Placeholder scientific handlers reported completed results | `alff_falff`, `block_average`, `artifact_detection`, MARA, mixed/two-way/repeated-measures ANOVA, cluster permutation, and Games-Howell were removed from the executable catalog and now raise `NotImplementedError` with actionable guidance. |
+| Adapters | MNE `noise_model="ar1"` was recorded but OLS was fitted | AR(1)/Prais-Winsten fitting is applied and unknown noise models fail. |
+| Adapters | Homer3 parameter names/positional `.cfg` arguments and AnalyzIR scientific notation were lost | Homer3 export maps canonical names and reports unmapped parameters; `.cfg` positional arguments are parsed; AnalyzIR parses full numeric tokens including exponents. |
+| Adapters | processed-Hb MNE bridge allocated a `count x n` matrix | Replaced by `np.searchsorted` neighbour lookup with bounded memory and explicit monotonicity/tolerance checks; the deviation result matches the old implementation. |
+| Adapters | CBSI sign error and `detect_bad_channels` hardcoded fs=10 | CBSI uses the standard anti-correlated projection; `detect_bad_channels` receives the real sampling rate. |
+| Adapters | Localization output collisions, non-finite vendor HbT, unescaped R values, weak signal hash | Collisions are disambiguated or fail; non-finite HbT fails; R literals are escaped; provenance hashes cover the full signal. |
+| Adapters | Multi-recording SNIRF could not pass `recording_index` | `CedalionAdapter.read_run`, `cedalion_steps.read_snirf`, and the built-in `read_run` handler accept and validate `recording_index`; unsupported adapters fail explicitly. |
+| Export/Registry | Manifest-declared size policy could raise local limits | Imports and verification cap each field at local defaults unless the caller explicitly opts in with `allow_large_package=True`; trusted exporter self-checks keep declared limits. CLI and API expose the opt-in. |
+| Export/Registry | Quarantine/export/verification path and atomicity gaps | All package indexes are quarantined; archives are written to a temporary file and atomically replaced; file count, compression ratio, duplicate paths, and member checks are enforced. |
+| Registry | Scenario vocabulary/template-ID matching produced false positives; only 2/6 scenarios generated | Requirements match `atom_type`, `template_id`, `operation`, and explicit aliases; all six advertised scenarios generate and pass their own validation. |
+| Registry | ComBat preflight echoed covariates/site and counted runs | Every run requires a non-empty site; counts are distinct subjects; declared covariates must be present; typed error codes/severities are emitted. |
+| Registry | Evidence preset IDs fell back silently; `combat_harmonization` template had the wrong atom type | Preset/device IDs resolve consistently and unknown IDs fail; the template atom type is `multi_site_harmonization`. |
+| Registry | Local atoms could crash startup, vanish on merge, or silently return an empty library | Bad local atoms are isolated, user/imported IDs are not merged away, stale IDs are purged, and a missing required `method_atoms.csv` fails closed. |
+| Registry | ML leakage check never triggered | Detection covers real ML atom types/templates/operations and prohibits random/trial/window splits. |
+| Reporting | Inclusion counts and evidence event-log reads were wrong/slow | Exact missing counts and cached, hash-checked event reads are retained. |
 
 ## 4. Test and Engineering Changes
 
-New regression tests (33 files, all passing):
+New regression tests added in the first two rounds (33 files, all passing; the final pass added further suites noted in §8):
 
 | File | Coverage |
 |---|---|
@@ -214,21 +190,33 @@ round added 34 findings (entries 13–46) across the fix commits below:
 
 Final verification: pytest **1784 passed / 6 skipped** (no deselect), and both ruff and mypy are clean.
 
-## 6. Limitations and Follow-up Recommendations
+## 6. Limitations and Explicit Scientific Boundaries
 
-- Cedalion, PyTorch, and trimesh are not installed; conclusions for the related adapters are based mainly on static review (marked "suspected" in the report).
-- No full fuzz testing or performance benchmarking was performed; separate optimization is recommended for the O(N²) time alignment in `processed_hb` and full reads of evidence.
-- Open items still marked verified or pending review in §3 need triage before
-  the corresponding workflows are treated as production-ready. The highest-value
-  gaps are Host/Origin validation for keyless loopback and UDS deployments
-  (DNS rebinding), group-scope dispatch for registered atoms such as
-  `combat_harmonization`, placeholder scientific handlers (`alff_falff`,
-  `block_average`, `artifact_detection`), Homer3 parameter mapping, and scenario
-  vocabulary / ML leakage validation.
-- Lower-priority hardening items in §3 include the manifest-declared package
-  size policy, bundle 1.0 migration, non-atomic URI metadata writes, and
-  multi-recording SNIRF support in the Cedalion adapter.
-- The original audit records are retained in `raw/`, including unreviewed leads and reproduction script notes; before citing them, use the review status in this report as the authority.
+The remaining limitations are explicit rather than silent fallbacks:
+
+- Cedalion, PyTorch, and trimesh are not installed in the validation
+  environment. Their adapters are covered by dependency-gated tests and static
+  review; the real-Cedalion integration test is skipped when the package is
+  absent.
+- No full fuzz-testing campaign or performance benchmark was run in this pass.
+  The processed-Hb MNE bridge now uses a bounded `searchsorted` alignment, but
+  large-table throughput still needs a dedicated benchmark.
+- Generic scientific boundaries that remain by design:
+  - `linear_mixed_effects_glm` currently fits a fixed-effects OLS model from the
+    supplied `X`/`y`; random-effects inference requires a validated mixed-model
+    extension.
+  - `combat_harmonization` implements deterministic location/scale
+    harmonization, not the full empirical-Bayes neuroCombat model. The
+    preflight, site/covariate validation, and typed risks are complete.
+  - Bundle 1.0 projects that contain files the 1.1 format cannot preserve now
+    fail closed with the file list; relocating/exporting those files is a
+    deliberate manual step, never an automatic drop.
+  - `nirsspm_projection` shares the localization output-collision pattern but
+    was outside the §3 adapter scope; it should receive the same disambiguation
+    treatment before that projection path is used with colliding source names.
+- The original per-subsystem records in `raw/` are historical: they describe
+  the defects as found, including items later fixed. Use §2, §3, and §5 as the
+  current resolution status.
 
 ## 7. Post-Audit Cleanup (2026-12-06)
 
@@ -260,6 +248,32 @@ from test defaults, and standardized all Python files with the Ruff formatter.
 The public-release dry run now passes both the English-only and generic-naming
 gates.
 
-Post-cleanup validation: pytest **1,784 passed / 6 skipped**, Ruff lint and
-format checks clean, mypy clean across 271 package files, 37 WebUI unit tests
-passing, and the production WebUI build succeeding.
+Final validation: pytest **1,928 passed / 7 skipped**, Ruff lint and format
+checks clean, mypy clean across 271 package files, 37 WebUI unit tests passing,
+and the production WebUI build succeeding.
+
+## 8. Final Resolution Pass (2026-12-06)
+
+The final pass closed the remaining §3 items and added regression coverage:
+
+- Infrastructure: malformed bundle headers no longer crash startup; 1.0 saves
+  fail closed instead of dropping files; URI bindings and data roots write
+  atomically and report corrupt files.
+- API: keyless deployments validate both peer and `Host` (DNS rebinding);
+  history/discovery/admission/fork errors map to 404/409/422; failed job
+  creation leaves no orphan job.
+- Execution: incremental process-pool scheduling, shared cancellation,
+  project-scope `package_export`/`project_report`, group-scope dispatch,
+  attempt-owned group output reset, and fail-closed placeholders.
+- Adapters: Homer3 canonical parameter mapping and positional `.cfg` parsing,
+  AnalyzIR exponent parsing, bounded processed-Hb alignment, real sampling rate
+  for bad-channel detection, output collision handling, R escaping, non-finite
+  HbT rejection, and `recording_index` pass-through.
+- Export/registry: trusted-size-policy opt-in for large packages, all six
+  scenarios generating and validating, ComBat site/covariate checks, evidence
+  preset fail-closed loading, local-atom isolation/identity preservation, and
+  real ML leakage detection.
+
+Validation: pytest **1,928 passed / 7 skipped**, Ruff lint and format clean,
+mypy clean, 37 WebUI unit tests passing, production build succeeding, and the
+public-release dry run passing its English-only and generic-naming gates.

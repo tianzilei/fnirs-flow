@@ -17,7 +17,23 @@
 - Harden cross-process lock release against unreadable successor locks, and fix
   processed-Hb missing-contrast, preset-model subset, and frozen-input hash
   handling; reject positive `relative_step` leakage for every feature kind.
-- Record the 2026-12-06 revalidation baseline: 1,784 Python tests passed with 6
+- Validate bundle headers, fail closed on lossy 1.0 bundle upgrades, and make
+  URI-binding/data-root metadata writes atomic.
+- Validate both peer and `Host` for keyless API deployments, map history,
+  discovery, admission, and fork failures to 404/409/422, and roll back failed
+  job creation.
+- Execute project-scope atoms once, dispatch registered group-scope atoms,
+  stop process-pool scheduling on the first failure, reset attempt-owned group
+  outputs, and make placeholder scientific handlers fail closed.
+- Map Homer3 parameters and positional `.cfg` arguments, parse AnalyzIR
+  scientific notation, bound processed-Hb alignment memory, use the real
+  sampling rate for bad-channel detection, and pass `recording_index` through
+  the built-in `read_run` handler.
+- Cap untrusted package size policies at local defaults with an explicit
+  `--allow-large-package` opt-in, generate/validate all six scenarios, validate
+  ComBat site/covariates, fail closed on missing evidence presets and method
+  libraries, and detect real ML leakage.
+- Record the 2026-12-06 revalidation baseline: 1,928 Python tests passed with 7
   optional-data skips, Ruff and mypy clean, 37 WebUI unit tests, and a successful
   production build.
 
