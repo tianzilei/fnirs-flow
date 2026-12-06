@@ -274,7 +274,7 @@ def compute_snr(
     Returns:
         Array of SNR values per channel (in dB)
     """
-    from scipy.signal import butter, filtfilt
+    from scipy.signal import butter, sosfiltfilt
 
     data = np.asarray(data, dtype=float)
     if data.ndim != 2:
@@ -290,16 +290,18 @@ def compute_snr(
     if not 0 < signal_band[0] < signal_high or not 0 < noise_band[0] < noise_high:
         return snr_values
 
-    # Design filters
-    b_signal, a_signal = butter(4, [signal_band[0], signal_high], btype="band", fs=fs)
-    b_noise, a_noise = butter(4, [noise_band[0], noise_high], btype="band", fs=fs)
-    min_samples = 3 * max(len(a_signal), len(b_signal), len(a_noise), len(b_noise))
+    # Second-order sections keep the filter numerically stable at high
+    # sampling rates; the (b, a) form loses precision and returns garbage
+    # SNR values above roughly 25 Hz.
+    sos_signal = butter(4, [signal_band[0], signal_high], btype="band", fs=fs, output="sos")
+    sos_noise = butter(4, [noise_band[0], noise_high], btype="band", fs=fs, output="sos")
+    min_samples = 3 * (2 * max(len(sos_signal), len(sos_noise)) + 1)
 
     for ch in range(n_channels):
         if data.shape[1] <= min_samples or not np.isfinite(data[ch, :]).all():
             continue
-        signal_filtered = filtfilt(b_signal, a_signal, data[ch, :])
-        noise_filtered = filtfilt(b_noise, a_noise, data[ch, :])
+        signal_filtered = sosfiltfilt(sos_signal, data[ch, :])
+        noise_filtered = sosfiltfilt(sos_noise, data[ch, :])
 
         signal_power = np.mean(signal_filtered**2)
         noise_power = np.mean(noise_filtered**2)
