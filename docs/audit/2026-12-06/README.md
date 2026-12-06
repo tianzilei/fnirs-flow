@@ -24,7 +24,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 
 | 检查 | 结果 |
 |---|---|
-| pytest（两轮修复后；排除 2 个需联网下载数据集的用例） | **1753 passed, 7 skipped, 2 deselected** |
+| pytest（两轮修复后；排除 2 个需联网下载数据集的用例） | **1755 passed, 7 skipped, 2 deselected** |
 | `ruff check fnirs_flow` | **0 error**（审计前 2 个） |
 | `mypy fnirs_flow` | **0 error, 271 files**（审计前 5 个） |
 | vulture（80% 置信度） | 仅剩 `__exit__` 参数等误报 |
@@ -69,7 +69,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 - **P0 数据丢失（已复核）**：`ProjectStore.__init__` 的 `_recover_staging` 无条件删除 `.staging/*`，第二个进程启动会删掉活动事务的 staging（API 与 CLI 并发时）。
 - **P1 并发（已复核）**：跨进程锁 stale 判定与 unlink 之间存在 TOCTOU，release 无条件 unlink，可能删掉后继持有者的锁。
 - **P1 健壮性（已复核）**：`project.json` 为 `[]`、`files` 为 list、`revision="x"` 等畸形 manifest 以 `AttributeError/TypeError` 打崩 `ProjectStore` 构造。
-- **P1（已复核，部分修复）**：history 迁移的 `flow_atoms` 支持与 `main/HEAD` 回退已修（`5ddce4d`）；object/commit 的哈希在 put 与 get 两侧都会校验（`d79cd3b`、`14543a1`）；`state.json` 无 CAS、diff 漏顶层 `settings`、legacy 与 canonical 的 semantic hash 不一致仍未处理。
+- **P1（已复核，部分修复）**：history 迁移的 `flow_atoms` 支持与 `main/HEAD` 回退已修（`5ddce4d`）；object/commit 的哈希在 put 与 get 两侧都会校验（`d79cd3b`、`14543a1`）；`state.json` 无 CAS、legacy 与 canonical 的 semantic hash 不一致仍未处理。
 - **P1（待复核）**：bundle 1.0 schema 迁移在首次 save 时静默丢弃 1.0 允许的文件。
 - **P2（已复核）**：URI bindings/data roots 写入非原子，损坏后 `_load` 静默清空。
 
@@ -81,7 +81,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 - **P1（已复核，部分修复）**：`/api/packages/import` 仍非完整事务。第二轮已改为「解析全部 JSON 成员后才写盘」，坏 JSON 不再留下半导入；但解压过程中的 I/O 失败或元数据写入失败仍可能残留文件，完整 staging + 原子切换尚未实现。
 - **P1（已复核）**：AI provider 用同步 `urlopen` 阻塞事件循环，`timeout_seconds` 无上限；AI draft 绕过 ETag/写事务。
 - **P2（已复核）**：多个常规错误路径返回 500（history 未初始化/删除当前分支、admission 非标量值、discover 路径错误状态码错位、fork 不存在项目）。
-- **P2（已复核）**：SVG sanitizer 正则可被 `<a/onmouseover=...>`、`<image/onerror=...>` 绕过；`static` catch-all 对未知 `/api/*` 返回 200 HTML。
+- **P2（部分修复）**：`static` catch-all 对未知 `/api/*` 已改为 JSON 404（`66ef56a`）；SVG sanitizer 的正则绕过仍未处理。
 - **P2（待复核）**：无 API key 时 `client=None`（如 `--uds`）被视为本机，且无 Host 校验，存在 DNS rebinding 风险。
 
 ### 执行引擎（`raw/exec-core.md`、`raw/exec-handlers.md`）
@@ -117,7 +117,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 
 ## 4. 测试与工程化改动
 
-新增回归测试（25 个文件，全部通过）：
+新增回归测试（26 个文件，全部通过）：
 
 | 文件 | 覆盖 |
 |---|---|
@@ -146,6 +146,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 | `tests/test_inclusion_and_hash_regressions.py` | 精确缺失计数、对象篡改拒绝复用 |
 | `tests/test_cross_process_lock_identity.py` | 释放前校验持有者身份 |
 | `tests/test_workspace_state_marker.py` | workspace 清空后 save 恢复 outputs/draft |
+| `tests/test_diff_and_spa_regressions.py` | 顶层 diff、未知 API 路由 404 |
 
 除一处经复核的语义修正外，未修改既有测试断言：`tests/test_processed_hb_windows.py` 原先断言窗口集无效的记录不进入 GLM（`successful_record_pairs == 1`），与「窗口分支不得改变模型资格」的设计相悖；现改为断言两条记录都产生GLM 估计、只有有效窗口记录产生窗口特征（见 §5 #20）。`.venv-atoms` 是外置盘已有环境，未向内部磁盘安装新依赖。
 
@@ -176,8 +177,10 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 | 31 | `infrastructure/concurrency.py` | stale 判定与 unlink 之间存在 TOCTOU，心跳恰好落在此期间会删掉活锁 | `77adc00` |
 | 32 | `infrastructure/project_bundle.py` | `save()` 打包 workspace 现状：workspace 被清空后会把只剩 `project.json` 的 stub 写成新 bundle，`outputs/` 静默丢失 | `dc6f358` |
 | 33 | `application/project_use_cases.py` | 重启后 `get_draft()` 不 materialize，pending draft 看似消失 | `dc6f358` |
+| 34 | `history/diff.py` | diff 只比较 atoms/edges，顶层 `settings` 变化时 hash 不同但 changes 为空 | `66ef56a` |
+| 35 | `api/static.py` | SPA catch-all 对未知 `/api/*` 返回 200 HTML，JSON 客户端误判成功 | `66ef56a` |
 
-第七轮结束验证：pytest **1753 passed / 7 skipped / 2 deselected**，ruff 与 mypy 均无问题。
+第八轮结束验证：pytest **1755 passed / 7 skipped / 2 deselected**，ruff 与 mypy 均无问题。
 
 ## 6. 限制与后续建议
 
