@@ -109,7 +109,8 @@ async def generate_ai_draft_for_project_endpoint(project_id: str, body: Generate
     payload = body.model_dump(exclude_none=True)
     store = _store()
     # Reject unknown projects before spending a provider request.
-    if store.get(project_id) is None:
+    project = store.get(project_id)
+    if project is None:
         raise HTTPException(status_code=404, detail="Project not found")
     ai_settings = _sanitize_ai_settings(payload)
     draft_inputs = await run_in_threadpool(_draft_generation_inputs, payload, ai_settings)
@@ -117,9 +118,18 @@ async def generate_ai_draft_for_project_endpoint(project_id: str, body: Generate
     flow = draft_inputs["external_flow"] or _generate_template_flow(payload, draft_inputs)
     if external:
         flow.setdefault("metadata", {}).setdefault("ai_generation", {})["settings"] = draft_inputs["ai_settings"]
-    store.save_draft(project_id, flow)
-    if external:
-        store.update_flow(project_id, flow)
+    applied = store.save_ai_draft(
+        project_id, flow, apply_flow=external, expected_revision=int(project.revision)
+    )
+    if external and not applied:
+        raise api_error(
+            409,
+            "AI_DRAFT_CONFLICT",
+            "The project changed while the AI draft was being generated; the draft was saved but not applied.",
+            "ai_draft",
+            recoverable=True,
+            suggested_action="Review the pending draft and confirm it explicitly.",
+        )
     return {"status": "draft_pending", "flow_id": flow.get("flow_id"),
             "ai_generation": flow.get("metadata", {}).get("ai_generation"), "imported_to_flow": external,
             "message": ("Draft saved. Confirm with POST /api/projects/{id}/ai/confirm-draft"

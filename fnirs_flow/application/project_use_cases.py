@@ -621,6 +621,23 @@ class ProjectStore:
                     raise
                 return str(self._projects[project_id]["flow_version"])
 
+    def update_flow_if_revision(self, project_id: str, flow: dict[str, Any], expected_revision: int) -> bool:
+        """Apply *flow* only when the project is still at *expected_revision*.
+
+        Used by request flows that compute a replacement flow outside the
+        store lock (AI provider drafts); prevents silently overwriting edits
+        made while the request was in flight.
+        """
+        with self._lock:
+            if project_id not in self._projects:
+                return False
+            if project_id not in self._materialized_projects and not self.ensure_project_loaded(project_id):
+                return False
+            project = self._projects.get(project_id)
+            if project is None or int(project.get("revision", 0)) != int(expected_revision):
+                return False
+            return self.update_flow(project_id, flow)
+
     def update_state(self, project_id: str, **values: Any) -> None:
         """Persist workflow state while keeping disk artifacts authoritative."""
         with self._lock:
@@ -653,6 +670,39 @@ class ProjectStore:
             if proj is None:
                 return None
         return proj.get("pending_draft")
+
+    def save_ai_draft(
+        self,
+        project_id: str,
+        draft_flow: dict[str, Any],
+        *,
+        apply_flow: bool,
+        expected_revision: int,
+    ) -> bool:
+        """Persist a pending draft and optionally apply it atomically.
+
+        The flow is applied only when the project is still at
+        *expected_revision*, so a provider call cannot silently overwrite
+        edits made while it was in flight. Returns whether the flow was
+        applied; the draft is always stored.
+        """
+        with self._lock:
+            if project_id not in self._projects:
+                return False
+            if project_id not in self._materialized_projects and not self.ensure_project_loaded(project_id):
+                return False
+            project = self._projects.get(project_id)
+            if project is None:
+                return False
+            current = int(project.get("revision", 0))
+            project["pending_draft"] = draft_flow
+            if not apply_flow or current != int(expected_revision):
+                self._persist(project_id, reason="draft_saved")
+                return False
+            if self.update_flow(project_id, draft_flow):
+                return True
+            self._persist(project_id, reason="draft_saved")
+            return False
 
     def confirm_draft(self, project_id: str) -> dict[str, Any] | None:
         """Accept the pending draft as the current project flow.
