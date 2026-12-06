@@ -35,7 +35,15 @@
   `--allow-large-package` opt-in, generate/validate all six scenarios, validate
   ComBat site/covariates, fail closed on missing evidence presets and method
   libraries, and detect real ML leakage.
-- Record the 2026-12-06 revalidation baseline: 1,928 Python tests passed with 7
+- Implement grouped `statsmodels.MixedLM` fitting for
+  `linear_mixed_effects_glm`, and use full empirical-Bayes `neuroCombat` when the
+  `scientific` extra is installed (deterministic fallback remains for minimal
+  environments).
+- Add lossless schema-1.0 bundle migration (`legacy/` preservation plus
+  `migrate-legacy-bundle` CLI), source-aware NIRS-SPM projection output
+  disambiguation, bounded seeded fuzz checks, and a recorded synthetic execution
+  benchmark.
+- Record the 2026-12-06 revalidation baseline: 1,938 Python tests passed with 8
   optional-data skips, Ruff and mypy clean, 37 WebUI unit tests, and a successful
   production build.
 

@@ -146,6 +146,7 @@ cd webui && npm install && npm run dev               # Frontend :5173
 | `webui` | Start the WebUI server | `python cli.py webui` or `python cli.py webui --dev` |
 | `backends` | Show backend status and capabilities | `python cli.py backends` |
 | `verify-package` | Verify `.fnirsflow.zip` package integrity | `python cli.py verify-package package.fnirsflow.zip` |
+| `migrate-legacy-bundle` | Preserve and migrate a schema 1.0 project bundle | `python cli.py migrate-legacy-bundle <project-id> --store-dir <project-store>` |
 | `processed-hb-acceptance` | Write processed-Hb release-acceptance evidence | `python cli.py processed-hb-acceptance outputs/processed --output outputs/processed/acceptance.json` |
 
 ### Vendor-Processed Hb Branch

@@ -21,7 +21,7 @@ Dependency license checks were generated from the 2026-07-14 release-candidate
 environment. The direct runtime and optional dependencies declared by
 the project include Pydantic, JSON Schema, FastAPI, Uvicorn, HTTPX2,
 MNE, MNE-NIRS, MNE-BIDS,
-NumPy, SciPy, h5py (BSD-3-Clause), scikit-learn, PyWavelets, PyTorch, NetworkX, statsmodels,
+NumPy, SciPy, h5py (BSD-3-Clause), scikit-learn, PyWavelets, PyTorch, NetworkX, statsmodels, pandas, neuroCombat (MIT),
 setuptools, pytest, pytest-cov, mypy, Ruff, pip-audit, pip-licenses, React, React DOM,
 React Router, React Flow, Zustand, Axios, DOMPurify, Lucide React, TypeScript,
 Vite, the Vite React plugin, Playwright, and the axe-core Playwright integration.
@@ -42,8 +42,10 @@ before publishing a new release.
 
 For the 2026-10-20 source sync, declared direct dependency license/notice checks
 passed, and the installed Python environment plus locked WebUI dependencies
-reported no known vulnerabilities. Uninstalled optional Cedalion and PyTorch
-packages were outside this environment audit.
+reported no known vulnerabilities. The 2026-12-06 audit additionally installed Cedalion 26.5.1, PyTorch 2.15.0,
+and trimesh 4.12.2 in separate local environments and exercised their adapter
+suites; the optional `snirf2bids` conversion extra remains limited by the
+upstream NumPy 2 compatibility issue described in the audit report.
 
 No GPL, AGPL, commercial, or proprietary dependency license was found in these
 release environments. The WebUI inventory reports the private root package as
@@ -67,7 +69,7 @@ Reference-only materials include:
 | Langflow | MIT License (`LICENSE`) | Engineering reference only; not vendored or redistributed. |
 | LangChain | MIT License (`LICENSE`) | Engineering reference only; not vendored or redistributed. |
 | MNE-Python | BSD 3-Clause style license (`LICENSE.txt`) | Runtime/adapter ecosystem reference; dependency is installed from upstream packages, not vendored. |
-| neuroCombat | MIT License (`LICENSE`) | Methodological reference only; not vendored or redistributed. |
+| neuroCombat | MIT License (`LICENSE`) | Optional runtime dependency installed from PyPI via the `scientific` extra; not vendored. |
 | fMRIPrep | Apache License 2.0 (`LICENSE`) with `NOTICE` file | Architecture/reproducibility reference only; not vendored or redistributed. |
 | ComBatHarmonization | MIT License in `Matlab/LICENSE` | Methodological reference only; not vendored or redistributed. |
 | Homer3 | BSD-style Homer3 license (`LICENSE.txt`) | Interoperability/method comparison reference only; not vendored or redistributed. |

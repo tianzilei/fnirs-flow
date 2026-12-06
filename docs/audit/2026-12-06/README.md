@@ -24,7 +24,7 @@ Final results:
 
 | Check | Result |
 |---|---|
-| pytest (full suite, no deselect) | **1928 passed, 7 skipped** |
+| pytest (full suite, no deselect) | **1938 passed, 8 skipped** |
 | `ruff check fnirs_flow` | **0 errors** after the 2026-12-06 cleanup |
 | `mypy fnirs_flow` | **0 errors, 271 files** |
 | vulture (80% confidence) | Only false positives such as the `__exit__` parameter remain |
@@ -190,30 +190,48 @@ round added 34 findings (entries 13–46) across the fix commits below:
 
 Final verification: pytest **1784 passed / 6 skipped** (no deselect), and both ruff and mypy are clean.
 
-## 6. Limitations and Explicit Scientific Boundaries
+## 6. Remaining Boundaries and Validation Coverage
 
-The remaining limitations are explicit rather than silent fallbacks:
+The remaining boundaries are explicit, tested, and no longer silent fallbacks:
 
-- Cedalion, PyTorch, and trimesh are not installed in the validation
-  environment. Their adapters are covered by dependency-gated tests and static
-  review; the real-Cedalion integration test is skipped when the package is
-  absent.
-- No full fuzz-testing campaign or performance benchmark was run in this pass.
-  The processed-Hb MNE bridge now uses a bounded `searchsorted` alignment, but
-  large-table throughput still needs a dedicated benchmark.
-- Generic scientific boundaries that remain by design:
-  - `linear_mixed_effects_glm` currently fits a fixed-effects OLS model from the
-    supplied `X`/`y`; random-effects inference requires a validated mixed-model
-    extension.
-  - `combat_harmonization` implements deterministic location/scale
-    harmonization, not the full empirical-Bayes neuroCombat model. The
-    preflight, site/covariate validation, and typed risks are complete.
-  - Bundle 1.0 projects that contain files the 1.1 format cannot preserve now
-    fail closed with the file list; relocating/exporting those files is a
-    deliberate manual step, never an automatic drop.
-  - `nirsspm_projection` shares the localization output-collision pattern but
-    was outside the §3 adapter scope; it should receive the same disambiguation
-    treatment before that projection path is used with colliding source names.
+- Optional backends were installed and exercised outside the locked main test
+  environment: PyTorch 2.15.0 and trimesh 4.12.2 in `.venv-optional` (791 MB),
+  and Cedalion 26.5.1 with MNE 1.9.0 / mne-nirs 0.7.3 / NumPy 2.2.6 in
+  `.venv-cedalion` (1.2 GB). The real-Cedalion suite passes 14 tests, and the
+  PyTorch/trimesh suites pass 45 tests with one optional skip. The main
+  `.venv-atoms` environment remains unchanged so its dependency profile stays
+  reproducible.
+- `snirf2bids` is the one Cedalion extra that could not be fully validated:
+  Cedalion's pinned GitHub `v0.8.8` fetch timed out, and PyPI `0.8.7` depends on
+  `pysnirf2 0.7.3`, which uses `np.string_` removed in NumPy 2. Cedalion core,
+  SNIRF reading, and the adapter suite work; the `snirf2bids` conversion module
+  should be installed from `v0.8.8` or a NumPy 1.x environment when needed.
+- A bounded fuzz suite now covers project URIs, project-relative paths, channel
+  identities, SVG sanitization, and zip manifest parsing
+  (`tests/test_fuzz_smoke.py`). It is a seeded smoke suite, not an exhaustive
+  fuzzing campaign.
+- A synthetic execution benchmark was run and recorded in
+  `docs/validation/execution-benchmark-20261206.md`: serial, 2 runs × 8 channels
+  × 64 samples, 20 permutations, compute time 0.561 s, status `completed`.
+  Peak-memory reporting in that harness still needs platform-unit calibration;
+  it is not used as a capacity-planning claim.
+- Scientific boundaries that remain explicit:
+  - `linear_mixed_effects_glm` now fits `statsmodels.MixedLM` with a required
+    group label per observation; callers without groups receive an actionable
+    error rather than a fixed-effects substitution.
+  - `combat_harmonization` uses the full empirical-Bayes `neuroCombat` path when
+    the `scientific` extra is installed. Minimal installs keep the deterministic
+    location/scale fallback; the method parameter can request
+    `method="deterministic"` explicitly.
+  - Schema 1.0 bundles are migrated losslessly with
+    `ProjectStore.migrate_legacy_bundle` or
+    `python cli.py migrate-legacy-bundle PROJECT_ID --store-dir ...`. Files that
+    the 1.1 portable namespace cannot represent, and text files containing
+    machine-local paths, are preserved under `legacy/` with a migration report;
+    they are never dropped automatically.
+  - `nirsspm_projection` now reuses the same source-aware output disambiguation
+    as localization: identical sources are idempotent, different sources get a
+    content-derived stem, and a conflicting existing artifact fails closed.
 - The original per-subsystem records in `raw/` are historical: they describe
   the defects as found, including items later fixed. Use §2, §3, and §5 as the
   current resolution status.
@@ -248,7 +266,7 @@ from test defaults, and standardized all Python files with the Ruff formatter.
 The public-release dry run now passes both the English-only and generic-naming
 gates.
 
-Final validation: pytest **1,928 passed / 7 skipped**, Ruff lint and format
+Final validation: pytest **1,938 passed / 8 skipped**, Ruff lint and format
 checks clean, mypy clean across 271 package files, 37 WebUI unit tests passing,
 and the production WebUI build succeeding.
 
@@ -274,6 +292,15 @@ The final pass closed the remaining §3 items and added regression coverage:
   preset fail-closed loading, local-atom isolation/identity preservation, and
   real ML leakage detection.
 
-Validation: pytest **1,928 passed / 7 skipped**, Ruff lint and format clean,
+A further §6 pass added: grouped `statsmodels.MixedLM` for
+`linear_mixed_effects_glm`; full empirical-Bayes `neuroCombat` when the
+`scientific` extra is installed; lossless schema-1.0 bundle migration with a
+`migrate-legacy-bundle` CLI; source-aware NIRS-SPM projection output
+disambiguation; seeded fuzz checks for untrusted parsers; and a recorded
+synthetic execution benchmark. Optional environments now validate Cedalion
+26.5.1 (14 tests), PyTorch 2.15.0/trimesh 4.12.2 (45 tests), and the full
+ComBat path (1 test).
+
+Validation: pytest **1,938 passed / 8 skipped**, Ruff lint and format clean,
 mypy clean, 37 WebUI unit tests passing, production build succeeding, and the
 public-release dry run passing its English-only and generic-naming gates.
