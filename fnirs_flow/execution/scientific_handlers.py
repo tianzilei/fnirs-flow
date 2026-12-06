@@ -304,14 +304,21 @@ def _execute(op: str, context: OperationContext) -> Any:
         from sklearn.decomposition import PCA, FastICA
 
         data = _array(raw)
+        if data.ndim != 2:
+            raise ValueError(f"{op} requires a channels x samples array")
         n = p.get("n_components")
         model = (
             PCA(n_components=n)
             if op == "pca_denoising"
             else FastICA(n_components=n or min(data.shape), random_state=0, whiten="unit-variance")
         )
-        transformed = model.fit_transform(data.T).T
-        return _replace_raw(raw, transformed)
+        # Reconstruct the observations from the retained components: returning
+        # ``fit_transform(...)`` would hand downstream atoms component scores
+        # (and change the channel count when n_components is smaller).
+        restored = model.inverse_transform(model.fit_transform(data.T)).T
+        if restored.shape != data.shape:
+            raise ValueError(f"{op} reconstruction changed the data shape")
+        return _replace_raw(raw, restored)
     if op in {"mara", "cbsi", "cbsi_correction", "rls", "kalman", "block_rejection", "spline_motion_correction"}:
         data = _array(raw)
         if op in {"cbsi", "cbsi_correction"}:
@@ -344,13 +351,19 @@ def _execute(op: str, context: OperationContext) -> Any:
         if reference is None:
             raise ValueError(f"{op} requires a reference signal")
         ref = _array(reference).ravel()
+        if data.ndim != 2:
+            raise ValueError(f"{op} requires a channels x samples array")
+        if ref.size != data.shape[1]:
+            raise ValueError(
+                f"{op} reference must match the signal length ({ref.size} != {data.shape[1]} samples)"
+            )
         out = data.copy()
         lam = float(p.get("forgetting_factor", 0.99))
         for ci, row in enumerate(data):
             w = 0.0
             cov = 1.0
-            corrected = np.empty_like(row)
-            for j, (sample, nuisance) in enumerate(zip(row, ref)):
+            corrected = np.zeros_like(row)
+            for j, (sample, nuisance) in enumerate(zip(row, ref, strict=True)):
                 gain = cov * nuisance / (lam + nuisance * cov * nuisance)
                 err = sample - w * nuisance
                 w += gain * err
@@ -383,8 +396,18 @@ def _execute(op: str, context: OperationContext) -> Any:
         if vals is None:
             vals = [raw]
         if op == "eta_squared":
-            x = _array(raw).ravel()
-            return {"eta_squared": float(np.var(x) / (np.var(x) + np.var(x, ddof=1) / max(1, len(x) - 1)))}
+            group_values = p.get("groups")
+            if group_values is None:
+                raise ValueError("eta_squared requires groups")
+            samples = [np.asarray(group, dtype=float).ravel() for group in group_values]
+            samples = [sample for sample in samples if sample.size]
+            if len(samples) < 2:
+                raise ValueError("eta_squared requires at least two non-empty groups")
+            grand = np.concatenate(samples)
+            grand_mean = float(np.mean(grand))
+            ss_total = float(np.sum((grand - grand_mean) ** 2))
+            ss_between = float(sum(sample.size * (float(np.mean(sample)) - grand_mean) ** 2 for sample in samples))
+            return {"eta_squared": 0.0 if ss_total == 0 else ss_between / ss_total}
         a, b = (
             (_array(vals[0]).ravel(), _array(vals[1]).ravel())
             if len(vals) > 1
@@ -676,9 +699,17 @@ def _execute(op: str, context: OperationContext) -> Any:
     if op == "bayes_factor":
         x = _array(raw).ravel()
         n = x.size
+        if n < 2:
+            raise ValueError("bayes_factor requires at least two samples")
         t = float(np.mean(x) / (np.std(x, ddof=1) / np.sqrt(n)))
-        bic_alt = n * np.log(max(np.var(x - np.mean(x)), np.finfo(float).eps)) + 2 * np.log(n)
-        bic_null = n * np.log(max(np.var(x), np.finfo(float).eps)) + np.log(n)
+        # BIC comparison of H0 (mean fixed at zero) against H1 (free mean).
+        # Using Var(x) for both models would cancel the data term and leave
+        # only the parameter-count difference.
+        sse_null = float(np.sum(x**2))
+        sse_alt = float(np.sum((x - np.mean(x)) ** 2))
+        eps = np.finfo(float).eps
+        bic_null = n * np.log(max(sse_null / n, eps)) + np.log(n)
+        bic_alt = n * np.log(max(sse_alt / n, eps)) + 2 * np.log(n)
         return {"bf10": float(np.exp((bic_null - bic_alt) / 2)), "t": t}
     if op in {"time_series_augmentation", "domain_adaptation"}:
         data = _array(raw)
@@ -728,17 +759,24 @@ def _execute(op: str, context: OperationContext) -> Any:
             "n_channels": int(data.shape[0] if data.ndim > 1 else 1),
             "finite": bool(np.isfinite(data).all()),
         }
-    if op in {"power_analysis", "bootstrap_confidence_interval", "fdr_bh_correction", "fdr_by_correction"}:
-        from scipy import stats
-
+    if op == "bootstrap_confidence_interval":
         x = _array(raw).ravel()
-        boot = np.array(
-            [
-                np.mean(np.random.default_rng(0).choice(x, x.size, replace=True))
-                for _ in range(int(p.get("n_boot", 1000)))
-            ]
+        if x.size == 0:
+            raise ValueError("bootstrap_confidence_interval requires at least one sample")
+        rng = np.random.default_rng(int(p.get("random_state", 0)))
+        n_boot = max(1, int(p.get("n_boot", 1000)))
+        boot = np.array([float(np.mean(rng.choice(x, x.size, replace=True))) for _ in range(n_boot)])
+        return {
+            "estimate": float(np.mean(x)),
+            "ci": [float(np.quantile(boot, 0.025)), float(np.quantile(boot, 0.975))],
+            "n_boot": n_boot,
+        }
+    if op == "power_analysis":
+        # A power calculation needs an explicit effect size, alpha and design;
+        # returning a confidence interval here silently overstated results.
+        raise NotImplementedError(
+            "power_analysis requires an explicit power model (effect size, alpha, design) and is not implemented"
         )
-        return {"estimate": float(np.mean(x)), "ci": [float(np.quantile(boot, 0.025)), float(np.quantile(boot, 0.975))]}
     raise NotImplementedError(f"No scientific implementation registered for {op}")
 
 

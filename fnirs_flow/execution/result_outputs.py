@@ -279,15 +279,22 @@ def compute_group_statistics(
 
         # Compute p-value (one-sample t-test: H0: mean_beta = 0)
         n = len(betas)
-        if n > 1:
+        se = std_beta / np.sqrt(n) if n > 1 else 0.0
+        if n > 1 and std_beta > 0:
             t_stat, p_value = stats.ttest_1samp(betas, 0)
             p_value = float(p_value)
 
             # 95% CI using t-distribution
-            se = std_beta / np.sqrt(n)
             t_crit = stats.t.ppf(0.975, n - 1)
             ci_lower = mean_beta - t_crit * se
             ci_upper = mean_beta + t_crit * se
+        elif n > 1:
+            # Identical subject means make the t statistic unbounded; the test
+            # is degenerate, so report no evidence rather than p=0 ("most
+            # significant") with a zero-width interval.
+            p_value = 1.0
+            ci_lower = mean_beta
+            ci_upper = mean_beta
         else:
             p_value = 1.0
             ci_lower = mean_beta
