@@ -7206,7 +7206,8 @@
               "edge_added",
               "edge_removed",
               "edge_changed",
-              "flow_hash_changed"
+              "flow_hash_changed",
+              "flow_changed"
             ],
             "title": "Kind"
           },

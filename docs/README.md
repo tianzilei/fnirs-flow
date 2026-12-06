@@ -55,13 +55,15 @@ kept outside this code-oriented release tree.
 The public repository does not ship hosted CI/CD workflows. Maintainers run
 the local commands below before publishing release artifacts.
 
-The 2026-12-06 public source sync passed 2,633 Python tests with 64 skips
-on Python 3.12.14, MNE 1.12.1, and NumPy 1.26.4. It also passed 41 WebUI
-unit tests, 16 Chromium end-to-end tests, Ruff, development and production
-WebUI builds, package-content checks, and installed-wheel smoke checks.
+The 2026-12-06 public source sync passed 2,685 Python tests with 64 skips
+on Python 3.12.14, MNE 1.12.1, and NumPy 1.26.4. The separate Cedalion
+environment passed 13 API contract tests. All 41 WebUI unit tests, 17
+Chromium end-to-end tests (including guided analysis with the public
+BIDS-NIRS sample), Ruff, type checks, both WebUI builds, package-content
+checks, and installed-wheel smoke checks passed.
 
 The skips cover optional dependencies and external data or reference fixtures.
-See the [changelog](../CHANGELOG.md) for the validation scope.
+See the [changelog](../CHANGELOG.md) for the browser matrix and validation scope.
 
 The primary local reproduction commands are:
 

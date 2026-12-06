@@ -15,22 +15,39 @@
 - Exclude audit-only tests that require private scope inventories and refresh
   the OpenAPI snapshot, generated WebUI types, and bundled frontend.
 
+- Preserve design-history branch pointers during migration, validate object
+  and commit identifiers, check stored objects before reuse, and recognize
+  metadata-only edits in history status and diffs.
+- Check required archive members, quarantine imported custom atoms across
+  package indexes, and report the exact count of subjects with missing
+  inclusion fields.
+- Validate dependency environment paths, isolate invalid local atoms during
+  discovery, and strengthen sanitization of inline SVG.
+- Use second-order sections for MNE SNR filtering, cache verified evidence
+  events, and preserve schema-declared Flow capability manifest fields.
+- Return an API 404 for unknown API routes and expose design-history state
+  errors with their corresponding 404 or 409 responses.
+
 The package version remains 1.3.0. Existing Flow saves continue to use the
 ETag migration described below.
 
 #### Validation for this sync
 
-- Python 3.12.14 with MNE 1.12.1 and NumPy 1.26.4 passed 2,633 tests with
+- Python 3.12.14 with MNE 1.12.1 and NumPy 1.26.4 passed 2,685 tests with
   64 skips for optional dependencies and external data or reference fixtures.
-- Ruff, the generated OpenAPI and TypeScript contract check, release-version
-  consistency, and the direct dependency license and notice check passed.
+  In its separate Python 3.12.16 environment, Cedalion passed 13 API contract
+  tests.
+- Ruff, core, MNE and Cedalion type checks, the generated OpenAPI and
+  TypeScript contracts, release version consistency, and the direct
+  dependency license and notice check passed.
 - All 41 WebUI unit tests and the development and production builds passed.
-  Chromium passed 16 end-to-end tests with one opt-in external-data test skipped.
-- Wheel and sdist content checks and the isolated wheel CLI and API smoke
+  Chromium passed 17 end-to-end tests, including guided analysis with the
+  public BIDS-NIRS sample. Firefox and WebKit passed 16 tests each.
+- Wheel and sdist content checks and the installed-wheel CLI and API smoke
   checks passed.
-- Firefox and WebKit were unavailable in the browser versions pinned by this
-  snapshot. Other Python versions, separate optional backend environments,
-  and vulnerability audits were outside this validation run.
+
+The real-data browser test runs in Chromium. Other browser projects use
+synthetic fixtures.
 
 ### Reference compatibility updates
 

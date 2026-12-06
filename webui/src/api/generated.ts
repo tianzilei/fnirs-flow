@@ -194,7 +194,7 @@ export interface DesignHistoryStatus {
 }
 
 export interface DiffChange {
-  "kind": "node_added" | "node_removed" | "node_changed" | "edge_added" | "edge_removed" | "edge_changed" | "flow_hash_changed";
+  "kind": "node_added" | "node_removed" | "node_changed" | "edge_added" | "edge_removed" | "edge_changed" | "flow_hash_changed" | "flow_changed";
   "node_id"?: string | null;
   "edge_id"?: string | null;
   "path"?: string | null;
