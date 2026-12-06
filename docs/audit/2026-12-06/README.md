@@ -24,7 +24,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 
 | 检查 | 结果 |
 |---|---|
-| pytest（两轮修复后；排除 2 个需联网下载数据集的用例） | **1755 passed, 7 skipped, 2 deselected** |
+| pytest（两轮修复后；排除 2 个需联网下载数据集的用例） | **1756 passed, 7 skipped, 2 deselected** |
 | `ruff check fnirs_flow` | **0 error**（审计前 2 个） |
 | `mypy fnirs_flow` | **0 error, 271 files**（审计前 5 个） |
 | vulture（80% 置信度） | 仅剩 `__exit__` 参数等误报 |
@@ -78,7 +78,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 - **P0 已修复**：dependency environment 删除穿越（见上）。
 - **P1（已复核）**：`lifespan` 启动时触发 staging 清理，与 CLI 并发会删活动事务（同 infra）。
 - **P1（已复核）**：job cancel 落在 `tx.commit()` 窗口时，输出已提交但状态标 `cancelled`；`ExecutionJobManager` 从不 shutdown，线程非 daemon。
-- **P1（已复核，部分修复）**：`/api/packages/import` 仍非完整事务。第二轮已改为「解析全部 JSON 成员后才写盘」，坏 JSON 不再留下半导入；但解压过程中的 I/O 失败或元数据写入失败仍可能残留文件，完整 staging + 原子切换尚未实现。
+- **P1（已修复）**：`import_package` 现在在隐藏 staging 目录完成解压/链接/隔离/元数据，成功后才原子替换（或合并）目标目录，失败清理 staging（`4a5c9b1`）；配合此前的 JSON 预校验，半导入目录问题已消除。
 - **P1（已复核）**：AI provider 用同步 `urlopen` 阻塞事件循环，`timeout_seconds` 无上限；AI draft 绕过 ETag/写事务。
 - **P2（已复核）**：多个常规错误路径返回 500（history 未初始化/删除当前分支、admission 非标量值、discover 路径错误状态码错位、fork 不存在项目）。
 - **P2（部分修复）**：`static` catch-all 对未知 `/api/*` 已改为 JSON 404（`66ef56a`）；SVG sanitizer 的正则绕过仍未处理。
@@ -179,8 +179,9 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 | 33 | `application/project_use_cases.py` | 重启后 `get_draft()` 不 materialize，pending draft 看似消失 | `dc6f358` |
 | 34 | `history/diff.py` | diff 只比较 atoms/edges，顶层 `settings` 变化时 hash 不同但 changes 为空 | `66ef56a` |
 | 35 | `api/static.py` | SPA catch-all 对未知 `/api/*` 返回 200 HTML，JSON 客户端误判成功 | `66ef56a` |
+| 36 | `exporters/package_importer.py` | 导入直接写入目标目录，解压/链接/quarantine/元数据任一步失败都会留下半导入只读项目 | `4a5c9b1` |
 
-第八轮结束验证：pytest **1755 passed / 7 skipped / 2 deselected**，ruff 与 mypy 均无问题。
+第九轮结束验证：pytest **1756 passed / 7 skipped / 2 deselected**，ruff 与 mypy 均无问题。
 
 ## 6. 限制与后续建议
 
