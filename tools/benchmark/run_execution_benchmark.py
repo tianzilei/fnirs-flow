@@ -56,6 +56,11 @@ def _native_threadpools() -> list[dict[str, Any]]:
 
 
 def _peak_rss_mb() -> float:
+    if os.name != "nt":
+        import resource
+
+        units_per_mib = 1024**2 if sys.platform == "darwin" else 1024
+        return float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / units_per_mib)
     try:
         import psutil
 
@@ -63,11 +68,7 @@ def _peak_rss_mb() -> float:
         peak = getattr(memory, "peak_wset", memory.rss)
         return float(peak / 1024**2)
     except (ImportError, AttributeError):
-        if os.name == "nt":
-            return 0.0
-        import resource
-
-        return float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024)
+        return 0.0
 
 
 def _run_kernel(payload: tuple[int, int, int, int, int]) -> dict[str, Any]:

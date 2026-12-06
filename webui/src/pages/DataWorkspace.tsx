@@ -1,40 +1,15 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle2, ChevronLeft, FolderOpen } from 'lucide-react';
-import {
-  formatApiError,
-  listDatasets,
-  listProjectDataFolders,
-  type DiscoverResult,
-  type ProjectDataFolder,
-} from '../api/client';
+import type { DiscoverResult, Project } from '../api/client';
 import { useStore } from '../store';
-import {
-  selectDiscover,
-  selectDiscoverResult,
-  selectImportParticipantTable,
-  selectParticipantTableResult,
-} from '../features/data/store';
+import { selectDiscoverResult, selectParticipantTableResult } from '../features/data/store';
+import { useDataCommands, useDatasetCatalog, useProjectFolders } from '../features/data/useDataWorkspace';
 import { selectProject } from '../features/project/store';
-
-interface Dataset {
-  id: string;
-  name: string;
-  description: string;
-}
+import { resultRows, useProjectResults } from '../features/results/useProjectResults';
 
 const PREVIEW_COLUMN_LIMIT = 12;
 const PREVIEW_ROW_LIMIT = 10;
 const JOIN_LIST_LIMIT = 12;
-
-const PROJECT_LOCAL_DATASET: Dataset = {
-  id: 'project-local-data',
-  name: 'Project Local Folder',
-  description: 'Use the local data folder configured on this project',
-};
-
-const DEFAULT_DATASETS: Dataset[] = [
-  { id: 'mne-fnirs-motor', name: 'MNE fNIRS Motor Task', description: 'Finger tapping experiment' },
-];
 
 const DATA_STEPS = [
   { id: 'dataset', label: 'Dataset' },
@@ -73,16 +48,6 @@ interface ProcessedHbDecisionRow {
   policy_id?: string;
 }
 
-function normalizeRelativePathInput(value: string): string | null {
-  const raw = value.trim();
-  if (!raw) return '';
-  if (/^(?:[A-Za-z]:[\\/]|\/|\\\\|~|[a-z][a-z0-9+.-]*:\/\/)/i.test(raw)) return null;
-  const normalized = raw.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-  const parts = normalized.split('/');
-  if (parts.some((part) => !part || part === '.' || part === '..' || part.includes(':'))) return null;
-  return parts.join('/');
-}
-
 function parentFolder(path: string): string {
   const parts = path.split('/').filter(Boolean);
   parts.pop();
@@ -98,20 +63,17 @@ function formatMetadataValue(value: unknown): string {
 
 export function DataWorkspace() {
   const project = useStore(selectProject);
-  const discover = useStore(selectDiscover);
-  const importParticipantTable = useStore(selectImportParticipantTable);
+  return <DataWorkspaceProject key={project?.id} project={project} />;
+}
+
+function DataWorkspaceProject({ project }: { project: Project | null }) {
   const discoverResult = useStore(selectDiscoverResult);
   const participantTableResult = useStore(selectParticipantTableResult);
   const [activeStep, setActiveStep] = useState<DataStep>('dataset');
   const [selectedDataset, setSelectedDataset] = useState('');
   const [datasetPath, setDatasetPath] = useState('');
-  const [datasets, setDatasets] = useState<Dataset[]>(DEFAULT_DATASETS);
-  const [datasetsLoading, setDatasetsLoading] = useState(false);
   const [folderPickerOpen, setFolderPickerOpen] = useState(false);
   const [folderParent, setFolderParent] = useState('');
-  const [folderEntries, setFolderEntries] = useState<ProjectDataFolder[]>([]);
-  const [folderLoading, setFolderLoading] = useState(false);
-  const [folderError, setFolderError] = useState('');
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [participantPath, setParticipantPath] = useState('');
   const [idColumn, setIdColumn] = useState('participant_id');
@@ -126,12 +88,16 @@ export function DataWorkspace() {
   const [pairIdColumn, setPairIdColumn] = useState('pair_id');
   const [dyadIdColumn, setDyadIdColumn] = useState('dyad_id');
   const [participantRoleColumn, setParticipantRoleColumn] = useState('participant_role');
-  const [loading, setLoading] = useState(false);
-  const [metadataLoading, setMetadataLoading] = useState(false);
-  const [error, setError] = useState('');
   const [processedRecordFilter, setProcessedRecordFilter] = useState<'all' | 'eligible' | 'missing' | 'excluded'>('all');
-  const [processedDecisions, setProcessedDecisions] = useState<ProcessedHbDecisionRow[]>([]);
   const [processedDecisionFilter, setProcessedDecisionFilter] = useState<'all' | 'pass' | 'warn' | 'fail'>('all');
+  const dataRoot = project?.data_root || '';
+  const { datasets, loading: datasetsLoading, error: catalogError } = useDatasetCatalog(dataRoot);
+  const { data: folders, loading: folderLoading, error: folderError } = useProjectFolders(
+    project?.id, dataRoot, folderParent, folderPickerOpen,
+  );
+  const folderEntries = folders?.folders ?? [];
+  const { discoverDataset, importParticipants, loading, metadataLoading, error: commandError } = useDataCommands(dataRoot);
+  const error = commandError || catalogError;
   const previewColumns = participantTableResult
     ? participantTableResult.columns.slice(0, PREVIEW_COLUMN_LIMIT).map((column) => column.name)
     : [];
@@ -150,24 +116,13 @@ export function DataWorkspace() {
     if (processedRecordFilter === 'excluded') return record.eligible !== true && record.discovery_status !== 'missing';
     return true;
   });
+  const { data: qcResults } = useProjectResults(
+    processedHb ? project?.id : undefined, 'qc', discoverResult,
+  );
+  const processedDecisions = resultRows<ProcessedHbDecisionRow>(qcResults, 'exclusion_manifest.csv');
   const displayedDecisions = processedDecisions.filter((row) => (
     processedDecisionFilter === 'all' || row.status === processedDecisionFilter
   ));
-
-  useEffect(() => {
-    if (!processedHb || !project?.id) return;
-    let active = true;
-    import('../api/client').then(({ getProjectResults }) => getProjectResults(project.id, 'qc')).then((result) => {
-      if (!active) return;
-      const decisions = result.files
-        .filter((file) => file.path.endsWith('exclusion_manifest.csv'))
-        .flatMap((file) => Array.isArray(file.data) ? file.data as ProcessedHbDecisionRow[] : []);
-      setProcessedDecisions(decisions);
-    }).catch(() => {
-      if (active) setProcessedDecisions([]);
-    });
-    return () => { active = false; };
-  }, [processedHb, project?.id, discoverResult]);
 
   useEffect(() => {
     if (participantTableResult) setActiveStep('join');
@@ -175,124 +130,35 @@ export function DataWorkspace() {
   }, [discoverResult, participantTableResult]);
 
   useEffect(() => {
-    const root = project?.data_root || '';
-    if (!root) {
-      setSelectedDataset((current) => current === 'project-local-data' ? '' : current);
-      return;
-    }
-    setSelectedDataset((current) => current || 'project-local-data');
-    setParticipantPath((current) => current || 'participants.tsv');
-  }, [project?.data_root]);
+    if (dataRoot) setParticipantPath((current) => current || 'participants.tsv');
+  }, [dataRoot]);
 
   useEffect(() => {
-    if (!folderPickerOpen || !project?.id || !project?.data_root) return;
-    let active = true;
-    setFolderLoading(true);
-    setFolderError('');
-    listProjectDataFolders(project.id, folderParent)
-      .then((result) => {
-        if (!active) return;
-        setFolderEntries(result.folders);
-      })
-      .catch((err) => {
-        if (!active) return;
-        setFolderEntries([]);
-        setFolderError(formatApiError(err));
-      })
-      .finally(() => {
-        if (active) setFolderLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [folderPickerOpen, folderParent, project?.id, project?.data_root]);
+    setSelectedDataset((current) => (
+      datasets.some((dataset) => dataset.id === current)
+        ? current
+        : datasetsLoading && !dataRoot ? '' : datasets[0]?.id ?? ''
+    ));
+  }, [dataRoot, datasets, datasetsLoading]);
 
-  useEffect(() => {
-    let active = true;
-    setDatasetsLoading(true);
-    listDatasets()
-      .then((entries) => {
-        if (!active) return;
-        const registeredDatasets = entries.map((entry) => ({
-          id: entry.dataset_id,
-          name: entry.name,
-          description: entry.description || entry.url || entry.name,
-        }));
-        const nextDatasets = [
-          ...(project?.data_root ? [PROJECT_LOCAL_DATASET] : []),
-          ...registeredDatasets,
-        ];
-        if (nextDatasets.length > 0) {
-          setDatasets(nextDatasets);
-          setSelectedDataset((current) => current || (project?.data_root ? 'project-local-data' : nextDatasets[0].id));
-        }
-      })
-      .catch((err) => {
-        if (active) {
-          setError(formatApiError(err));
-        }
-      })
-      .finally(() => {
-        if (active) setDatasetsLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [project?.data_root]);
-
-  const handleDiscover = async () => {
-    if (!selectedDataset) return;
-    if (selectedDataset === 'project-local-data' && !project?.data_root) {
-      setError('Configure the project data folder before discovering project-local data.');
-      return;
-    }
-    const cleanPath = normalizeRelativePathInput(datasetPath);
-    if (cleanPath === null) {
-      setError('Dataset folder must be a relative path inside the project data folder.');
-      return;
-    }
-    setLoading(true);
-    setError('');
-    try {
-      await discover(selectedDataset, cleanPath || undefined);
-    } catch (err) {
-      setError(formatApiError(err));
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleImportParticipantTable = async () => {
-    if (!participantPath.trim()) return;
-    const cleanPath = normalizeRelativePathInput(participantPath);
-    if (cleanPath === null) {
-      setError('Table path must be relative to the project data folder.');
-      return;
-    }
-    setMetadataLoading(true);
-    setError('');
-    try {
-      await importParticipantTable(cleanPath, idColumn.trim() || 'participant_id', includeColumn.trim(), {
-        group_column: groupColumn.trim(),
-        label_column: labelColumn.trim() || groupColumn.trim(),
-        site_column: siteColumn.trim(),
-        scanner_column: scannerColumn.trim(),
-        covariate_columns: covariateColumns
-          .split(',')
-          .map((column) => column.trim())
-          .filter(Boolean),
-        session_column: sessionColumn.trim(),
-        timepoint_column: timepointColumn.trim(),
-        pair_id_column: pairIdColumn.trim(),
-        dyad_id_column: dyadIdColumn.trim(),
-        participant_role_column: participantRoleColumn.trim(),
-      });
-    } catch (err) {
-      setError(formatApiError(err));
-    } finally {
-      setMetadataLoading(false);
-    }
-  };
+  const handleDiscover = () => discoverDataset(selectedDataset, datasetPath);
+  const handleImportParticipantTable = () => importParticipants(
+    participantPath, idColumn.trim() || 'participant_id', includeColumn.trim(), {
+      group_column: groupColumn.trim(),
+      label_column: labelColumn.trim() || groupColumn.trim(),
+      site_column: siteColumn.trim(),
+      scanner_column: scannerColumn.trim(),
+      covariate_columns: covariateColumns
+        .split(',')
+        .map((column) => column.trim())
+        .filter(Boolean),
+      session_column: sessionColumn.trim(),
+      timepoint_column: timepointColumn.trim(),
+      pair_id_column: pairIdColumn.trim(),
+      dyad_id_column: dyadIdColumn.trim(),
+      participant_role_column: participantRoleColumn.trim(),
+    },
+  );
 
   return (
     <div className="page data-import work-page">

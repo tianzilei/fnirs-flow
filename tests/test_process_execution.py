@@ -1,11 +1,100 @@
 from __future__ import annotations
 
 import json
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
+from types import SimpleNamespace
 
+import pytest
+
+from fnirs_flow.execution import run_scheduler
+from fnirs_flow.execution.dag_scheduler import schedule_run_atoms
+from fnirs_flow.execution.engine import RunContext
+from fnirs_flow.execution.errors import ExecutionCancelledError
 from fnirs_flow.execution.models import ExecutionRequest
 from fnirs_flow.execution.orchestrator_impl import ExecutionService
 from fnirs_flow.settings import Settings
+
+
+def test_run_schedule_repairs_legacy_layers_and_retains_cross_scope_dependencies():
+    run_atoms = [{"atom_id": atom_id} for atom_id in ("transform", "read", "output")]
+    group_atom = {"atom_id": "cohort", "execution_scope": "group"}
+    dag = {
+        "execution_layers": [["transform", "read", "cohort"]],
+        "edges": [
+            {"source": "read", "target": "transform"},
+            {"source": "transform", "target": "output"},
+            {"source": "cohort", "target": "output"},
+        ],
+    }
+    layers, atoms, predecessors = schedule_run_atoms(dag, [*run_atoms, group_atom], run_atoms)
+
+    assert layers == [["read"], ["transform"], ["output"]]
+    assert atoms["cohort"] is group_atom
+    assert predecessors["output"] == {"cohort", "transform"}
+
+
+def test_run_schedule_rejects_legacy_cycles_without_dropping_atoms():
+    atoms = [{"atom_id": "a"}, {"atom_id": "b"}]
+    dag = {
+        "execution_layers": [["a", "b"]],
+        "edges": [{"source": "a", "target": "b"}, {"source": "b", "target": "a"}],
+    }
+    with pytest.raises(ValueError, match="Cycle"):
+        schedule_run_atoms(dag, atoms, atoms)
+
+
+@pytest.mark.parametrize("cancelled", [True, False])
+def test_process_scheduler_never_runs_a_serial_retry(monkeypatch, tmp_path, cancelled):
+    future = Future()
+    if not cancelled:
+        future.set_exception(RuntimeError("worker failure"))
+    submitted = []
+    shutdown = []
+    progress = []
+    checks = 0
+
+    class Pool:
+        def __init__(self, *, max_workers):
+            assert max_workers == 2
+
+        def submit(self, worker, payload):
+            assert worker is run_scheduler.execute_run_worker
+            submitted.append(payload)
+            return future
+
+        def shutdown(self, **kwargs):
+            shutdown.append(kwargs)
+
+    def check_cancelled():
+        nonlocal checks
+        checks += 1
+        if cancelled and checks == 2:
+            raise ExecutionCancelledError("Stop attempt")
+
+    def unexpected_serial_run(*args, **kwargs):
+        pytest.fail("Process attempts must not replay runs serially")
+
+    monkeypatch.setattr(run_scheduler, "ProcessPoolExecutor", Pool)
+    error = ExecutionCancelledError if cancelled else RuntimeError
+    message = "Stop attempt" if cancelled else "must be rolled back"
+    with pytest.raises(error, match=message):
+        run_scheduler.execute_runs(
+            [RunContext(run_id="sub-01")], {}, {}, tmp_path,
+            SimpleNamespace(backend="process", run_workers=2, blas_threads=1),
+            SimpleNamespace(execute=unexpected_serial_run),
+            attempt_id="attempt-1",
+            project_dir=str(tmp_path),
+            continue_on_failure=True,
+            check_cancelled=check_cancelled,
+            emit_progress=lambda event_type, **fields: progress.append((event_type, fields)),
+        )
+
+    assert len(submitted) == 1
+    assert submitted[0]["attempt_id"] == "attempt-1"
+    assert submitted[0]["project_dir"] == str(tmp_path)
+    assert progress == [("run_started", {"run_id": "sub-01"})]
+    assert shutdown == [{"wait": not cancelled, "cancel_futures": True}]
+    assert future.cancelled() == cancelled
 
 
 def test_spawn_process_backend_preserves_manifest_order_and_records_effective_config(tmp_path):

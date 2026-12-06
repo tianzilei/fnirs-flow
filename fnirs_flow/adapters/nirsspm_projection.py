@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import csv
+import hashlib
+import io
 import json
 import math
 import re
@@ -39,7 +41,9 @@ def run_nirsspm_surface_projection_csv(
     if not source.exists():
         raise FileNotFoundError(f"NIRS-SPM projection input CSV not found: {source}")
 
-    rows = _read_csv_rows(source)
+    csv_bytes = source.read_bytes()
+    source_sha256 = hashlib.sha256(csv_bytes).hexdigest()
+    rows = _read_csv_rows(csv_bytes, source)
     if not rows:
         raise ValueError(f"NIRS-SPM projection input CSV has no data rows: {source}")
     if coordinate_stage != "mni_head" or any(
@@ -152,6 +156,7 @@ def run_nirsspm_surface_projection_csv(
         "coordinate_set_id": coordinate_set,
         "atom_id": atom_id,
         "source_file": str(source),
+        "source_sha256": source_sha256,
         "source_file_size": source_stat.st_size,
         "source_file_modified": source_stat.st_mtime_ns,
         "reference_dir": str(projector.reference_dir),
@@ -164,6 +169,7 @@ def run_nirsspm_surface_projection_csv(
         "projection_algorithm": "NIRS-SPM_v4_r1_projection_CS_python_rewrite",
         "projection_stage": DEFAULT_STAGE,
         "surface_reference_count": projector.surface_reference_count,
+        "reference_checksums": getattr(projector, "reference_checksums", {}),
         "validation": validation,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "artifacts": {
@@ -203,9 +209,11 @@ def run_nirsspm_surface_projection_csv(
         "warnings": warnings,
         "provenance": {
             "source_file": str(source),
+            "source_sha256": source_sha256,
             "source_file_size": source_stat.st_size,
             "source_file_modified": source_stat.st_mtime_ns,
             "reference_dir": str(projector.reference_dir),
+            "reference_checksums": getattr(projector, "reference_checksums", {}),
             "projection_algorithm": "NIRS-SPM_v4_r1_projection_CS_python_rewrite",
             "projection_stage": DEFAULT_STAGE,
         },
@@ -220,6 +228,7 @@ class NirsspmSurfaceProjector:
         self.brain_surface_edge = brain_surface_edge
         self.reference_dir = reference_dir
         self.surface_reference_count = len(cortical_surfaces)
+        self.reference_checksums: dict[str, str] = {}
 
     @classmethod
     def from_reference_dir(cls, reference_dir: str | Path) -> NirsspmSurfaceProjector:
@@ -231,17 +240,25 @@ class NirsspmSurfaceProjector:
             raise FileNotFoundError(f"NIRS-SPM surface reference directory not found: {mat_dir}")
 
         cortical_surfaces = []
+        checksums = {}
+
+        def read_mesh(name: str) -> Any:
+            content = (mat_dir / name).read_bytes()
+            checksums[name] = hashlib.sha256(content).hexdigest()
+            return loadmat(io.BytesIO(content))
+
         for index in range(1, 18):
-            mat_path = mat_dir / f"CrtSrfMNISm{index:04d}.mat"
-            mat = loadmat(mat_path)
+            mat = read_mesh(f"CrtSrfMNISm{index:04d}.mat")
             cortical_surfaces.append(
                 np.column_stack([mat["xallM"].ravel(), mat["yallM"].ravel(), mat["zallM"].ravel()]).astype(float)
             )
-        brain_mat = loadmat(mat_dir / "BrainSurfEdgeMNI.mat")
+        brain_mat = read_mesh("BrainSurfEdgeMNI.mat")
         brain_surface_edge = np.column_stack(
             [brain_mat["xallBEM"].ravel(), brain_mat["yallBEM"].ravel(), brain_mat["zallBEM"].ravel()]
         ).astype(float)
-        return cls(cortical_surfaces, brain_surface_edge, ref_dir)
+        projector = cls(cortical_surfaces, brain_surface_edge, ref_dir)
+        projector.reference_checksums = checksums
+        return projector
 
     def project_head_to_cortex(self, points: list[list[float]]) -> Any:
         np = _require_numpy()
@@ -327,8 +344,8 @@ def _resolve_source_path(source_path: str | Path, base_dir: str | Path | None) -
     return source
 
 
-def _read_csv_rows(path: Path) -> list[dict[str, str]]:
-    with path.open("r", newline="", encoding="utf-8-sig") as stream:
+def _read_csv_rows(content: bytes, path: Path) -> list[dict[str, str]]:
+    with io.StringIO(content.decode("utf-8-sig"), newline="") as stream:
         reader = csv.DictReader(stream)
         if not reader.fieldnames:
             raise ValueError(f"NIRS-SPM projection CSV has no header: {path}")

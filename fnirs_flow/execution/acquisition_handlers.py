@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from hashlib import sha256
 from pathlib import Path
 
 from fnirs_flow.execution.artifacts import ArtifactRecord, ArtifactStore
@@ -16,6 +17,7 @@ OPERATIONS = frozenset(
         "brainstorm_digitize_import",
         "assign_probe_geometry",
         "nirs_spm_spatial_registration",
+        "nirs_spm_spatial_registration_projection",
         "nirs_spm_anatomical_labeling",
         "resolve_pathlength_factors",
         "shimadzu_native_hb",
@@ -33,9 +35,10 @@ class AcquisitionAdapter:
         self.artifacts = ArtifactStore()
 
 
-def edge_inputs(atom_id, edges, state, *, strict_sources=()):
+def edge_inputs(atom_id, edges, state, *, strict_sources=(), legacy_discovery_raw=None):
     """Only actual named edges can bind auxiliary inputs; duplicates fail."""
     inputs = {}
+    legacy_discovery_raw = legacy_discovery_raw or {}
     for edge in edges:
         if edge.get("target") != atom_id or not edge.get("target_handle"):
             continue
@@ -44,10 +47,13 @@ def edge_inputs(atom_id, edges, state, *, strict_sources=()):
             raise ValueError(f"INPUT_UNAVAILABLE: {source_id}")
         result = state[source_id]
         handle = edge.get("source_handle", "")
+        key = edge["target_handle"]
         if source_id in strict_sources and isinstance(result, dict) and handle and handle not in result:
             raise ValueError(f"OUTPUT_UNAVAILABLE: {source_id}.{handle}")
-        value = result[handle] if isinstance(result, dict) and handle in result else result
-        key = edge["target_handle"]
+        if handle == "data_manifest" and key == "raw_data" and source_id in legacy_discovery_raw:
+            value = legacy_discovery_raw[source_id]
+        else:
+            value = result[handle] if isinstance(result, dict) and handle in result else result
         if key in inputs:
             raise ValueError(f"INPUT_AMBIGUOUS: {atom_id}.{key}")
         inputs[key] = value
@@ -225,20 +231,25 @@ def assign_probe_geometry(context):
     return _emit(context, "assign_probe_geometry", {"geometry": geometry}, files)
 
 
-def nirs_spm_spatial_registration(context):
+def _spatial_registration_result(context):
     from fnirs_flow.acquisition.registration import register_nfri
     from fnirs_flow.acquisition.spatial import (
         load_mni_coordinates,
         load_mri_normalization,
         register_mni,
         register_mri,
-        write_registration,
     )
 
     p = _parameters(context)
     method = p.get("method", "nfri_without_mri")
     if method == "nfri_without_mri":
-        result = register_nfri(_input(context, "geometry", fallback=False), p.get("reference_dir", ""))
+        if p.get("geometry_path") and "geometry" in p.get("_inputs", {}):
+            raise ValueError("REGISTRATION_GEOMETRY_AMBIGUOUS: choose a file or connected probe geometry")
+        source_bytes = Path(p["geometry_path"]).read_bytes() if p.get("geometry_path") else None
+        geometry = json.loads(source_bytes) if source_bytes is not None else _input(context, "geometry", fallback=False)
+        result = register_nfri(geometry, p.get("reference_dir", ""))
+        if source_bytes is not None:
+            result["source_sha256"] = sha256(source_bytes).hexdigest()
     elif method == "mri_with_transform":
         from fnirs_flow.acquisition.signals import file_hash
 
@@ -306,8 +317,49 @@ def nirs_spm_spatial_registration(context):
         result["source_sha256"] = document.get("source_sha256")
     else:
         raise ValueError("REGISTRATION_METHOD_UNAVAILABLE")
+    return result
+
+
+def nirs_spm_spatial_registration(context):
+    from fnirs_flow.acquisition.spatial import write_registration
+
+    p = _parameters(context)
+    result = _spatial_registration_result(context)
     files = write_registration(result, p["_outdir"], formats=p.get("export_formats", ["json", "csv", "mat"]))
     return _emit(context, "nirs_spm_spatial_registration", {"registration": result, "files": files}, files)
+
+
+def nirs_spm_spatial_registration_projection(context):
+    from math import isfinite
+
+    from fnirs_flow.acquisition.anatomy import label_channels, write_anatomical_labels
+    from fnirs_flow.acquisition.spatial import write_registration
+
+    p = _parameters(context)
+    if p.get("project_to_cortex", True) is not True:
+        raise ValueError("CORTICAL_PROJECTION_REQUIRED")
+    registration = _spatial_registration_result(context)
+    if registration["stage"] != "mni_cortex" or registration["unit"] != "mm":
+        raise ValueError("CORTICAL_PROJECTION_REQUIRES_MNI_MM")
+    if p.get("max_registration_rms_mm") is not None:
+        limit = float(p["max_registration_rms_mm"])
+        if not isfinite(limit) or limit <= 0:
+            raise ValueError("MAX_REGISTRATION_RMS_MM: provide a positive finite fit threshold")
+        rms = registration.get("reference_fit_rms_mm") or [registration.get("horn_fit", {}).get("rms_mm")]
+        if rms == [None] or max(rms) > limit:
+            raise ValueError("REGISTRATION_FIT_OUTSIDE_TOLERANCE")
+    result = {"projected_mni_channels": registration}
+    atlases = p.get("atlases", [])
+    if atlases:
+        template_id = registration["template_id"].casefold().replace("-", "_")
+        if not any(marker in template_id for marker in ("mni", "icbm152", "nirs_spm_v4_r1_nfri_17")):
+            raise ValueError("ANATOMY_TEMPLATE_REQUIRED: label a declared MNI-space reference template")
+        result["labels"] = label_channels(registration, p.get("reference_dir", ""),
+                                          atlases=atlases, radius_mm=p.get("radius_mm"))
+    files = write_registration(registration, p["_outdir"], formats=p.get("export_formats", ["json", "csv", "mat"]))
+    if atlases:
+        files.extend(write_anatomical_labels(result["labels"], p["_outdir"]))
+    return _emit(context, "nirs_spm_spatial_registration_projection", result, files)
 
 
 def nirs_spm_anatomical_labeling(context):

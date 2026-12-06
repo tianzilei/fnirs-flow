@@ -38,12 +38,11 @@ function atomToDetail(atom: Record<string, unknown>): NodeDetail {
   };
 }
 
-function templateMatches(template: AtomTemplate, node: NodeDetail): boolean {
-  return Boolean(
-    (node.template_id && template.id === node.template_id) ||
-    (node.operation && template.operation === node.operation) ||
-    (node.atom_type && template.atom_type === node.atom_type),
-  );
+function templateForNode(node: NodeDetail, templates: AtomTemplate[]): AtomTemplate | undefined {
+  const exact = templates.find((template) => template.id === node.template_id);
+  if (exact || !node.operation) return exact;
+  return templates.find((template) => template.id === node.operation && template.operation === node.operation)
+    || templates.find((template) => template.operation === node.operation);
 }
 
 function defaultConfig(atom: Record<string, unknown>, templates: AtomTemplate[]): Record<string, unknown> {
@@ -74,7 +73,7 @@ export function parameterSpecForNode(
   node: NodeDetail,
   templates: AtomTemplate[],
 ): Record<string, unknown> {
-  const templateSpec = templates.find((template) => templateMatches(template, node))?.parameter_specs?.[name] || {};
+  const templateSpec = templateForNode(node, templates)?.parameter_specs?.[name] || {};
   return { ...templateSpec, ...(node.parameter_specs[name] || {}) };
 }
 
@@ -85,9 +84,9 @@ export function parameterOptionsForNode(
   templates: AtomTemplate[],
 ): unknown[] | undefined {
   if (typeof value !== 'string' && typeof value !== 'number') return undefined;
-  const templateOptions = templates.find((template) => templateMatches(template, node))?.parameter_options?.[name] || [];
+  const templateOptions = templateForNode(node, templates)?.parameter_options?.[name];
   const seen = new Set<string>();
-  const options = [...(node.parameter_options[name] || []), ...templateOptions].filter((option) => {
+  const options = (templateOptions ?? node.parameter_options[name] ?? []).filter((option) => {
     if (typeof option !== 'string' && typeof option !== 'number') return false;
     const key = `${typeof option}:${String(option)}`;
     if (seen.has(key)) return false;
@@ -97,7 +96,7 @@ export function parameterOptionsForNode(
   if (!options.length) return undefined;
   const withCurrent = options.some((option) => String(option) === String(value)) || String(value) === ''
     ? options : [value, ...options];
-  return withCurrent.length > 1 ? withCurrent : undefined;
+  return withCurrent;
 }
 
 export function parameterTypeForValue(value: unknown): string {

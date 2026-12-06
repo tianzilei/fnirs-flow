@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useRef, useState, type KeyboardEvent } from 'react';
 import {
   Boxes, CheckCircle2, FileJson, FlaskConical,
   BarChart3, Copy, XCircle
@@ -7,7 +7,8 @@ import { useStore } from '../store';
 import { selectExecuteInfo, selectRuns } from '../features/execution/store';
 import { selectImportStatus } from '../features/packages/store';
 import { selectProject } from '../features/project/store';
-import { formatApiError, getProjectResults, type ArtifactSummary, type ProjectResults } from '../api/client';
+import type { ArtifactSummary, ProjectResults } from '../api/client';
+import { useProjectResults } from '../features/results/useProjectResults';
 import { sanitizeSvg } from '../utils/sanitizeSvg';
 
 interface LocatedArtifact extends ArtifactSummary {
@@ -34,35 +35,9 @@ export function ResultsWorkspace() {
   const [selectedTab, setSelectedTab] = useState<ResultTab>('artifacts');
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [copiedPath, setCopiedPath] = useState<string | null>(null);
-  const [backendResults, setBackendResults] = useState<ProjectResults | null>(null);
-  const [resultsLoading, setResultsLoading] = useState(false);
-  const [resultsError, setResultsError] = useState('');
-
-  useEffect(() => {
-    if (!project || selectedTab === 'artifacts') {
-      setBackendResults(null);
-      setResultsLoading(false);
-      setResultsError('');
-      return;
-    }
-    let active = true;
-    setBackendResults(null);
-    setResultsLoading(true);
-    setResultsError('');
-    getProjectResults(project.id, selectedTab)
-      .then((result) => {
-        if (active) setBackendResults(result);
-      })
-      .catch((error) => {
-        if (active) setResultsError(formatApiError(error));
-      })
-      .finally(() => {
-        if (active) setResultsLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [project, selectedTab]);
+  const { data: backendResults, loading: resultsLoading, error: resultsError } = useProjectResults(
+    project?.id, selectedTab === 'artifacts' ? null : selectedTab, executeInfo?.attempt_id,
+  );
 
   const allArtifacts: LocatedArtifact[] = runs.flatMap((run) =>
     (run.artifacts || []).filter((artifact) => artifact.path).map((a) => ({ ...a, run_id: run.run_id }))

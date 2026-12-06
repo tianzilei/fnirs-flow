@@ -15,7 +15,7 @@ Included content:
 
 - Root release files: `.gitignore`, `CHANGELOG.md`, `PUBLIC_SYNC_SPEC.md`,
   `README.md`, `ai_flow_generation_guide.md`, `cli.py`, `environment.yml`,
-  `pyproject.toml`, `LICENSE`, `LICENSE.md`, and `THIRD_PARTY_NOTICES.md`
+  `pyproject.toml`, `LICENSE`, and `THIRD_PARTY_NOTICES.md`
 - Public source directories: `config/`, `configs/`, `fnirs_flow/`, `schemas/`,
   and `tests/`
 - WebUI release source: selected `webui/` package metadata, Vite/TypeScript
@@ -26,7 +26,7 @@ Included content:
 - Public documentation: `docs/README.md`,
   `docs/specs/fnirs_flow_public_api.md`,
   `docs/specs/method_atom_parameter_ui_contract.md`,
-  `docs/specs/package_profile_spec.md`, and
+  `docs/specs/package_profile_spec.md`,
   `docs/specs/mvp_task_glm_acceptance_checklist.md`, and
   `docs/specs/vendor_processed_hb_analysis.md`
 - Public scripts listed in `PUBLIC_SCRIPT_FILES` inside
@@ -45,6 +45,8 @@ Excluded content must never be present in the public repository:
 - `docs/literature/`, `docs/manuscript/`
 - Development-only evidence-output and release-readiness tests whose required
   `outputs/` artifacts and internal audit tools are intentionally excluded
+- Internal MethodAtom audit tests that require private scope inventories,
+  and the generated internal MethodAtom QA report
 - Development-only real-data benchmark scripts, dataset-specific golden-path
   configurations, and their integration/regression tests are intentionally
   excluded; public examples and tests must use synthetic or domain-neutral data

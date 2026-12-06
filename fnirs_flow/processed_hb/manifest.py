@@ -10,6 +10,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from fnirs_flow.data.tabular import read_delimited_rows
+from fnirs_flow.infrastructure.filesystem import sha256_file
+
 
 @dataclass(frozen=True)
 class ChannelAnnotationTable:
@@ -22,10 +25,6 @@ class ChannelAnnotationTable:
 
     def __len__(self):
         return len(self.rows)
-
-
-def _sha(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def _identity(path: Path) -> tuple[str, str]:
@@ -99,9 +98,9 @@ def build_processed_hb_manifest(
                 "signal_path": rel,
                 "companion_csv_path": companion_path,
                 "signal_size_bytes": signal.stat().st_size,
-                "signal_sha256": _sha(signal),
+                "signal_sha256": sha256_file(signal),
                 "companion_size_bytes": companion_obj.stat().st_size if companion_obj else "",
-                "companion_sha256": _sha(companion_obj) if companion_obj else "",
+                "companion_sha256": sha256_file(companion_obj) if companion_obj else "",
                 "status": status,
                 "reason_code": reason,
                 "expected_channel_count": expected_channel_count,
@@ -163,17 +162,15 @@ def join_channel_annotation_table(
     }
     if isinstance(channel_data, (str, Path)):
         path = Path(channel_data)
-        with path.open(encoding="utf-8-sig", newline="") as stream:
-            rows = list(csv.DictReader(stream))
-        digest = _sha(path)
+        rows = read_delimited_rows(path, require_header=False)
+        digest = sha256_file(path)
     else:
         rows = [dict(r) for r in channel_data]
         digest = hashlib.sha256(repr(rows).encode()).hexdigest()
-    def key(row: Mapping[str, Any]) -> str:
-        return str(row.get("channel_id", row.get("vendor_channel_number", ""))).strip()
-    index: dict[str, dict[str, Any]] = {}
-    vendor_index: dict[str, dict[str, Any]] = {}
-    vendor_numbers: set[str] = set()
+    from .identity import parse_channel_number
+
+    vendor_index: dict[int, dict[str, Any]] = {}
+    vendor_numbers: set[int] = set()
     source_detector_pairs: set[str] = set()
     for source_row in rows:
         missing = [f for f in required_fields if not str(source_row.get(f, "")).strip()]
@@ -184,38 +181,45 @@ def join_channel_annotation_table(
             missing.append("mni_x/mni_y/mni_z")
         if missing:
             raise ValueError(f"channel annotation missing required fields: {missing}")
-        k = key(source_row)
-        if not k or k in index:
-            raise ValueError(f"duplicate or blank channel annotation: {k!r}")
-        vendor_number = str(source_row["vendor_channel_number"]).strip()
+        vendor_number = parse_channel_number(source_row["vendor_channel_number"])
+        channel_number = parse_channel_number(source_row["channel_id"])
+        if vendor_number is None or channel_number != vendor_number:
+            raise ValueError("channel annotation identity is unknown or ambiguous")
         if vendor_number in vendor_numbers:
             raise ValueError(f"duplicate vendor channel number: {vendor_number!r}")
         pair = str(source_row["source_detector_pair"]).strip()
         if pair in source_detector_pairs:
             raise ValueError(f"duplicate source-detector pair: {pair!r}")
-        index[k] = source_row
         vendor_index[vendor_number] = source_row
         vendor_numbers.add(vendor_number)
         source_detector_pairs.add(pair)
+    channels = list(channels)
     names = [str(getattr(c, "channel", c)) for c in channels]
+    numbers = [parsed for name in names if (parsed := parse_channel_number(name)) is not None]
+    if len(set(numbers)) != len(names):
+        raise ValueError("channel identities are unknown or not one-to-one")
+    for channel, number in zip(channels, numbers):
+        declared = getattr(channel, "vendor_channel_number", number)
+        if parse_channel_number(declared) != number:
+            raise ValueError("channel identity is ambiguous")
     if expected_channel_count is not None and len(names) != expected_channel_count:
         raise ValueError(f"expected {expected_channel_count} channels, observed {len(names)}")
     if expected_channel_count is not None and len(rows) != expected_channel_count:
         raise ValueError(f"expected {expected_channel_count} channel annotations, observed {len(rows)}")
     joined: list[dict[str, Any]] = []
     allowed = set(allowed_probe_roles)
-    for i, name in enumerate(names, 1):
-        row: dict[str, Any] | None = index.get(name)
-        if row is None:
-            row = vendor_index.get(str(i))
+    if set(vendor_index) - set(numbers):
+        raise ValueError("channel annotation contains unknown channels")
+    for number, name in zip(numbers, names):
+        row: dict[str, Any] | None = vendor_index.get(number)
         if row is None:
             raise ValueError(f"missing channel annotation for {name}")
         role = row.get("probe_role", "subject_re")
         if role not in allowed:
             raise ValueError(f"probe role not allowed for channel {name}: {role}")
         item: dict[str, Any] = dict(row)
-        item.setdefault("channel_id", name)
-        item.setdefault("vendor_channel_number", i)
+        item["channel_id"] = name
+        item["vendor_channel_number"] = number
         item["mapping_sha256"] = digest
         item["mapping_version"] = str(item.get("mapping_version") or mapping_version)
         if not item["mapping_version"]:

@@ -13,6 +13,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from fnirs_flow.evidence.contracts import EvidenceDirection as EvidenceDirection
+
 
 class StringEnum(str, Enum):
     """String enum compatible with the project's Python 3.10 floor."""
@@ -22,13 +24,6 @@ class TriState(StringEnum):
     KNOWN = "known"
     UNKNOWN = "unknown"
     NOT_APPLICABLE = "not_applicable"
-
-
-class EvidenceDirection(StringEnum):
-    SUPPORTS = "supports"
-    OPPOSES = "opposes"
-    NEUTRAL = "neutral"
-    BACKGROUND_ONLY = "background_only"
 
 
 class EvidenceStrength(StringEnum):

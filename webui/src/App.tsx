@@ -8,6 +8,9 @@ const ProjectWorkspace = lazy(() => import('./pages/ProjectWorkspace').then(
 const FlowBuilder = lazy(() => import('./pages/FlowBuilder').then(
   ({ FlowBuilder }) => ({ default: FlowBuilder }),
 ));
+const GuidedTask = lazy(() => import('./pages/GuidedTask').then(
+  ({ GuidedTask }) => ({ default: GuidedTask }),
+));
 const AtomLibrary = lazy(() => import('./pages/AtomLibrary').then(
   ({ AtomLibrary }) => ({ default: AtomLibrary }),
 ));
@@ -47,6 +50,7 @@ export default function App() {
             <Route path="projects/:id" element={<ProjectLoader />}>
               <Route index element={<Navigate to="flow" replace />} />
               <Route path="flow" element={<FlowBuilder />} />
+              <Route path="task" element={<GuidedTask />} />
               <Route path="atoms" element={<AtomLibrary />} />
               <Route path="data" element={<DataWorkspace />} />
               <Route path="checks" element={<ValidationDashboard />} />

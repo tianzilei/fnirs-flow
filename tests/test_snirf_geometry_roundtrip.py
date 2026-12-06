@@ -8,7 +8,9 @@ import pytest
 
 from fnirs_flow.acquisition.exports import write_snirf
 from fnirs_flow.acquisition.signals import OpticalSignal
-from fnirs_flow.adapters.mne_nirs_io import read_raw_snirf
+from fnirs_flow.adapters.mne_nirs_adapter import MneNirsAdapter
+from fnirs_flow.adapters.mne_nirs_io import MneSignalStageError, read_raw_snirf
+from fnirs_flow.execution.task_inputs import TaskSignalStageError, inspect_mne_task_inputs
 
 
 @pytest.fixture
@@ -64,3 +66,50 @@ def test_invalid_geometry_does_not_create_partial_file(tmp_path, optical_signal,
     with pytest.raises(ValueError, match="SNIRF_"):
         write_snirf(optical_signal, path, geometry=geometry)
     assert not path.exists()
+
+
+@pytest.mark.parametrize(
+    ("processed_labels", "channel_types", "artifact_type"),
+    [
+        (None, ["fnirs_cw_amplitude", "fnirs_cw_amplitude"], "RawIntensity"),
+        (("dOD", "dOD"), ["fnirs_od", "fnirs_od"], "OpticalDensity"),
+        (("HbO", "HbR"), ["hbo", "hbr"], "HaemoglobinData"),
+    ],
+    ids=["raw-intensity", "optical-density", "haemoglobin"],
+)
+def test_read_run_registers_the_snirf_signal_type(
+    tmp_path, optical_signal, geometry, processed_labels, channel_types, artifact_type
+):
+    pytest.importorskip("mne")
+    # SNIRF optode positions are floating-point coordinates.
+    geometry["optodes"] = {
+        name: [float(coordinate) for coordinate in position] for name, position in geometry["optodes"].items()
+    }
+    path = write_snirf(optical_signal, tmp_path / "run.snirf", geometry=geometry)
+    if processed_labels is not None:
+        with h5py.File(path, "r+") as snirf:
+            for index, label in enumerate(processed_labels, start=1):
+                measurement = snirf[f"nirs/data1/measurementList{index}"]
+                measurement["dataType"][()] = 99999
+                measurement["dataTypeLabel"] = label.encode("ascii")
+
+    adapter = MneNirsAdapter()
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="Extraction of measurement date.*", category=RuntimeWarning)
+        raw = adapter.read_run(path)
+
+    assert raw.get_channel_types() == channel_types
+    artifact, = adapter.artifacts.all()
+    assert artifact.step_id == "read_run"
+    assert artifact.artifact_type == artifact_type
+
+    events = tmp_path / "events.tsv"
+    events.write_text("onset\tduration\ttrial_type\n0.3\t0.2\ttapping\n", encoding="utf-8")
+    if processed_labels is None:
+        counts, _ = inspect_mne_task_inputs(path, events, excluded_conditions=[], threshold=0.01)
+        assert counts == {"tapping": 1}
+    else:
+        with pytest.raises(TaskSignalStageError, match=artifact_type):
+            inspect_mne_task_inputs(path, events, excluded_conditions=[], threshold=0.01)
+        with pytest.raises(MneSignalStageError, match=artifact_type):
+            adapter.to_optical_density(raw)

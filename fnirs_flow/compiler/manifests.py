@@ -12,14 +12,21 @@ from pathlib import Path
 from typing import Any
 
 from fnirs_flow.flow.models import FlowGraph
+from fnirs_flow.infrastructure.canonical_json import canonical_json_sha256
 from fnirs_flow.infrastructure.portability import portable_json_value
-from fnirs_flow.validation.models import RiskItem
+from fnirs_flow.reporting.readiness import write_reporting_checklist as write_reporting_checklist
+from fnirs_flow.reporting.readiness import write_risk_register as write_risk_register
 
 
 def _portable_template_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
     """Return a declaration snapshot without machine-local source paths."""
     portable = portable_json_value(snapshot)
     return portable if isinstance(portable, dict) else {}
+
+
+def template_definition_sha256(snapshot: dict[str, Any]) -> str | None:
+    portable = _portable_template_snapshot(snapshot)
+    return canonical_json_sha256(portable) if portable else None
 
 
 def _definition_filename(template_id: str, content: bytes) -> str:
@@ -65,6 +72,8 @@ def write_method_atom_manifest(flow: FlowGraph, outdir: Path) -> Path:
 
         is_local = origin == "imported" or trust_level == "imported_custom"
         snapshot = _portable_template_snapshot(atom.template_snapshot)
+        if snapshot:
+            record["template_definition_sha256"] = canonical_json_sha256(snapshot)
         if is_local and atom.template_id and snapshot:
             definition = definition_by_template.get(atom.template_id)
             if definition is None:
@@ -128,38 +137,6 @@ def write_adapter_manifest(flow: FlowGraph, outdir: Path) -> Path:
         "atom_edge_count": len(flow.edges),
     }
     path = outdir / "adapter_manifest.json"
-    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    return path
-
-
-def write_risk_register(risks: list[RiskItem], outdir: Path) -> Path:
-    """Write risk_register.json with atom-level affected objects."""
-    data = {
-        "schema_version": "0.2.0",
-        "risks": [r.model_dump() for r in risks],
-        "risk_count": len(risks),
-        "atom_risks": [r.model_dump() for r in risks if r.affected_object and r.affected_object.startswith("atom:")],
-    }
-    path = outdir / "risk_register.json"
-    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    return path
-
-
-def write_reporting_checklist(outdir: Path) -> Path:
-    """Write reporting_checklist.json."""
-    data = {
-        "schema_version": "0.2.0",
-        "required_sections": [
-            "dataset_description",
-            "acquisition_parameters",
-            "preprocessing_pipeline",
-            "qc_summary",
-            "analysis_model",
-            "results_summary",
-            "reproducibility_manifest",
-        ],
-    }
-    path = outdir / "reporting_checklist.json"
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")
     return path
 

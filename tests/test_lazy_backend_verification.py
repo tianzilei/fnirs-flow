@@ -13,6 +13,7 @@ These tests verify:
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import time
 
@@ -93,20 +94,19 @@ class TestBackendRegistryLazyLoading:
 
     def test_list_all_no_import(self):
         """list_all() returns backend IDs without importing any backend."""
-        for k in list(sys.modules.keys()):
-            if "cedalion" in k.lower() or "mne" in k.lower():
-                del sys.modules[k]
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", """
+import sys
+from fnirs_flow.adapters.backend_registry import get_registry
 
-        from fnirs_flow.adapters.backend_registry import get_registry
-        reg = get_registry()
-
-        all_ids = reg.list_all()
-        assert "cedalion" in all_ids
-        assert "mne_nirs" in all_ids
-
-        # No backend modules imported
-        assert "fnirs_flow.adapters.cedalion_adapter" not in sys.modules
-        assert "fnirs_flow.adapters.mne_nirs_adapter" not in sys.modules
+assert {"cedalion", "mne_nirs"} <= set(get_registry().list_all())
+assert not {"cedalion", "mne", "mne_nirs"} & sys.modules.keys()
+assert "fnirs_flow.adapters.cedalion_adapter" not in sys.modules
+assert "fnirs_flow.adapters.mne_nirs_adapter" not in sys.modules
+"""],
+            capture_output=True, text=True, timeout=15, check=False,
+        )
+        assert result.returncode == 0, result.stderr
 
 
 # ============================================================================

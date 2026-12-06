@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any, cast
 
+from fnirs_flow.execution.dag_payload import assert_atom_security, execution_atoms
 from fnirs_flow.execution.engine import RunContext, _build_run_id, normalize_entity_labels
 from fnirs_flow.execution.models import ExecutionRequest
+from fnirs_flow.execution.operation_contracts import resolve_atom_backend_id
 from fnirs_flow.infrastructure.uri import ProjectURI
+from fnirs_flow.settings import Settings
 
 
 def load_plan(compiled_dir: Path) -> dict[str, Any]:
@@ -87,3 +91,24 @@ def resolve_runs(compiled_dir: Path, request: ExecutionRequest) -> list[RunConte
     if not runs:
         raise ValueError("No data runs matched the execution request")
     return runs
+
+
+def validate_dag(dag: dict[str, Any], settings: Settings | None = None) -> None:
+    """Check backend compatibility and atom trust before scheduling work."""
+    from fnirs_flow.adapters.backend_compatibility import backend_conflict
+    from fnirs_flow.adapters.backend_worker_profiles import worker_profiles
+
+    atoms = execution_atoms(dag)
+    backend_ids = {resolve_atom_backend_id(atom, "mne_nirs") for atom in atoms}
+    profiles = worker_profiles(settings or Settings.from_env())
+    conflict = backend_conflict(backend_ids, profiles)
+    if conflict is None and (in_process_conflict := backend_conflict(backend_ids)):
+        environments = {
+            Path(profiles[backend].inspect([])["prefix"] if backend in profiles else sys.prefix).resolve()
+            for backend in ("cedalion", "mne_nirs")
+        }
+        if len(environments) == 1:
+            conflict = in_process_conflict
+    if conflict:
+        raise ValueError(conflict)
+    assert_atom_security(dag)

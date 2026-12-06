@@ -120,8 +120,19 @@ def read_processed_hb_artifact_mask(
         raise ValueError("ARTIFACT_MASK_SCHEMA_INVALID: first column must be time_s")
     expected = list(map(str, channel_ids))
     observed = fields[1:]
-    if observed != expected:
+    from .identity import parse_channel_number
+
+    expected_numbers = [parse_channel_number(name) for name in expected]
+    observed_numbers = [parse_channel_number(name) for name in observed]
+    if (
+        None in expected_numbers or None in observed_numbers
+        or len(set(expected_numbers)) != len(expected_numbers)
+        or len(set(observed_numbers)) != len(observed_numbers)
+        or set(observed_numbers) != set(expected_numbers)
+    ):
         raise ValueError("ARTIFACT_MASK_CHANNEL_MISMATCH")
+    by_number = dict(zip(observed_numbers, observed))
+    aligned_columns = [by_number[number] for number in expected_numbers]
     if not rows:
         raise ValueError("ARTIFACT_MASK_EMPTY")
     try:
@@ -135,7 +146,7 @@ def read_processed_hb_artifact_mask(
     falsehood = {"0", "false"}
     source_mask = np.empty((len(rows), len(expected)), dtype=bool)
     for row_index, row in enumerate(rows):
-        for channel_index, channel in enumerate(expected):
+        for channel_index, channel in enumerate(aligned_columns):
             value = str(row.get(channel, "")).strip().casefold()
             if value not in truth | falsehood:
                 raise ValueError("ARTIFACT_MASK_VALUE_INVALID")

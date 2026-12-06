@@ -17,7 +17,7 @@ from fnirs_flow.execution.orchestrator_impl import (
 
 
 class ExecutionService(_ExecutionOrchestrator):
-    """Compatibility facade; orchestration lives in ``orchestrator_impl``."""
+    """Stable entry point for compiled plan execution."""
 
 
 __all__ = [

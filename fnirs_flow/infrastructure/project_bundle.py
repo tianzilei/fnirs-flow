@@ -10,10 +10,14 @@ import shutil
 import stat
 import tempfile
 import zipfile
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from fnirs_flow.application.errors import ProjectLockTimeoutError
+from fnirs_flow.infrastructure.concurrency import get_lock_registry
 from fnirs_flow.infrastructure.filesystem import (
     is_macos_metadata_path,
     macos_metadata_ignore,
@@ -36,13 +40,34 @@ MAX_BUNDLE_FILES = 5_000
 MAX_BUNDLE_BYTES = 10 * 1024**2
 MAX_BUNDLE_UNCOMPRESSED_BYTES = MAX_BUNDLE_BYTES
 MAX_BUNDLE_MANIFEST_BYTES = 1024**2
-MAX_PROJECT_METADATA_BYTES = 1024**2
+MAX_PROJECT_METADATA_BYTES = MAX_BUNDLE_MANIFEST_BYTES  # Compatibility alias for the list metadata budget.
 MAX_MEMBER_BYTES = 8 * 1024**2  # single file must not exceed 8 MiB
 MAX_COMPRESSION_RATIO = 1000  # reject zip-bomb-like ratios
+_PROJECT_LIST_FIELDS = ("id", "name", "description")
 
 
 class ProjectBundleError(ValueError):
     """Raised when an editable project bundle is corrupt or unsafe."""
+
+
+class ProjectBundleCapacityError(ProjectBundleError):
+    """Raised when a project revision exceeds the editable storage budget."""
+
+    code = "PROJECT_BUNDLE_CAPACITY_EXCEEDED"
+
+
+def _project_list_metadata(raw: str | bytes) -> dict[str, str]:
+    project = json.loads(raw)
+    if not isinstance(project, dict):
+        raise ProjectBundleError("Project metadata must be an object")
+    summary: dict[str, str] = {}
+    for field in _PROJECT_LIST_FIELDS:
+        if field in project:
+            value = project[field]
+            if not isinstance(value, str):
+                raise ProjectBundleError(f"Invalid project metadata field: {field}")
+            summary[field] = value
+    return summary
 
 
 class ProjectBundleManager:
@@ -72,6 +97,7 @@ class ProjectBundleManager:
         migrated: list[str] = []
         staging_root = self.base_dir / ".staging"
         staging_root.mkdir(parents=True, exist_ok=True)
+        registry = get_lock_registry(self.base_dir / ".locks")
 
         for candidate in sorted(self.base_dir.iterdir()):
             if not candidate.is_dir() or candidate.name.startswith("."):
@@ -80,12 +106,19 @@ class ProjectBundleManager:
                 continue
             project_id = candidate.name
             workspace = self.workspace_path(project_id)
-            if workspace.exists():
+            try:
+                holder, lock = registry.acquire_write(project_id, "legacy_folder_migration", timeout=0)
+            except ProjectLockTimeoutError:
+                continue
+            except OSError:
+                logger.warning("Could not lock legacy project '%s' for migration", project_id, exc_info=True)
                 continue
 
             # Use staging for atomic migration
             staging = staging_root / f"{project_id}-migration"
             try:
+                if workspace.exists() or not (candidate / "project.json").is_file():
+                    continue
                 shutil.copytree(candidate, staging, dirs_exist_ok=True, ignore=macos_metadata_ignore)
                 self._portableize_legacy_staging(staging)
                 self.save_from_staging(
@@ -100,6 +133,7 @@ class ProjectBundleManager:
             finally:
                 if staging.exists():
                     shutil.rmtree(staging, ignore_errors=True)
+                registry.release_write(project_id, holder, lock)
 
         return migrated
 
@@ -138,17 +172,65 @@ class ProjectBundleManager:
                     raise ProjectBundleError("Bundle manifest exceeds the header size limit")
                 manifest: dict[str, Any] = json.loads(archive.read(manifest_info))
 
-                if "project.json" in names:
+                if "project_metadata" in manifest:
+                    summary = manifest["project_metadata"]
+                    if not isinstance(summary, dict) or any(
+                        key not in _PROJECT_LIST_FIELDS or not isinstance(value, str)
+                        for key, value in summary.items()
+                    ):
+                        raise ProjectBundleError("Invalid project metadata in bundle manifest")
+                elif "project.json" in names:
+                    # Older bundles store list fields alongside full design history.
                     project_info = archive.getinfo("project.json")
-                    if project_info.file_size > MAX_PROJECT_METADATA_BYTES:
-                        raise ProjectBundleError("Project metadata exceeds the header size limit")
-                    project_metadata = json.loads(archive.read(project_info))
-                    manifest["project_metadata"] = project_metadata
+                    if project_info.file_size + manifest_info.file_size > MAX_BUNDLE_UNCOMPRESSED_BYTES:
+                        raise ProjectBundleError("Project metadata exceeds the extracted bundle size limit")
+                    manifest["project_metadata"] = _project_list_metadata(archive.read(project_info))
 
                 # The file-level manifest can be large and is irrelevant to the project list.
                 return {key: value for key, value in manifest.items() if key != "files"}
         except (zipfile.BadZipFile, json.JSONDecodeError, KeyError, OSError) as exc:
             raise ProjectBundleError(f"Cannot read bundle header: {exc}") from exc
+
+    def list_project_ids(self) -> list[str]:
+        return [
+            path.name[: -len(BUNDLE_SUFFIX)] for path in sorted(self.base_dir.glob(f"*{BUNDLE_SUFFIX}"))
+            if not is_macos_metadata_path(path.name)
+        ]
+
+    def read_project_summary(self, project_id: str) -> dict[str, Any] | None:
+        """Read one canonical project's bounded listing metadata."""
+        if not project_id or Path(project_id).name != project_id or "\\" in project_id:
+            return None
+        bundle = self.bundle_path(project_id)
+        if not bundle.is_file():
+            return None
+        try:
+            manifest = self.read_bundle_header(bundle)
+            metadata = manifest.get("project_metadata", {})
+            identity = metadata.get("id", manifest.get("project_id", project_id))
+            if identity != project_id:
+                raise ProjectBundleError(f"Bundle name/project id mismatch: {bundle.name} contains {identity!r}")
+            return {
+                "id": identity,
+                "name": metadata.get("name", project_id),
+                "description": metadata.get("description", ""),
+                "revision": manifest.get("revision", 0),
+                "integrity_status": "unknown",
+                "last_verified_at": None,
+                "verification_scope": "header",
+            }
+        except ProjectBundleError as exc:
+            return self._failed_project_summary(project_id, exc)
+
+    def _failed_project_summary(self, project_id: str, error: Exception) -> dict[str, Any]:
+        logger.warning("Corrupt editable project '%s': %s", self.bundle_path(project_id).name, error)
+        return {
+            "id": project_id,
+            "name": project_id,
+            "description": f"Corrupt project: {error}",
+            "integrity_status": "failed",
+            "integrity_error": str(error),
+        }
 
     def load_all(self, *, lazy: bool = True) -> dict[str, dict[str, Any]]:
         """Verify all canonical bundles and materialize fresh managed workspaces.
@@ -157,49 +239,26 @@ class ProjectBundleManager:
         If lazy=False, extract and verify all bundles (original behavior).
         """
         self.migrate_legacy_directories()
+        project_ids = self.list_project_ids()
+        if lazy:
+            return {
+                project_id: metadata for project_id in project_ids
+                if (metadata := self.read_project_summary(project_id)) is not None
+            }
         projects: dict[str, dict[str, Any]] = {}
-        for bundle in sorted(self.base_dir.glob(f"*{BUNDLE_SUFFIX}")):
-            if is_macos_metadata_path(bundle.name):
-                continue
-            project_id = bundle.name[: -len(BUNDLE_SUFFIX)]
+        registry = get_lock_registry(self.base_dir / ".locks")
+        for project_id in project_ids:
             try:
-                if lazy:
-                    # Lazy mode: only read header, don't extract
-                    manifest = self.read_bundle_header(bundle)
-                    project_metadata = manifest.get("project_metadata", {})
-                    metadata = {
-                        "id": project_metadata.get("id", manifest.get("project_id", project_id)),
-                        "name": project_metadata.get("name", project_id),
-                        "description": project_metadata.get("description", ""),
-                        "revision": manifest.get("revision", 0),
-                        "integrity_status": "unknown",
-                        "last_verified_at": None,
-                        "verification_scope": "header",
-                    }
-                    if metadata["id"] != project_id:
-                        raise ProjectBundleError(
-                            f"Bundle name/project id mismatch: {bundle.name} contains {metadata['id']!r}"
-                        )
-                else:
-                    # Full mode: extract and verify
-                    self.extract_verified(project_id)
-                    metadata_path = self.workspace_path(project_id) / "project.json"
-                    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-                    if metadata.get("id") != project_id:
-                        raise ProjectBundleError(
-                            f"Bundle name/project id mismatch: {bundle.name} contains {metadata.get('id')!r}"
-                        )
-                    metadata["integrity_status"] = "verified"
+                with registry.write_lock(project_id, "materialize_project"):
+                    workspace = self.extract_verified(project_id)
+                    metadata = json.loads((workspace / "project.json").read_text(encoding="utf-8"))
+                if metadata.get("id") != project_id:
+                    bundle = self.bundle_path(project_id)
+                    raise ProjectBundleError(f"Bundle name/project id mismatch: {bundle.name} contains "
+                                             f"{metadata.get('id')!r}")
+                metadata["integrity_status"] = "verified"
             except (ProjectBundleError, json.JSONDecodeError, OSError) as exc:
-                logger.warning("Corrupt editable project '%s': %s", bundle.name, exc)
-                # Include corrupt projects in the list with failed integrity status
-                metadata = {
-                    "id": project_id,
-                    "name": project_id,
-                    "description": f"Corrupt project: {exc}",
-                    "integrity_status": "failed",
-                    "integrity_error": str(exc),
-                }
+                metadata = self._failed_project_summary(project_id, exc)
             projects[project_id] = metadata
         return projects
 
@@ -278,6 +337,7 @@ class ProjectBundleManager:
                         "revision": revision,
                         "saved_at": saved_at,
                         "reason": reason,
+                        "project_metadata": _project_list_metadata(metadata_path.read_bytes()),
                         "files": file_manifest,
                     }
                     archive.writestr(BUNDLE_MANIFEST, json.dumps(manifest, indent=2))
@@ -287,7 +347,7 @@ class ProjectBundleManager:
 
             compressed_size = temp_path.stat().st_size
             if compressed_size > MAX_BUNDLE_BYTES:
-                raise ProjectBundleError("Project bundle exceeds the 10 MiB size limit")
+                raise ProjectBundleCapacityError("Project bundle exceeds the 10 MiB size limit")
 
             uncompressed_size = sum(int(f.get("size", 0)) for f in file_manifest.values())
             if compressed_size > 0 and uncompressed_size / compressed_size > MAX_COMPRESSION_RATIO:
@@ -336,27 +396,13 @@ class ProjectBundleManager:
             if bundle_path.stat().st_size > MAX_BUNDLE_BYTES:
                 raise ProjectBundleError("Project bundle exceeds the 10 MiB size limit")
             with zipfile.ZipFile(bundle_path, "r") as archive:
-                names = archive.namelist()
-                if len(names) != len(set(names)):
-                    raise ProjectBundleError("Project bundle contains duplicate paths")
-                if len(names) > MAX_BUNDLE_FILES:
-                    raise ProjectBundleError("Project bundle contains too many files")
-                if BUNDLE_MANIFEST not in names:
-                    raise ProjectBundleError(f"Missing {BUNDLE_MANIFEST}")
-                manifest_info = archive.getinfo(BUNDLE_MANIFEST)
-                if manifest_info.file_size > MAX_BUNDLE_MANIFEST_BYTES:
-                    raise ProjectBundleError("Bundle manifest exceeds the header size limit")
-                manifest: dict[str, Any] = json.loads(archive.read(manifest_info))
+                manifest, names, manifest_size = self._verified_header(archive, expected_project_id)
                 schema_version = manifest.get("schema_version")
-                if schema_version not in SUPPORTED_BUNDLE_SCHEMA_VERSIONS:
-                    raise ProjectBundleError("Unsupported editable project bundle version")
-                if expected_project_id and manifest.get("project_id") != expected_project_id:
-                    raise ProjectBundleError("Project bundle identity does not match its filename")
                 declared = manifest.get("files", {})
                 actual = {name for name in names if name != BUNDLE_MANIFEST}
                 if actual != set(declared):
                     raise ProjectBundleError("Project bundle file manifest does not match archive contents")
-                total_size = manifest_info.file_size
+                total_size = manifest_size
                 for name, details in declared.items():
                     self._validate_member_path(name)
                     if schema_version == BUNDLE_SCHEMA_VERSION and not is_trackable_bundle_path(PurePosixPath(name)):
@@ -370,7 +416,7 @@ class ProjectBundleManager:
                         raise ProjectBundleError(f"Size mismatch for {name}")
                     total_size += info.file_size
                     if total_size > MAX_BUNDLE_UNCOMPRESSED_BYTES:
-                        raise ProjectBundleError("Project bundle is too large when extracted")
+                        raise ProjectBundleCapacityError("Project bundle is too large when extracted")
                     digest = hashlib.sha256()
                     with archive.open(info) as stream:
                         while chunk := stream.read(1024 * 1024):
@@ -391,6 +437,10 @@ class ProjectBundleManager:
                             )
                 if "project.json" not in declared:
                     raise ProjectBundleError("Project bundle has no project.json")
+                if "project_metadata" in manifest and manifest["project_metadata"] != _project_list_metadata(
+                    archive.read("project.json")
+                ):
+                    raise ProjectBundleError("Bundle manifest project metadata does not match project.json")
                 # Validate history integrity if history files are present
                 self._verify_history_integrity(archive, names)
                 return manifest
@@ -398,8 +448,84 @@ class ProjectBundleManager:
             raise ProjectBundleError(f"Unreadable project bundle {bundle_path.name}: {exc}") from exc
 
     def extract_verified(self, project_id: str) -> Path:
-        """Replace the disposable workspace with verified archive contents."""
-        return self._extract_bundle(self.bundle_path(project_id), project_id)
+        """Replace the disposable workspace while the caller holds its project write lock."""
+        workspace = self.workspace_path(project_id)
+        with tempfile.TemporaryDirectory(dir=self.workspace_root, prefix=f".x{project_id}-") as directory:
+            staging = Path(directory) / "workspace"
+            self._extract_verified_to(self.bundle_path(project_id), project_id, staging)
+            if workspace.exists():
+                shutil.rmtree(workspace, ignore_errors=True)
+            staging.replace(workspace)
+        return workspace
+
+    @staticmethod
+    def _verified_header(
+        archive: zipfile.ZipFile, expected_project_id: str | None,
+    ) -> tuple[dict[str, Any], list[str], int]:
+        names = archive.namelist()
+        if len(names) != len(set(names)):
+            raise ProjectBundleError("Project bundle contains duplicate paths")
+        if len(names) > MAX_BUNDLE_FILES:
+            raise ProjectBundleCapacityError("Project bundle contains too many files")
+        try:
+            info = archive.getinfo(BUNDLE_MANIFEST)
+        except KeyError as exc:
+            raise ProjectBundleError(f"Missing {BUNDLE_MANIFEST}") from exc
+        if info.file_size > MAX_BUNDLE_MANIFEST_BYTES:
+            raise ProjectBundleCapacityError("Bundle manifest exceeds the header size limit")
+        manifest = json.loads(archive.read(info))
+        if not isinstance(manifest, dict) or manifest.get("schema_version") not in SUPPORTED_BUNDLE_SCHEMA_VERSIONS:
+            raise ProjectBundleError("Unsupported editable project bundle version")
+        if expected_project_id and manifest.get("project_id") != expected_project_id:
+            raise ProjectBundleError("Project bundle identity does not match its filename")
+        return manifest, names, info.file_size
+
+    def read_project_metadata(self, project_id: str) -> dict[str, Any] | None:
+        """Verify and read project.json from a single committed archive handle."""
+        metadata = self.read_committed_json(project_id, "project.json")
+        if metadata is not None and metadata.get("id") != project_id:
+            raise ProjectBundleError("Project metadata identity does not match its filename")
+        return metadata
+
+    def read_committed_json(self, project_id: str, member_name: str) -> dict[str, Any] | None:
+        """Read a bounded JSON object and check it against the same archive's manifest."""
+        if not project_id or Path(project_id).name != project_id or "\\" in project_id:
+            return None
+        self._validate_member_path(member_name)
+        path = self.bundle_path(project_id)
+        try:
+            with ExitStack() as stack:
+                stream = stack.enter_context(path.open("rb"))
+                if os.fstat(stream.fileno()).st_size > MAX_BUNDLE_BYTES:
+                    raise ProjectBundleError("Project bundle exceeds the 10 MiB size limit")
+                archive = stack.enter_context(zipfile.ZipFile(stream))
+                manifest, names, manifest_size = self._verified_header(archive, project_id)
+                declared = manifest.get("files")
+                if not isinstance(declared, dict) or (member_name in names) != (member_name in declared):
+                    raise ProjectBundleError(f"Bundle manifest disagrees with {member_name}")
+                if member_name not in declared:
+                    return None
+                member = archive.getinfo(member_name)
+                if member.file_size + manifest_size > MAX_BUNDLE_UNCOMPRESSED_BYTES:
+                    raise ProjectBundleCapacityError(f"{member_name} exceeds the extracted bundle size limit")
+                info = declared[member_name]
+                if not isinstance(info, dict) or int(info.get("size", -1)) != member.file_size:
+                    raise ProjectBundleError(f"Size mismatch for {member_name}")
+                if stat.S_ISLNK(member.external_attr >> 16):
+                    raise ProjectBundleError(f"Symbolic links are not allowed in bundles: {member_name}")
+                payload = archive.read(member)
+                if hashlib.sha256(payload).hexdigest() != info.get("sha256"):
+                    raise ProjectBundleError(f"Checksum mismatch for {member_name}")
+                metadata = json.loads(payload)
+                if not isinstance(metadata, dict):
+                    raise ProjectBundleError(f"{member_name} must contain a JSON object")
+                return metadata
+        except FileNotFoundError:
+            return None
+        except ProjectBundleError:
+            raise
+        except (zipfile.BadZipFile, ValueError, KeyError, OSError, TypeError) as exc:
+            raise ProjectBundleError(f"Unreadable {member_name} in {path.name}: {exc}") from exc
 
     def list_versions(self, project_id: str) -> list[dict[str, Any]]:
         """List verified retained bundles, newest revision first."""
@@ -433,8 +559,13 @@ class ProjectBundleManager:
         candidate = self.version_root / project_id / f"revision-{revision:08d}{BUNDLE_SUFFIX}"
         if not candidate.is_file():
             raise ProjectBundleError(f"Retained project revision not found: {revision}")
-        self._extract_bundle(candidate, project_id)
-        return self.save(project_id, reason=f"restored_revision_{revision}")
+        reason = f"restored_revision_{revision}"
+        registry = get_lock_registry(self.base_dir / ".locks")
+        with registry.write_lock(project_id, reason):
+            with tempfile.TemporaryDirectory(dir=self.temp_root, prefix="restore-") as directory:
+                staging = Path(directory) / "workspace"
+                self._extract_verified_to(candidate, project_id, staging)
+                return self.save_from_staging(project_id, staging, reason=reason, restore_unreadable=True)
 
     def extract_retained_to(
         self, project_id: str, revision: int, target_dir: Path
@@ -448,7 +579,48 @@ class ProjectBundleManager:
         candidate = self.version_root / project_id / f"revision-{revision:08d}{BUNDLE_SUFFIX}"
         if not candidate.is_file():
             raise ProjectBundleError(f"Retained project revision not found: {revision}")
-        self.verify(candidate, expected_project_id=project_id)
+        self._extract_verified_to(candidate, project_id, target_dir)
+
+    def extract_committed_to(self, project_id: str, target_dir: Path) -> dict[str, Any]:
+        """Pin one atomically published bundle and extract it away from the workspace."""
+        with self._pin_committed(project_id) as pinned:
+            return self._extract_verified_to(pinned, project_id, target_dir)
+
+    def read_committed_execution_jobs(self, project_id: str) -> dict[str, bytes]:
+        """Read formal receipts without materializing a disposable workspace."""
+        bundle = self.bundle_path(project_id)
+        try:
+            if bundle.stat().st_size > MAX_BUNDLE_BYTES:
+                raise ProjectBundleError("Project bundle exceeds the 10 MiB size limit")
+            with zipfile.ZipFile(bundle) as header:
+                if not self._execution_job_members(header.namelist()):
+                    return {}
+            with self._pin_committed(project_id) as pinned:
+                self.verify(pinned, expected_project_id=project_id)
+                with zipfile.ZipFile(pinned) as archive:
+                    members = self._execution_job_members(archive.namelist())
+                    return {attempt_id: archive.read(member) for attempt_id, member in members.items()}
+        except (zipfile.BadZipFile, OSError) as exc:
+            raise ProjectBundleError(f"Execution jobs could not be read from {bundle.name}: {exc}") from exc
+
+    @staticmethod
+    def _execution_job_members(names: list[str]) -> dict[str, str]:
+        jobs: dict[str, str] = {}
+        for name in names:
+            parts = name.split("/")
+            if len(parts) == 4 and parts[:2] == ["outputs", "attempts"] and parts[-1] == "job.json":
+                jobs[parts[2]] = name
+        return jobs
+
+    @contextmanager
+    def _pin_committed(self, project_id: str) -> Iterator[Path]:
+        with tempfile.TemporaryDirectory(dir=self.temp_root, prefix="committed-read-") as directory:
+            pinned = Path(directory) / self.bundle_path(project_id).name
+            shutil.copyfile(self.bundle_path(project_id), pinned)
+            yield pinned
+
+    def _extract_verified_to(self, candidate: Path, project_id: str, target_dir: Path) -> dict[str, Any]:
+        manifest = self.verify(candidate, expected_project_id=project_id)
         # Clear target before extracting
         if target_dir.exists():
             shutil.rmtree(target_dir, ignore_errors=True)
@@ -462,36 +634,17 @@ class ProjectBundleManager:
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 with archive.open(name) as source, dest.open("wb") as destination:
                     shutil.copyfileobj(source, destination)
-
-    def _extract_bundle(self, bundle: Path, project_id: str) -> Path:
-        self.verify(bundle, expected_project_id=project_id)
-        workspace = self.workspace_path(project_id)
-        staging = self.workspace_root / f".x{project_id}"
-        if staging.exists():
-            shutil.rmtree(staging, ignore_errors=True)
-        staging.mkdir(parents=True)
-        try:
-            with zipfile.ZipFile(bundle, "r") as archive:
-                for name in archive.namelist():
-                    if name == BUNDLE_MANIFEST:
-                        continue
-                    self._validate_member_path(name)
-                    target = staging / PurePosixPath(name)
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    with archive.open(name) as source, target.open("wb") as destination:
-                        shutil.copyfileobj(source, destination)
-            if workspace.exists():
-                shutil.rmtree(workspace, ignore_errors=True)
-            staging.replace(workspace)
-            return workspace
-        finally:
-            if staging.exists():
-                shutil.rmtree(staging, ignore_errors=True)
+        return manifest
 
     def read_manifest(self, bundle_path: Path) -> dict[str, Any]:
         try:
             with zipfile.ZipFile(bundle_path, "r") as archive:
-                result: dict[str, Any] = json.loads(archive.read(BUNDLE_MANIFEST))
+                member = archive.getinfo(BUNDLE_MANIFEST)
+                if member.file_size > MAX_BUNDLE_MANIFEST_BYTES:
+                    raise ProjectBundleCapacityError("Bundle manifest exceeds the header size limit")
+                result = json.loads(archive.read(member))
+                if not isinstance(result, dict):
+                    raise ProjectBundleError("Project bundle manifest must be an object")
                 return result
         except (zipfile.BadZipFile, json.JSONDecodeError, KeyError, OSError) as exc:
             raise ProjectBundleError(f"Cannot read project bundle manifest: {exc}") from exc
@@ -504,7 +657,7 @@ class ProjectBundleManager:
         try:
             manifest = self.read_manifest(bundle)
             return int(manifest.get("revision", 0))
-        except ProjectBundleError:
+        except (ProjectBundleError, TypeError, ValueError):
             return 0
 
     def save_from_staging(
@@ -514,6 +667,7 @@ class ProjectBundleManager:
         *,
         reason: str,
         keep_previous: bool = True,
+        restore_unreadable: bool = False,
     ) -> dict[str, Any]:
         """Create a bundle from *staging_dir* and atomically replace the workspace.
 
@@ -534,6 +688,8 @@ class ProjectBundleManager:
                 previous_manifest = self.verify(bundle, expected_project_id=project_id)
                 bundle_was_valid = True
             except ProjectBundleError:
+                if not restore_unreadable:
+                    raise
                 self._retain_corrupt(project_id, bundle)
                 previous_manifest = {"revision": self._highest_retained_revision(project_id)}
 
@@ -568,13 +724,14 @@ class ProjectBundleManager:
                     "revision": revision,
                     "saved_at": saved_at,
                     "reason": reason,
+                    "project_metadata": _project_list_metadata(metadata_path.read_bytes()),
                     "files": file_manifest,
                 }
                 archive.writestr(BUNDLE_MANIFEST, json.dumps(manifest, indent=2))
 
             compressed_size = temp_path.stat().st_size
             if compressed_size > MAX_BUNDLE_BYTES:
-                raise ProjectBundleError("Project bundle exceeds the 10 MiB size limit")
+                raise ProjectBundleCapacityError("Project bundle exceeds the 10 MiB size limit")
 
             uncompressed_size = sum(int(f.get("size", 0)) for f in file_manifest.values())
             if compressed_size > 0 and uncompressed_size / compressed_size > MAX_COMPRESSION_RATIO:
@@ -702,15 +859,15 @@ class ProjectBundleManager:
             except OSError:
                 continue
             if member_size > MAX_MEMBER_BYTES:
-                raise ProjectBundleError(
+                raise ProjectBundleCapacityError(
                     f"Single file exceeds the 8 MiB per-member limit: {relative_posix.as_posix()} ({member_size} bytes)"
                 )
             file_count += 1
             if file_count > MAX_BUNDLE_FILES:
-                raise ProjectBundleError("Project bundle contains too many files")
+                raise ProjectBundleCapacityError("Project bundle contains too many files")
             total_size += member_size
             if total_size > MAX_BUNDLE_UNCOMPRESSED_BYTES:
-                raise ProjectBundleError("Project bundle exceeds the 10 MiB extracted-size limit")
+                raise ProjectBundleCapacityError("Project bundle exceeds the 10 MiB extracted-size limit")
             yield path
 
     @staticmethod

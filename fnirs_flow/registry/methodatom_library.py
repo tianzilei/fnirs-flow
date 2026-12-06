@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 
 from fnirs_flow.flow.atoms import AtomPort, BackendBinding, MethodAtomCategory, MethodAtomOrigin
+from fnirs_flow.flow.data_export_contract import EXPORT_TYPES
+from fnirs_flow.flow.operation_parameters import REQUIRED_ATOM_PARAMETERS
 from fnirs_flow.registry.node_library import MethodAtomTemplate
 
 PACKAGE_LIBRARY_DIR = Path(__file__).resolve().parent / "methodatom_lib"
@@ -139,7 +141,20 @@ def _cedalion_enrichment() -> tuple[Any, Any]:
 
 
 def _ports(row: dict[str, str]) -> list[AtomPort]:
+    input_record = _safe_json(row.get("input_schema", ""), {})
+    output_record = _safe_json(row.get("output_schema", ""), {})
+    if isinstance(input_record, dict) and isinstance(output_record, dict):
+        if isinstance(input_record.get("ports"), list) and isinstance(output_record.get("ports"), list):
+            return [
+                AtomPort.model_validate({**port, "direction": direction})
+                for direction, record in (("in", input_record), ("out", output_record))
+                for port in record["ports"]
+            ]
     input_schema = _schema_type(row.get("input_schema", ""), "Any")
+    if row.get("atom_id") == "ATOM_channel_distance_computation":
+        input_schema = "RawData"
+    if row.get("atom_id") == "ATOM_hardware_import":
+        input_schema = "FilePath"
     output_schema = _schema_type(row.get("output_schema", ""), "Any")
     input_name = row.get("input_port", "").strip() or row.get("required_input", "").strip() or "input"
     output_name = row.get("output_port", "").strip() or row.get("produced_output", "").strip() or "output"
@@ -216,6 +231,13 @@ def load_literature_method_atom_templates(
             get_cedalion_binding, is_verified_cedalion_atom = _cedalion_enrichment()
             backend_operation = get_cedalion_binding(atom_id)
             default_config = _default_config(row)
+            description = row.get("notes", "").strip()
+            if atom_id == "ATOM_hardware_import":
+                default_config["hardware_format"] = "snirf"
+                description = "Import a device export in standard SNIRF format."
+            required_params = REQUIRED_ATOM_PARAMETERS.get(operation or "", ())
+            for name in required_params:
+                default_config.setdefault(name, None)
             verified_backend_binding = bool(
                 backend_operation and is_verified_cedalion_atom(atom_id)
             )
@@ -223,11 +245,14 @@ def load_literature_method_atom_templates(
                 default_config["readiness_status"] = "needs_attention"
                 default_config["verification_status"] = "contract_test_required"
             elif not backend_operation:
-                # A literature method can be methodologically ready without
-                # having an executable project binding.  Keep that distinction
-                # visible on the canvas and at the compile gate.
                 default_config["readiness_status"] = "needs_attention"
-                default_config["verification_status"] = "backend_binding_required"
+            evidence_conditions = {
+                key: _safe_json(row.get(key, "").strip(), row.get(key, "").strip())
+                for key in (
+                    "applicable_when", "not_applicable_when", "required_metadata_keys",
+                    "required_user_confirmations", "evidence_use", "method_readiness",
+                )
+            }
             tags = [
                 "literature_derived",
                 "methodatom_library",
@@ -238,6 +263,7 @@ def load_literature_method_atom_templates(
                 tags.append("cedalion")
                 if not is_verified_cedalion_atom(atom_id):
                     tags.append("experimental")
+            composite_registration = operation == "nirs_spm_spatial_registration_projection"
             templates.append(
                 MethodAtomTemplate(
                     template_id=template_id,
@@ -245,12 +271,28 @@ def load_literature_method_atom_templates(
                     category=category,
                     atom_type=atom_type,
                     operation=operation,
-                    description=row.get("notes", "").strip(),
+                    description=description,
                     default_config=default_config,
+                    parameter_options={"artifact_type": list(EXPORT_TYPES)} if operation == "data_export" else {},
+                    parameter_specs={
+                        **{name: {"type": "number", "control": "number"} for name in required_params},
+                        **{
+                            name: {"type": "text", "control": "path"}
+                            for name in ("dcm_model_path", "position_path", "green_function_path")
+                            if operation == "sensitivity_analysis"
+                        },
+                    },
+                    metadata={
+                        "evidence_conditions": {key: value for key, value in evidence_conditions.items() if value},
+                    },
                     ports=_ports(row),
                     origin=MethodAtomOrigin.EVIDENCE_DERIVED,
                     evidence_refs=evidence_refs_by_atom.get(atom_id) or _evidence_refs(row),
                     reference=row.get("evidence_refs", "").strip(),
+                    implementation_module=(
+                        "fnirs_flow.execution.acquisition_handlers" if composite_registration else None
+                    ),
+                    implementation_callable=operation if composite_registration else None,
                     tags=[tag for tag in tags if tag],
                     backend_binding=(
                         BackendBinding(

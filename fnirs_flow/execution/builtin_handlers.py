@@ -14,6 +14,7 @@ from fnirs_flow.execution.operation_contracts import (
     OperationSpec,
     canonical_operation,
 )
+from fnirs_flow.flow.operation_parameters import resolve_builtin_parameters, resolve_short_channel_parameters
 
 
 def _public_params(params: dict[str, Any], *, exclude: set[str] | None = None) -> dict[str, Any]:
@@ -39,6 +40,8 @@ class BuiltinOperationHandler(OperationHandler):
         filepath = context.parameters.get("filepath") or context.parameters.get("path") or context.raw
         if filepath is None:
             raise ValueError("read_run requires 'filepath' or 'path'")
+        if context.parameters.get("hardware_format", "snirf") != "snirf":
+            raise ValueError("Hardware import requires a SNIRF export. Native formats use their own readers.")
         return context.adapter.read_run(filepath)
 
     @staticmethod
@@ -78,12 +81,19 @@ class BuiltinOperationHandler(OperationHandler):
                     method=params.get("method", "spectral_power_ratio"),
                 )
             if declared == "bad_channel_detection":
-                return context.adapter.compute_advanced_qc(
+                if set(source.get_channel_types()) != {"fnirs_cw_amplitude"}:
+                    raise ValueError("Bad-channel detection requires raw continuous-wave intensity.")
+                od = context.adapter.to_optical_density(source)
+                report = context.adapter.compute_advanced_qc(
                     source,
-                    sci_threshold=params.get("sci_threshold", params.get("threshold", 0.8)),
-                    cv_threshold=params.get("cv_threshold", params.get("threshold", 0.15)),
-                    snr_threshold=params.get("snr_threshold", params.get("threshold", 2.0)),
+                    sci_threshold=params.get("sci_threshold", 0.8),
+                    cv_threshold=params.get("cv_threshold", 0.15),
+                    snr_threshold=params.get("snr_threshold", 2.0),
+                    od=od,
                 )
+                mask = report["bad_channel_mask"]
+                od.info["bads"] = [name for name, bad in zip(od.ch_names, mask, strict=True) if bad]
+                return {"od_clean": od, "bad_channel_mask": mask, "qc_report": report}
             return context.adapter.compute_qc(
                 source,
                 sci_threshold=params.get("sci_threshold", params.get("threshold", 0.8)),
@@ -101,61 +111,27 @@ class BuiltinOperationHandler(OperationHandler):
             return call(context.adapter.to_optical_density(context.raw))
 
     def _execute_motion_correction(self, context: OperationContext) -> Any:
-        params = context.parameters
-        declared = str(params.get("_declared_operation") or self.spec.operation_id)
-        aliases = {"tddr", "wavelet", "spline", "ica", "pca", "cbsi"}
-        method = declared if declared in aliases else params.get("method", "tddr")
+        declared = str(context.parameters.get("_declared_operation") or self.spec.operation_id)
+        params = resolve_builtin_parameters(declared, context.parameters)
+        if declared == "ica":
+            params["return_components"] = True
         return context.adapter.apply_motion_correction(
             context.raw,
-            method=method,
+            method=params["method"],
             **_public_params(params, exclude={"method"}),
         )
 
     def _execute_filtering(self, context: OperationContext) -> Any:
-        params = context.parameters
-        declared = str(params.get("_declared_operation") or self.spec.operation_id)
-        aliases = {"bandpass", "notch", "lowpass"}
-        filter_type = declared if declared in aliases else params.get("filter_type", "bandpass")
-        implementation = params.get("implementation", params.get("method", "fir"))
-        return context.adapter.apply_filter(
-            context.raw,
-            l_freq=params.get("l_freq", 0.01),
-            h_freq=params.get("h_freq", 0.2),
-            filter_type=filter_type,
-            implementation=implementation,
-            **_public_params(
-                params,
-                exclude={"l_freq", "h_freq", "filter_type", "implementation", "method"},
-            ),
-        )
+        declared = str(context.parameters.get("_declared_operation") or self.spec.operation_id)
+        params = resolve_builtin_parameters(declared, context.parameters)
+        return context.adapter.apply_filter(context.raw, **_public_params(params))
 
     @staticmethod
     def _execute_short_channel_regression(context: OperationContext) -> Any:
-        """Use the backend's native short-channel regression implementation.
-
-        The literature library exposes several descriptive parameter names;
-        only the adapter contract is forwarded so unsupported evidence fields
-        cannot accidentally alter (or break) native execution.
-        """
-        params = context.parameters
-        threshold = params.get(
-            "short_channel_threshold",
-            params.get("short_channel_distance_mm", 10.0),
-        )
-        # MNE uses metres for the distance threshold, while literature rows
-        # conventionally report millimetres.
-        try:
-            threshold = float(threshold)
-            if threshold > 1.0:
-                threshold /= 1000.0
-        except (TypeError, ValueError):
-            threshold = 0.01
-        method = str(params.get("method", params.get("regression_type", "linear")))
-        return context.adapter.apply_short_channel_regression(
-            context.raw,
-            short_channel_threshold=threshold,
-            method=method,
-        )
+        params = resolve_short_channel_parameters(context.parameters)
+        if not params["require_short_channels"]:
+            del params["require_short_channels"]
+        return context.adapter.apply_short_channel_regression(context.raw, **params)
 
     @staticmethod
     def _execute_beer_lambert_law(context: OperationContext) -> Any:
@@ -212,8 +188,33 @@ class BuiltinOperationHandler(OperationHandler):
         )
 
     @staticmethod
+    def _execute_cardiac_coupling_report(context: OperationContext) -> Any:
+        params = resolve_builtin_parameters("cardiac_coupling_report", context.parameters)
+        optical_density = params.get("_inputs", {}).get("od_data")
+        if optical_density is None:
+            raise ValueError("Connect an optical-density input to the cardiac coupling report.")
+        return context.adapter.cardiac_coupling_report(
+            optical_density,
+            band_low_hz=params["band_low_hz"], band_high_hz=params["band_high_hz"],
+            window_seconds=params["window_seconds"], step_seconds=params["step_seconds"],
+        )
+
+    @staticmethod
+    def _execute_short_channel_pca_design(context: OperationContext) -> Any:
+        params = resolve_builtin_parameters("short_channel_pca_design", context.parameters)
+        haemoglobin = params.get("_inputs", {}).get("haemoglobin")
+        design = params.get("design_matrix")
+        if haemoglobin is None or design is None:
+            raise ValueError("Connect aligned haemoglobin and a base design to the short-channel PCA atom.")
+        return context.adapter.short_channel_pca_design(
+            haemoglobin, design,
+            short_channel_threshold=params["short_channel_threshold"], n_components=params["n_components"],
+        )
+
+    @staticmethod
     def _execute_build_design_matrix(context: OperationContext) -> Any:
-        events = context.parameters.get("events")
+        params = resolve_builtin_parameters("build_design_matrix", context.parameters)
+        events = params.get("events")
         if events is None:
             raise ValueError(
                 "build_design_matrix requires 'events' in params. Provide MNE events array or events TSV path."
@@ -221,10 +222,10 @@ class BuiltinOperationHandler(OperationHandler):
         return context.adapter.build_design_matrix(
             context.raw,
             events=events,
-            event_id=context.parameters.get("event_id", {}),
-            hrf_model=context.service._normalize_hrf_model(context.parameters.get("hrf_model", "glover")),
-            drift_order=context.parameters.get("drift_order", 1),
-            high_pass=context.parameters.get("high_pass", 0.01),
+            event_id=params.get("event_id", {}),
+            hrf_model=context.service._normalize_hrf_model(params["hrf_model"]),
+            drift_order=params["drift_order"],
+            high_pass=params["high_pass"],
         )
 
     @staticmethod
@@ -232,12 +233,13 @@ class BuiltinOperationHandler(OperationHandler):
         design_matrix = context.parameters.get("design_matrix")
         if design_matrix is None:
             raise ValueError("first_level_glm requires 'design_matrix' in params. Run build_design_matrix first.")
+        params = resolve_builtin_parameters("first_level_glm", context.parameters)
         kwargs = {
-            "hrf_model": context.service._normalize_hrf_model(context.parameters.get("hrf_model", "glover")),
-            "noise_model": context.parameters.get("noise_model", "ar1"),
+            "hrf_model": context.service._normalize_hrf_model(params["hrf_model"]),
+            "noise_model": params["noise_model"],
         }
-        if "nonfinite_policy" in context.parameters:
-            kwargs["nonfinite_policy"] = context.parameters["nonfinite_policy"]
+        if params["nonfinite_policy"] != "error":
+            kwargs["nonfinite_policy"] = params["nonfinite_policy"]
         return context.adapter.fit_first_level_glm(context.raw, design_matrix, **kwargs)
 
     @staticmethod

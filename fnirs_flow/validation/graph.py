@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fnirs_flow.flow.models import FlowGraph
+from fnirs_flow.validation.adapters import schema_accepts
 from fnirs_flow.validation.models import RiskItem
 from fnirs_flow.validation.order import validate_order_and_empty_policy
 
@@ -36,7 +37,7 @@ def validate_atom_slot_contracts(flow: FlowGraph) -> list[RiskItem]:
         if source_port and target_port:
             source_schema = source_port.port_schema
             target_schema = target_port.port_schema
-            if source_schema != target_schema:
+            if not schema_accepts(source_schema, target_schema):
                 risks.append(
                     RiskItem(
                         risk_id=f"slot-schema-mismatch-{edge.id}",

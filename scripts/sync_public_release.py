@@ -33,7 +33,6 @@ ROOT_FILES = [
     "environment.yml",
     "pyproject.toml",
     "LICENSE",
-    "LICENSE.md",
     "THIRD_PARTY_NOTICES.md",
 ]
 
@@ -150,6 +149,15 @@ PRIVATE_PUBLIC_REL_PATHS = (
     "tests/test_evidence_count_report.py",
     "tests/test_evidence_inventory.py",
     "tests/test_v130_readiness.py",
+    # Audit-specific tests import private scope inventories at collection time.
+    "tests/test_atom_agi_adaptation.py",
+    "tests/test_atom_agi_inventory.py",
+    "tests/test_atom_agi_nirs_spm_references.py",
+    "tests/test_atom_agi_remaining.py",
+    "tests/test_atom_agi_scored_templates.py",
+    "tests/test_atom_agi_spm_inference.py",
+    "tests/test_atom_agi_unblocked.py",
+    "fnirs_flow/registry/methodatom_lib/qa_report.md",
     # The development repository tests its hosted CI workflow. The public
     # repository owns and preserves its own .github policy instead.
     "tests/test_release_governance.py",
@@ -225,7 +233,7 @@ submission/public repository:
 - local Playwright runner and browser test specifications
 - prebuilt WebUI runtime assets used by the Python package
 - selected public docs/specs
-- CI and release validation tools
+- release validation tools
 - license and third-party notice files
 
 It intentionally excludes manuscript drafts, literature extraction materials,

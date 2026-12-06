@@ -4,13 +4,11 @@ from __future__ import annotations
 
 import hmac
 import ipaddress
-from collections.abc import Awaitable, Callable
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from fnirs_flow.settings import Settings
@@ -22,7 +20,6 @@ DEFAULT_CORS_ORIGINS = [
     "http://localhost:5173",
     "http://localhost:8000",
 ]
-CallNext = Callable[[Request], Awaitable[Response]]
 
 
 def is_loopback_host(host: str | None) -> bool:
@@ -112,40 +109,45 @@ class RequestSizeLimitMiddleware:
         )
 
 
-class LocalOnlyWithoutAPIKeyMiddleware(BaseHTTPMiddleware):
-    def __init__(self, app, *, api_key: str) -> None:
-        super().__init__(app)
+class LocalOnlyWithoutAPIKeyMiddleware:
+    def __init__(self, app: ASGIApp, *, api_key: str) -> None:
+        self.app = app
         self.api_key = api_key
 
-    async def dispatch(self, request: Request, call_next: CallNext) -> Response:
-        if self.api_key or request.url.path in PUBLIC_PATHS:
-            return await call_next(request)
-        host = request.client.host if request.client else None
-        if not is_loopback_host(host):
-            return JSONResponse(
-                status_code=403,
-                content={
-                    "detail": (
-                        "Remote API access requires FNIRS_API_KEY. "
-                        "Bind to localhost or set FNIRS_API_KEY before exposing the server."
-                    )
-                },
-            )
-        return await call_next(request)
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and not self.api_key:
+            request = Request(scope)
+            host = request.client.host if request.client else None
+            if request.url.path not in PUBLIC_PATHS and not is_loopback_host(host):
+                await JSONResponse(
+                    status_code=403,
+                    content={
+                        "detail": (
+                            "Remote API access requires FNIRS_API_KEY. "
+                            "Bind to localhost or set FNIRS_API_KEY before exposing the server."
+                        )
+                    },
+                )(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
 
 
-class APIKeyAuthMiddleware(BaseHTTPMiddleware):
-    def __init__(self, app, *, api_key: str) -> None:
-        super().__init__(app)
+class APIKeyAuthMiddleware:
+    def __init__(self, app: ASGIApp, *, api_key: str) -> None:
+        self.app = app
         self.api_key = api_key
 
-    async def dispatch(self, request: Request, call_next: CallNext) -> Response:
-        api_key = self.api_key
-        if not api_key or request.url.path in PUBLIC_PATHS:
-            return await call_next(request)
-        if not hmac.compare_digest(request.headers.get("x-api-key", ""), api_key):
-            return JSONResponse(status_code=401, content={"detail": "Invalid or missing API key"})
-        return await call_next(request)
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and self.api_key:
+            request = Request(scope)
+            if request.url.path not in PUBLIC_PATHS and not hmac.compare_digest(
+                request.headers.get("x-api-key", ""), self.api_key,
+            ):
+                await JSONResponse(status_code=401, content={"detail": "Invalid or missing API key"})(
+                    scope, receive, send,
+                )
+                return
+        await self.app(scope, receive, send)
 
 
 def configure_http_middleware(app: FastAPI, settings: Settings) -> None:

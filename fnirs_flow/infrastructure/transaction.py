@@ -6,22 +6,28 @@ import json
 import logging
 import shutil
 import uuid
+from copy import deepcopy
 from pathlib import Path
+from threading import get_ident
 from typing import Any, Protocol, cast
 
 from fnirs_flow.application.errors import (
+    ProjectLockTimeoutError,
     ProjectRevisionConflictError,
     ProjectTransactionError,
 )
 from fnirs_flow.infrastructure.concurrency import CrossProcessLock, LockHolder, get_lock_registry
 from fnirs_flow.infrastructure.filesystem import macos_metadata_ignore
+from fnirs_flow.infrastructure.project_bundle import ProjectBundleError
 
 
 class ProjectStoreProtocol(Protocol):
     _bundles: Any
     _projects: dict[str, Any]
 
-    def ensure_project_loaded(self, project_id: str) -> bool: ...
+    def ensure_project_loaded(self, project_id: str, *, current_revision: int | None = None) -> bool: ...
+
+    def record_committed_metadata(self, project_id: str, metadata: dict[str, Any], revision: int) -> None: ...
 
     def register_transaction(self, project_id: str, transaction: ProjectTransaction) -> None: ...
 
@@ -31,23 +37,28 @@ logger = logging.getLogger(__name__)
 
 
 def recover_staging_directories(staging_root: Path) -> int:
-    """Delete all leftover staging directories on startup.
-
-    Staging dirs are ephemeral — a crash mid-transaction means the staging
-    data is incomplete and must not be used.  Returns the number of dirs
-    cleaned up.
-    """
+    """Remove abandoned staging only while holding the owning project's lock."""
     count = 0
     if not staging_root.exists():
         return 0
+    registry = get_lock_registry(staging_root.parent / ".locks")
     for entry in sorted(staging_root.iterdir()):
-        if not entry.is_dir():
+        project_id, separator, suffix = entry.name.rpartition("-")
+        if not (project_id and separator and suffix and entry.is_dir()):
+            continue
+        try:
+            holder, lock = registry.acquire_write(project_id, "recover_staging", timeout=0)
+        except ProjectLockTimeoutError:
+            continue
+        except OSError as exc:
+            logger.warning("Could not lock staging dir %s: %s", entry, exc)
             continue
         try:
             shutil.rmtree(entry, ignore_errors=True)
-            count += 1
-        except OSError as exc:
-            logger.warning("Could not remove stale staging dir %s: %s", entry, exc)
+            if not entry.exists():
+                count += 1
+        finally:
+            registry.release_write(project_id, holder, lock)
     return count
 
 
@@ -77,6 +88,7 @@ class ProjectTransaction:
         base_revision: int | None = None,
         expected_head_commit_id: str | None = None,
         lock_timeout: float = 30.0,
+        restore_unreadable: bool = False,
     ) -> None:
         self._store = store
         self._project_id = project_id
@@ -84,12 +96,14 @@ class ProjectTransaction:
         self._base_revision = base_revision
         self._expected_head_commit_id = expected_head_commit_id
         self._lock_timeout = lock_timeout
+        self._restore_unreadable = restore_unreadable
 
         self._staging_dir: Path | None = None
         self._tx_id = uuid.uuid4().hex[:10]
         self._holder: LockHolder | None = None
         self._cross_lock: CrossProcessLock | None = None
         self._committed = False
+        self._original_metadata: dict[str, Any] | None = None
 
     @property
     def output_dir(self) -> Path:
@@ -108,6 +122,9 @@ class ProjectTransaction:
     @property
     def tx_id(self) -> str:
         return self._tx_id
+
+    def owns_current_thread(self) -> bool:
+        return not self._committed and self._holder is not None and self._holder.thread_id == get_ident()
 
     # ------------------------------------------------------------------
     # Context manager protocol
@@ -130,35 +147,24 @@ class ProjectTransaction:
 
         try:
             # 2. Check base_revision
+            current = bundles.read_current_revision(self._project_id)
             if self._base_revision is not None:
-                current = bundles.read_current_revision(self._project_id)
                 if current != self._base_revision:
                     raise ProjectRevisionConflictError(
                         current_revision=current,
                         requested_revision=self._base_revision,
                     )
 
-            # 2b. Check expected HEAD commit (FlowVCS branch concurrency)
-            if self._expected_head_commit_id is not None:
-                self._check_expected_head()
-
             # 3. Ensure the disposable workspace has been materialized, then
             # copy workspace → staging. Materialization replaces the workspace,
             # so it must happen before copytree starts.
-            self._store.ensure_project_loaded(self._project_id)
-            workspace = bundles.workspace_path(self._project_id)
-            if workspace.exists():
-                shutil.copytree(
-                    workspace,
-                    self._staging_dir,
-                    dirs_exist_ok=True,
-                    ignore=macos_metadata_ignore,
-                )
-            else:
-                self._staging_dir.mkdir(parents=True, exist_ok=True)
-
-            # Ensure outputs directory exists in staging
-            (self._staging_dir / "outputs").mkdir(parents=True, exist_ok=True)
+            loaded = self._store.ensure_project_loaded(self._project_id, current_revision=current)
+            if not loaded and not self._restore_unreadable:
+                raise ProjectBundleError("The current project bundle could not be loaded")
+            if self._expected_head_commit_id is not None:
+                self._check_expected_head()
+            self._original_metadata = deepcopy(self._store._projects.get(self._project_id))
+            self._copy_workspace()
 
             # 4. Register transaction so that store.get_output_dir() proxies
             self._store.register_transaction(self._project_id, self)
@@ -171,6 +177,25 @@ class ProjectTransaction:
 
         return self
 
+    def discard_changes(self) -> None:
+        """Reset staged changes while retaining ownership of the project lock."""
+        if not self.owns_current_thread():
+            raise ProjectTransactionError("Only the active transaction owner can discard staged changes")
+        staging = self.staging_dir
+        self._cleanup_staging()
+        if staging.exists():
+            raise ProjectTransactionError("Unable to clear the failed execution's staged files")
+        if self._original_metadata is not None:
+            self._store._projects[self._project_id] = deepcopy(self._original_metadata)
+        self._copy_workspace()
+
+    def _copy_workspace(self) -> None:
+        staging = self.staging_dir
+        workspace = self._store._bundles.workspace_path(self._project_id)
+        if workspace.exists():
+            shutil.copytree(workspace, staging, dirs_exist_ok=True, ignore=macos_metadata_ignore)
+        (staging / "outputs").mkdir(parents=True, exist_ok=True)
+
     def __exit__(
         self,
         exc_type: type[BaseException] | None,
@@ -179,7 +204,8 @@ class ProjectTransaction:
     ) -> None:
         try:
             if not self._committed:
-                # Transaction exited without commit — discard staging
+                if self._original_metadata is not None:
+                    self._store._projects[self._project_id] = self._original_metadata
                 self._cleanup_staging()
         finally:
             self._store.unregister_transaction(self._project_id)
@@ -222,21 +248,20 @@ class ProjectTransaction:
             )
 
         # 3. Save bundle from staging (atomic zip + replace)
+        restore_options = {"restore_unreadable": True} if self._restore_unreadable else {}
         manifest = bundles.save_from_staging(
-            self._project_id,
-            self._staging_dir,
-            reason=self._reason,
+            self._project_id, self._staging_dir, reason=self._reason, **restore_options,
         )
+        self._committed = True
 
         # 4. Reload in-memory metadata from the new workspace
         workspace = bundles.workspace_path(self._project_id)
         metadata_path = workspace / "project.json"
         if metadata_path.exists():
-            self._store._projects[self._project_id] = json.loads(
-                metadata_path.read_text(encoding="utf-8")
+            self._store.record_committed_metadata(
+                self._project_id, json.loads(metadata_path.read_text(encoding="utf-8")), int(manifest["revision"]),
             )
 
-        self._committed = True
         return cast(dict[str, Any], manifest)
 
     # ------------------------------------------------------------------

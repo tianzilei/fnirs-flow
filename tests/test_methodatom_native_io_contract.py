@@ -6,6 +6,7 @@ into different numerical implementations for the same fNIRS operation.
 
 from __future__ import annotations
 
+from fnirs_flow.execution.builtin_handlers import BuiltinOperationHandler
 from fnirs_flow.execution.operations import OperationContext, create_default_registry
 from fnirs_flow.registry.methodatom_library import load_literature_method_atom_templates
 
@@ -69,7 +70,9 @@ def test_literature_core_atoms_use_native_adapter_routes():
     ):
         spec = registry.get(operation)
         assert spec is not None
-        assert spec.handler_factory_for("mne_nirs").__module__.endswith("builtin_handlers")
+        factory = spec.handler_factory_for("mne_nirs")
+        assert factory is not None
+        assert isinstance(factory(spec), BuiltinOperationHandler)
 
 
 def test_literature_aliases_call_native_methods_with_unit_normalization():

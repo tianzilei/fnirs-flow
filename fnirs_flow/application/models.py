@@ -162,18 +162,57 @@ class ProjectSnapshot(BaseModel):
     recommendation_rules_version: str | None = None
 
 
+class RunExportRecordingEvidence(BaseModel):
+    record_id: str
+    short_channel_status: str | None
+
+
+class RunExportMethodEvidence(BaseModel):
+    confirmation_id: str | None = None
+    execution_plan_sha256: str | None = None
+    recordings: list[RunExportRecordingEvidence] | None = None
+
+
+class RunExportEvidence(BaseModel):
+    include_history: bool
+    result_table_count: int
+    result_tables_sha256: dict[str, str] | None = None
+    method_evidence: RunExportMethodEvidence | None = None
+
+
 class ExportResult(BaseModel):
     package_path: str
     size_bytes: int
     profile: str = "reproducibility_package"
+    project_id: str | None = None
+    run_id: str | None = None
+    snapshot_id: str | None = None
+    verified: bool | None = None
+    run_evidence: RunExportEvidence | None = None
     contents: list[str] = Field(default_factory=list)
+    submission_lookup: str | None = None
+
+
+class RunExportLookup(ExportResult):
+    project_id: str
+    run_id: str
+    snapshot_id: str
+    verified: Literal[True]
 
 
 class ExportRequest(BaseModel):
     profile: str = "reproducibility_package"
     snapshot_id: str | None = None
     attempt_id: str | None = None
+    run_id: str | None = None
     include_history: bool = False
+
+
+class RunArchiveResult(BaseModel):
+    run_id: str
+    snapshot_id: str
+    archive_sha256: str
+    archive_path: str
 
 
 class ArtifactSummary(BaseModel):
@@ -212,6 +251,9 @@ class RunSummary(BaseModel):
 
 class ExecuteResult(BaseModel):
     attempt_id: str = ""
+    snapshot_id: str = ""
+    commit_id: str = ""
+    run_archive_sha256: str | None = None
     total_runs: int
     successful: int
     failed: int
@@ -219,21 +261,79 @@ class ExecuteResult(BaseModel):
     failure_ids: list[str] = Field(default_factory=list)
 
 
-class ExecutionJobRead(BaseModel):
-    """Persistent state for one execution attempt."""
-
+class _ExecutionJobState(BaseModel):
     attempt_id: str
     project_id: str
     commit_id: str = ""
     snapshot_id: str = ""
+    confirmation_id: str = ""
+    submission_digest: str = ""
+    submission_scope: str = ""
     status: str
+    status_url: str = ""
     created_at: str
     started_at: str = ""
     completed_at: str = ""
     recovery_count: int = 0
     cancel_requested: bool = False
-    result: ExecuteResult | None = None
     error: str | None = None
+    error_code: str | None = None
+
+
+class ExecutionJobRead(_ExecutionJobState):
+    """Persistent state for one execution attempt."""
+
+    result: ExecuteResult | None = None
+
+
+class ExecutionJobDetail(_ExecutionJobState):
+    """Full job response with the next request before the recording details."""
+
+    next_request: dict[str, Any] | None = None
+    details_request: dict[str, Any] | None = None
+    result: ExecuteResult | None = None
+
+
+ExecutionJobView = Literal["full", "receipt"]
+
+
+class ExecutionStepFailureReceipt(BaseModel):
+    atom_id: str
+    status: str
+    error: str | None
+    warnings: list[str]
+
+
+class ExecutionRecordingReceipt(BaseModel):
+    run_id: str
+    status: str
+    short_channel_status: str | None
+    failures: list[ExecutionStepFailureReceipt]
+
+
+class ExecutionResultReceipt(BaseModel):
+    total_runs: int
+    successful: int
+    failed: int
+    failure_ids: list[str]
+    runs: list[ExecutionRecordingReceipt]
+
+
+class ExecutionPreviewReceipt(BaseModel):
+    record_id: str
+    positive: str
+    negative: str
+    short_channel: Literal["apply", "omit"]
+
+
+class ExecutionJobReceipt(_ExecutionJobState):
+    """Status and next operation, with detail available at status_url."""
+
+    view: Literal["receipt"]
+    next_request: dict[str, Any] | None
+    details_request: dict[str, Any] | None = None
+    result: ExecutionResultReceipt | None
+    preview: ExecutionPreviewReceipt | None
 
 
 class ProjectLockInfo(BaseModel):
@@ -338,11 +438,15 @@ class PortDescription(BaseModel):
 class OperationContract(BaseModel):
     canonical_operation: str
     execution_scope: str
+    execution_route: str = "literature_candidate"
+    environment_status: str = "not_applicable"
+    numerical_equivalence: str = "not_applicable"
     capabilities: list[str] = Field(default_factory=list)
     supported_backends: list[str] = Field(default_factory=list)
     handler_backends: list[str] = Field(default_factory=list)
     artifact_contract: dict[str, Any] = Field(default_factory=dict)
     allow_reviewed_noop: bool = False
+    blocked_reason: str | None = None
 
 
 class AtomTemplate(BaseModel):
@@ -369,6 +473,7 @@ class AtomTemplate(BaseModel):
     implementation_status: str = "managed"
     capability_manifest: dict[str, Any] | None = None
     operation_contract: OperationContract | None = None
+    evidence_conditions: dict[str, Any] = Field(default_factory=dict)
 
 
 class EmptyMarkerSpec(BaseModel):

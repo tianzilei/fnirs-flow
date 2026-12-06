@@ -75,6 +75,8 @@ class TestMneNirsAdapter:
 
         raw = MagicMock()
         raw.info = {"sfreq": 10.0}
+        raw.ch_names = ["S1_D1 760", "S2_D2 760"]
+        raw.get_channel_types.return_value = ["fnirs_cw_amplitude"] * 2
         time = np.arange(1000) / raw.info["sfreq"]
         signal = 100 + np.sin(2 * np.pi * 0.1 * time) + 0.01 * np.sin(2 * np.pi * 0.8 * time)
         raw.get_data.return_value = np.tile(signal, (2, 1))
@@ -84,6 +86,7 @@ class TestMneNirsAdapter:
         adapter = CurrentMneNirsAdapter()
 
         with (
+            patch("fnirs_flow.adapters.mne_nirs_adapter.optical_density", return_value=raw),
             patch(
                 "fnirs_flow.adapters.mne_nirs_adapter.scalp_coupling_index",
                 return_value=np.array([np.nan, 0.9]),
@@ -113,6 +116,7 @@ class TestMneNirsStepsMocked:
     def test_optical_density_calls_mne(self):
         with patch("mne.preprocessing.nirs.optical_density") as mock_od:
             mock_raw = MagicMock()
+            mock_raw.get_channel_types.return_value = ["fnirs_cw_amplitude"]
             mock_od.return_value = mock_raw
 
             from fnirs_flow.adapters.mne_nirs_steps import optical_density

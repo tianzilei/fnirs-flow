@@ -1,0 +1,3717 @@
+{
+  "templates": {
+    "DATASET_DISCOVERY": {
+      "template_id": "dataset_discovery",
+      "name": "Dataset Discovery",
+      "category": "data",
+      "atom_type": "data_import",
+      "operation": "dataset_discovery",
+      "description": "Discover and enumerate fNIRS dataset files",
+      "default_config": {
+        "dataset_id": ""
+      },
+      "ports": [
+        {
+          "name": "data_manifest",
+          "direction": "out",
+          "port_schema": "DataManifest"
+        }
+      ],
+      "tags": [
+        "data",
+        "input"
+      ]
+    },
+    "BIDS_IMPORT": {
+      "template_id": "bids_import",
+      "name": "BIDS Import",
+      "category": "data",
+      "atom_type": "data_import",
+      "operation": "bids_import",
+      "description": "Import data from BIDS-formatted dataset",
+      "default_config": {
+        "bids_dir": ""
+      },
+      "ports": [
+        {
+          "name": "bids_path",
+          "direction": "in",
+          "port_schema": "FilePath"
+        },
+        {
+          "name": "raw_data",
+          "direction": "out",
+          "port_schema": "RawData"
+        },
+        {
+          "name": "metadata",
+          "direction": "out",
+          "port_schema": "BIDSMetadata"
+        }
+      ],
+      "tags": [
+        "data",
+        "bids"
+      ]
+    },
+    "SNIRF_READER": {
+      "template_id": "snirf_reader",
+      "name": "SNIRF Reader",
+      "category": "data",
+      "atom_type": "data_import",
+      "operation": "snirf_reader",
+      "description": "Read SNIRF format fNIRS data files",
+      "default_config": {
+        "preload": false
+      },
+      "ports": [
+        {
+          "name": "file_path",
+          "direction": "in",
+          "port_schema": "FilePath"
+        },
+        {
+          "name": "raw_data",
+          "direction": "out",
+          "port_schema": "RawData"
+        }
+      ],
+      "reference": "MNE-Python: mne.io.read_raw_snirf",
+      "tags": [
+        "data",
+        "snirf"
+      ]
+    },
+    "RUN_READER": {
+      "template_id": "read_run",
+      "name": "Read Dataset Run",
+      "category": "data",
+      "atom_type": "read_run",
+      "operation": "read_run",
+      "description": "Read each discovered BIDS/SNIRF run from a data manifest",
+      "default_config": {
+        "preload": false
+      },
+      "ports": [
+        {
+          "name": "data_manifest",
+          "direction": "in",
+          "port_schema": "DataManifest"
+        },
+        {
+          "name": "raw_data",
+          "direction": "out",
+          "port_schema": "RawData"
+        }
+      ],
+      "tags": [
+        "data",
+        "bids",
+        "snirf",
+        "run"
+      ]
+    },
+    "VENDOR_PROCESSED_HB_READER": {
+      "template_id": "read_vendor_processed_hb",
+      "name": "Read Vendor Processed Hb",
+      "category": "data",
+      "atom_type": "processed_hb_reader",
+      "operation": "read_vendor_processed_hb",
+      "description": "Read a vendor processed-haemoglobin _RE.TXT recording with strict provenance/QC",
+      "default_config": {
+        "encoding": "auto",
+        "data_branch": "vendor_processed_hb"
+      },
+      "ports": [
+        {
+          "name": "processed_hb_run",
+          "direction": "in",
+          "port_schema": "ProcessedHbRun"
+        },
+        {
+          "name": "processed_hb_recording",
+          "direction": "out",
+          "port_schema": "ProcessedHbRecording"
+        },
+        {
+          "name": "parser_qc",
+          "direction": "out",
+          "port_schema": "ParserQC"
+        }
+      ],
+      "tags": [
+        "data",
+        "vendor_processed_hb",
+        "provenance"
+      ],
+      "implementation_module": "fnirs_flow.execution.processed_hb_handlers",
+      "implementation_callable": "read_vendor_processed_hb_handler"
+    },
+    "FROZEN_MANIFEST_DISCOVERY": {
+      "template_id": "frozen_manifest_discovery",
+      "name": "Frozen Processed-Hb Manifest Discovery",
+      "category": "data",
+      "atom_type": "processed_hb_discovery",
+      "operation": "frozen_manifest_discovery",
+      "description": "Join the four frozen project inputs by explicit fnirs_record_id",
+      "default_config": {
+        "data_branch": "vendor_processed_hb"
+      },
+      "default_execution_scope": "project",
+      "ports": [
+        {
+          "name": "processed_hb_run",
+          "direction": "out",
+          "port_schema": "ProcessedHbRun"
+        },
+        {
+          "name": "processed_hb_manifest",
+          "direction": "out",
+          "port_schema": "ProcessedHbManifest"
+        }
+      ],
+      "tags": [
+        "data",
+        "vendor_processed_hb",
+        "frozen_manifest"
+      ],
+      "implementation_module": "fnirs_flow.execution.processed_hb_handlers",
+      "implementation_callable": "frozen_manifest_discovery_handler"
+    },
+    "FROZEN_EVENT_INGESTION": {
+      "template_id": "ingest_frozen_events",
+      "name": "Ingest Frozen Events",
+      "category": "design",
+      "atom_type": "processed_hb_events",
+      "operation": "ingest_frozen_events",
+      "description": "Load authoritative frozen events without deriving events from vendor Task/Mark columns",
+      "default_config": {
+        "event_source": "fnirs_events.tsv"
+      },
+      "ports": [
+        {
+          "name": "processed_hb_run",
+          "direction": "in",
+          "port_schema": "ProcessedHbRun"
+        },
+        {
+          "name": "frozen_event_set",
+          "direction": "out",
+          "port_schema": "FrozenEventSet"
+        }
+      ],
+      "tags": [
+        "design",
+        "vendor_processed_hb",
+        "frozen_events"
+      ],
+      "implementation_module": "fnirs_flow.execution.processed_hb_handlers",
+      "implementation_callable": "ingest_frozen_events_handler"
+    },
+    "PROCESSED_HB_TIME_REGULARIZATION": {
+      "template_id": "regularize_processed_hb_time",
+      "name": "Regularize Processed-Hb Time",
+      "category": "design",
+      "atom_type": "processed_hb_time_regularization",
+      "operation": "regularize_processed_hb_time",
+      "description": "Audit native timestamps and explicitly create a regular sampling grid",
+      "default_config": {
+        "target_sfreq_policy": "median_native",
+        "interpolation_method": "linear"
+      },
+      "ports": [
+        {
+          "name": "processed_hb_recording",
+          "direction": "in",
+          "port_schema": "ProcessedHbRecording"
+        },
+        {
+          "name": "regularized_hb_recording",
+          "direction": "out",
+          "port_schema": "RegularizedHbRecording"
+        }
+      ],
+      "tags": [
+        "design",
+        "vendor_processed_hb",
+        "timestamps"
+      ],
+      "implementation_module": "fnirs_flow.execution.processed_hb_handlers",
+      "implementation_callable": "regularize_processed_hb_time_handler"
+    },
+    "PROCESSED_HB_DESIGN_COMPILER": {
+      "template_id": "compile_processed_hb_designs",
+      "name": "Compile Processed-Hb Designs",
+      "category": "design",
+      "atom_type": "processed_hb_design",
+      "operation": "compile_processed_hb_designs",
+      "description": "Compile condition, post-event FIR, and event-order GLMs from frozen events",
+      "default_config": {
+        "models": [
+          "glm_conditions_canonical_td_v1",
+          "fir_post_event_0_30_10s_v1",
+          "glm_event_order_linear_canonical_td_v1"
+        ]
+      },
+      "ports": [
+        {
+          "name": "regularized_hb_recording",
+          "direction": "in",
+          "port_schema": "RegularizedHbRecording"
+        },
+        {
+          "name": "frozen_event_set",
+          "direction": "in",
+          "port_schema": "FrozenEventSet"
+        },
+        {
+          "name": "design_bundle_set",
+          "direction": "out",
+          "port_schema": "DesignBundleSet"
+        }
+      ],
+      "tags": [
+        "design",
+        "vendor_processed_hb",
+        "glm",
+        "fir"
+      ],
+      "implementation_module": "fnirs_flow.execution.processed_hb_handlers",
+      "implementation_callable": "compile_processed_hb_designs_handler"
+    },
+    "PROCESSED_HB_FIRST_LEVEL": {
+      "template_id": "fit_processed_hb_first_level",
+      "name": "Fit Processed-Hb First Level",
+      "category": "analysis",
+      "atom_type": "processed_hb_first_level",
+      "operation": "fit_processed_hb_first_level",
+      "description": "Fit requested OLS, AR(1), or AR(1)+Huber solver per channel and chromophore",
+      "default_config": {
+        "solver_requested": "ar1_irls",
+        "fallback_policy": "forbid"
+      },
+      "ports": [
+        {
+          "name": "regularized_hb_recording",
+          "direction": "in",
+          "port_schema": "RegularizedHbRecording"
+        },
+        {
+          "name": "design_bundle_set",
+          "direction": "in",
+          "port_schema": "DesignBundleSet"
+        },
+        {
+          "name": "first_level_fit_set",
+          "direction": "out",
+          "port_schema": "FirstLevelFitSet"
+        }
+      ],
+      "tags": [
+        "analysis",
+        "vendor_processed_hb",
+        "first_level",
+        "covariance"
+      ],
+      "implementation_module": "fnirs_flow.execution.processed_hb_handlers",
+      "implementation_callable": "fit_processed_hb_first_level_handler"
+    },
+    "PROCESSED_HB_CONTRASTS": {
+      "template_id": "estimate_full_contrasts",
+      "name": "Estimate Full Processed-Hb Contrasts",
+      "category": "analysis",
+      "atom_type": "processed_hb_contrasts",
+      "operation": "estimate_full_contrasts",
+      "description": "Estimate scalar t and multidimensional Wald/F contrasts from full beta covariance",
+      "ports": [
+        {
+          "name": "first_level_fit_set",
+          "direction": "in",
+          "port_schema": "FirstLevelFitSet"
+        },
+        {
+          "name": "contrast_set",
+          "direction": "out",
+          "port_schema": "ContrastSet"
+        }
+      ],
+      "tags": [
+        "analysis",
+        "vendor_processed_hb",
+        "contrast"
+      ],
+      "implementation_module": "fnirs_flow.execution.processed_hb_handlers",
+      "implementation_callable": "estimate_full_contrasts_handler"
+    },
+    "PROCESSED_HB_DERIVATIVE_WRITER": {
+      "template_id": "write_processed_hb_derivatives",
+      "name": "Write Processed-Hb Derivatives",
+      "category": "output",
+      "atom_type": "processed_hb_derivatives",
+      "operation": "write_processed_hb_derivatives",
+      "description": "Atomically write processed-Hb derivatives contract 1.0.0 and audit decisions",
+      "default_config": {
+        "derivatives_contract": "1.0.0"
+      },
+      "default_execution_scope": "project",
+      "ports": [
+        {
+          "name": "contrast_set",
+          "direction": "in",
+          "port_schema": "ContrastSet"
+        },
+        {
+          "name": "processed_hb_derivatives",
+          "direction": "out",
+          "port_schema": "ProcessedHbDerivatives"
+        }
+      ],
+      "tags": [
+        "output",
+        "vendor_processed_hb",
+        "derivatives",
+        "audit"
+      ],
+      "implementation_module": "fnirs_flow.execution.processed_hb_handlers",
+      "implementation_callable": "write_processed_hb_derivatives_handler"
+    },
+    "LOCALIZATION_PROJECTION_IMPORT": {
+      "template_id": "localization_projection_import",
+      "name": "Localization Projection Import",
+      "category": "data",
+      "atom_type": "localization_projection_import",
+      "operation": "localization_projection_import",
+      "description": "Import prepared CSV, registration JSON, or native NIRS-SPM MAT coordinates with stage and identity",
+      "default_config": {
+        "path": "",
+        "coordinate_set_id": "",
+        "coordinate_stage": "unknown",
+        "template_id": "",
+        "channel_mapping_path": ""
+      },
+      "default_readiness_status": "not_configured",
+      "default_execution_scope": "group",
+      "metadata": {
+        "method_note": "Imports prepared projection coordinates; does not implement NIRS-SPM/NFRI projection.",
+        "accuracy_caveat": "not_claimed_to_reproduce_nirsspm_accuracy"
+      },
+      "ports": [
+        {
+          "name": "projection_csv",
+          "direction": "in",
+          "port_schema": "ProjectionCoordinateCSV"
+        },
+        {
+          "name": "projected_mni_channels",
+          "direction": "out",
+          "port_schema": "ProjectedMNIChannels"
+        },
+        {
+          "name": "projection_import_manifest",
+          "direction": "out",
+          "port_schema": "ProjectionImportManifest"
+        }
+      ],
+      "tags": [
+        "data",
+        "localization",
+        "projection",
+        "mni",
+        "group"
+      ]
+    },
+    "NIRS_SPM_SURFACE_PROJECTION": {
+      "template_id": "nirs_spm_surface_projection",
+      "name": "NIRS-SPM Surface Projection",
+      "category": "data",
+      "atom_type": "nirs_spm_surface_projection",
+      "operation": "nirs_spm_surface_projection",
+      "description": "Rewrite NIRS-SPM v4 r1 projection_CS: project MNI head-surface coordinates to cortical MNI coordinates using bundled NIRS-SPM surface references",
+      "default_config": {
+        "path": "",
+        "reference_dir": "References/NIRS_SPM_v4_r1",
+        "coordinate_stage": "mni_head",
+        "coordinate_set_id": "",
+        "head_coordinate_columns": {
+          "x": "projected_head_x",
+          "y": "projected_head_y",
+          "z": "projected_head_z"
+        },
+        "reference_coordinate_columns": {
+          "x": "projected_mni_x",
+          "y": "projected_mni_y",
+          "z": "projected_mni_z"
+        }
+      },
+      "default_readiness_status": "needs_attention",
+      "default_execution_scope": "group",
+      "metadata": {
+        "method_note": "Implements projection_CS only. Full NIRS-SPM equivalence also depends on the preceding registration and head-surface MNI coordinate generation."
+      },
+      "ports": [
+        {
+          "name": "head_surface_mni_csv",
+          "direction": "in",
+          "port_schema": "ProjectionCoordinateCSV"
+        },
+        {
+          "name": "nirsspm_projected_mni",
+          "direction": "out",
+          "port_schema": "ProjectedMNIChannels"
+        },
+        {
+          "name": "projection_validation",
+          "direction": "out",
+          "port_schema": "ProjectionValidationReport"
+        }
+      ],
+      "reference": "NIRS-SPM v4 r1: projection_CS.m",
+      "tags": [
+        "data",
+        "localization",
+        "projection",
+        "mni",
+        "nirsspm",
+        "group",
+        "experimental"
+      ]
+    },
+    "FNIRS_FILENAME_INVENTORY": {
+      "template_id": "fnirs_filename_inventory",
+      "name": "fNIRS Filename Inventory",
+      "category": "data",
+      "atom_type": "fnirs_filename_inventory",
+      "operation": "fnirs_filename_inventory",
+      "description": "Inventory fNIRS files and validate study-specific filename components without moving data",
+      "default_config": {
+        "path": "",
+        "filename_pattern": "(\\d{8})(\\d{3})([A-Za-z]{4})(N|E|A|C|P|B|T)",
+        "extensions": [
+          ".snirf",
+          ".nirs",
+          ".txt",
+          ".csv",
+          ".omm"
+        ],
+        "recursive": true
+      },
+      "parameter_specs": {
+        "path": {
+          "type": "text",
+          "control": "path",
+          "description": "Project-relative path inside the project data root."
+        },
+        "filename_pattern": {
+          "type": "text",
+          "control": "text"
+        },
+        "extensions": {
+          "type": "text-list",
+          "control": "text"
+        },
+        "recursive": {
+          "type": "boolean",
+          "control": "checkbox"
+        }
+      },
+      "default_readiness_status": "needs_attention",
+      "default_execution_scope": "group",
+      "metadata": {
+        "source_project": "tianzilei/MainCodeRepo",
+        "source_file": "fnirs_processing/fnirs_sorter.py",
+        "source_commit": "3d904b444c7965c3aad5dfde82dbbe91dfa4f647",
+        "source_license": "Apache-2.0",
+        "reuse_mode": "adapt",
+        "divergence_reason": "Removed pandas and console side effects; added deterministic, non-destructive artifacts."
+      },
+      "ports": [
+        {
+          "name": "source_directory",
+          "direction": "in",
+          "port_schema": "FilePath"
+        },
+        {
+          "name": "filename_inventory",
+          "direction": "out",
+          "port_schema": "FnirsFilenameInventory"
+        },
+        {
+          "name": "validation_tables",
+          "direction": "out",
+          "port_schema": "CSVFile"
+        }
+      ],
+      "reference": "MainCodeRepo: fnirs_processing/fnirs_sorter.py (Apache-2.0)",
+      "tags": [
+        "data",
+        "fnirs",
+        "filename",
+        "inventory",
+        "nirs_spm_tool_adaptation",
+        "group"
+      ]
+    },
+    "NIRS_SPM_HEADER_INSPECTION": {
+      "template_id": "nirs_spm_header_inspection",
+      "name": "NIRS-SPM Header Inspection",
+      "category": "validation",
+      "atom_type": "nirs_spm_header_inspection",
+      "operation": "nirs_spm_header_inspection",
+      "description": "Inspect NIRS-SPM-style text headers and report structural metadata without loading signals",
+      "default_config": {
+        "path": "",
+        "glob_pattern": "*.TXT",
+        "recursive": true,
+        "encoding": "utf-8-sig",
+        "include_subject_id": false
+      },
+      "parameter_specs": {
+        "path": {
+          "type": "text",
+          "control": "path",
+          "description": "Project-relative path inside the project data root."
+        },
+        "glob_pattern": {
+          "type": "text",
+          "control": "text"
+        },
+        "recursive": {
+          "type": "boolean",
+          "control": "checkbox"
+        },
+        "encoding": {
+          "type": "text",
+          "control": "text"
+        },
+        "include_subject_id": {
+          "type": "boolean",
+          "control": "checkbox",
+          "description": "Off by default to keep direct identifiers out of derivatives."
+        }
+      },
+      "default_readiness_status": "needs_attention",
+      "default_execution_scope": "group",
+      "metadata": {
+        "source_project": "tianzilei/MainCodeRepo",
+        "source_file": "fnirs_processing/nirs_to_snirf.py",
+        "source_commit": "3d904b444c7965c3aad5dfde82dbbe91dfa4f647",
+        "source_license": "Apache-2.0",
+        "reuse_mode": "adapt",
+        "divergence_reason": "Retained header inspection only; removed hard-coded demographic values and unvalidated SNIRF writing."
+      },
+      "ports": [
+        {
+          "name": "nirs_spm_text",
+          "direction": "in",
+          "port_schema": "FilePath"
+        },
+        {
+          "name": "header_report",
+          "direction": "out",
+          "port_schema": "NirsspmHeaderInspection"
+        }
+      ],
+      "reference": "MainCodeRepo: fnirs_processing/nirs_to_snirf.py (Apache-2.0)",
+      "tags": [
+        "validation",
+        "fnirs",
+        "nirs_spm",
+        "header",
+        "nirs_spm_tool_adaptation",
+        "group"
+      ]
+    },
+    "PROBE_LAYOUT_SPLIT": {
+      "template_id": "probe_layout_split",
+      "name": "Probe Layout Split",
+      "category": "data",
+      "atom_type": "probe_layout_split",
+      "operation": "probe_layout_split",
+      "description": "Split a probe layout CSV into normalized source, detector, and channel coordinate tables",
+      "default_config": {
+        "path": "",
+        "label_column": "layout",
+        "coordinate_columns": [
+          "x",
+          "y",
+          "z"
+        ],
+        "source_prefixes": [
+          "T",
+          "S"
+        ],
+        "detector_prefixes": [
+          "R",
+          "D"
+        ],
+        "channel_prefixes": [
+          "CH"
+        ],
+        "coordinate_set_id": "probe_layout"
+      },
+      "parameter_specs": {
+        "path": {
+          "type": "text",
+          "control": "path",
+          "description": "Project-relative path inside the project data root."
+        },
+        "label_column": {
+          "type": "text",
+          "control": "text"
+        },
+        "coordinate_columns": {
+          "type": "text-list",
+          "control": "text"
+        },
+        "source_prefixes": {
+          "type": "text-list",
+          "control": "text"
+        },
+        "detector_prefixes": {
+          "type": "text-list",
+          "control": "text"
+        },
+        "channel_prefixes": {
+          "type": "text-list",
+          "control": "text"
+        },
+        "coordinate_set_id": {
+          "type": "text",
+          "control": "text"
+        }
+      },
+      "default_readiness_status": "needs_attention",
+      "default_execution_scope": "group",
+      "metadata": {
+        "source_project": "tianzilei/MainCodeRepo",
+        "source_file": "fnirs_processing/nirs_to_snirf.py",
+        "source_commit": "3d904b444c7965c3aad5dfde82dbbe91dfa4f647",
+        "source_license": "Apache-2.0",
+        "reuse_mode": "adapt",
+        "divergence_reason": "Made output paths explicit and parameterized column names and prefixes."
+      },
+      "ports": [
+        {
+          "name": "probe_layout",
+          "direction": "in",
+          "port_schema": "ProbeLayoutCSV"
+        },
+        {
+          "name": "source_coordinates",
+          "direction": "out",
+          "port_schema": "SourceCoordinates"
+        },
+        {
+          "name": "detector_coordinates",
+          "direction": "out",
+          "port_schema": "DetectorCoordinates"
+        },
+        {
+          "name": "channel_coordinates",
+          "direction": "out",
+          "port_schema": "ChannelCoordinates"
+        },
+        {
+          "name": "layout_manifest",
+          "direction": "out",
+          "port_schema": "ProbeLayoutManifest"
+        }
+      ],
+      "reference": "MainCodeRepo: fnirs_processing/nirs_to_snirf.py (Apache-2.0)",
+      "tags": [
+        "data",
+        "fnirs",
+        "probe",
+        "coordinates",
+        "nirs_spm_tool_adaptation",
+        "group"
+      ]
+    },
+    "NIRX_READER": {
+      "template_id": "nirx_reader",
+      "name": "NIRx Reader",
+      "category": "data",
+      "atom_type": "data_import",
+      "operation": "nirx_reader",
+      "description": "Read NIRx fNIRS data files (NIRScout, NIRSport, NIRSport2)",
+      "ports": [
+        {
+          "name": "file_path",
+          "direction": "in",
+          "port_schema": "FilePath"
+        },
+        {
+          "name": "raw_data",
+          "direction": "out",
+          "port_schema": "RawData"
+        }
+      ],
+      "evidence_refs": [
+        "acq-NIRScout-66",
+        "acq-NIRSport-36",
+        "acq-NIRSport2-36"
+      ],
+      "reference": "MNE-Python: mne.io.read_raw_nirx",
+      "tags": [
+        "data",
+        "nirx"
+      ]
+    },
+    "HITACHI_READER": {
+      "template_id": "hitachi_reader",
+      "name": "Hitachi ETG-4000 Reader",
+      "category": "data",
+      "atom_type": "data_import",
+      "operation": "hitachi_reader",
+      "description": "Read Hitachi ETG-4000 fNIRS data files",
+      "default_config": {
+        "system": "ETG-4000"
+      },
+      "ports": [
+        {
+          "name": "file_path",
+          "direction": "in",
+          "port_schema": "FilePath"
+        },
+        {
+          "name": "raw_data",
+          "direction": "out",
+          "port_schema": "RawData"
+        }
+      ],
+      "evidence_refs": [
+        "acq-ETG-4000-43",
+        "acq-Hitachi-ETG-4000-15"
+      ],
+      "reference": "MNE-Python: mne.io.read_raw_hitachi",
+      "tags": [
+        "data",
+        "hitachi",
+        "etg4000"
+      ]
+    },
+    "ISS_READER": {
+      "template_id": "iss_reader",
+      "name": "ISS Imagent Reader",
+      "category": "data",
+      "atom_type": "data_import",
+      "operation": "iss_reader",
+      "description": "Read ISS Imagent frequency-domain fNIRS data",
+      "default_config": {
+        "system": "ISS_Imagent",
+        "data_type": "frequency_domain"
+      },
+      "ports": [
+        {
+          "name": "file_path",
+          "direction": "in",
+          "port_schema": "FilePath"
+        },
+        {
+          "name": "raw_data",
+          "direction": "out",
+          "port_schema": "RawData"
+        }
+      ],
+      "evidence_refs": [
+        "acq-ISS-Imagent-11",
+        "acq-iss-8"
+      ],
+      "tags": [
+        "data",
+        "iss",
+        "frequency_domain"
+      ]
+    },
+    "TECHEN_READER": {
+      "template_id": "techen_reader",
+      "name": "TechEn CW6 Reader",
+      "category": "data",
+      "atom_type": "data_import",
+      "operation": "techen_reader",
+      "description": "Read TechEn CW6 continuous-wave fNIRS data",
+      "default_config": {
+        "system": "TechEn_CW6"
+      },
+      "ports": [
+        {
+          "name": "file_path",
+          "direction": "in",
+          "port_schema": "FilePath"
+        },
+        {
+          "name": "raw_data",
+          "direction": "out",
+          "port_schema": "RawData"
+        }
+      ],
+      "evidence_refs": [
+        "acq-TechEn-CW6-9"
+      ],
+      "tags": [
+        "data",
+        "techen",
+        "cw6"
+      ]
+    },
+    "KERNEL_READER": {
+      "template_id": "kernel_reader",
+      "name": "Kernel Flow Reader",
+      "category": "data",
+      "atom_type": "data_import",
+      "operation": "kernel_reader",
+      "description": "Read Kernel Flow TD-fNIRS data",
+      "default_config": {
+        "system": "Kernel_Flow",
+        "data_type": "time_domain"
+      },
+      "ports": [
+        {
+          "name": "file_path",
+          "direction": "in",
+          "port_schema": "FilePath"
+        },
+        {
+          "name": "raw_data",
+          "direction": "out",
+          "port_schema": "RawData"
+        }
+      ],
+      "evidence_refs": [
+        "acq-Kernel-Flow-9"
+      ],
+      "tags": [
+        "data",
+        "kernel",
+        "time_domain"
+      ]
+    },
+    "STUDY_DESIGN": {
+      "template_id": "study_design",
+      "name": "Study Design",
+      "category": "design",
+      "atom_type": "design",
+      "operation": "study_design",
+      "description": "Define study design, conditions, and contrasts",
+      "default_config": {
+        "design_type": "block",
+        "conditions": [],
+        "contrasts": []
+      },
+      "ports": [
+        {
+          "name": "design_spec",
+          "direction": "out",
+          "port_schema": "DesignSpec"
+        }
+      ],
+      "tags": [
+        "design",
+        "conditions"
+      ]
+    },
+    "EVENT_EXTRACTION": {
+      "template_id": "event_extraction",
+      "name": "Event Extraction",
+      "category": "design",
+      "atom_type": "design",
+      "operation": "event_extraction",
+      "description": "Extract events from annotations or triggers",
+      "default_config": {
+        "event_id_mapping": {}
+      },
+      "ports": [
+        {
+          "name": "raw_data",
+          "direction": "in",
+          "port_schema": "RawData"
+        },
+        {
+          "name": "events",
+          "direction": "out",
+          "port_schema": "EventData"
+        }
+      ],
+      "tags": [
+        "design",
+        "events"
+      ]
+    },
+    "DESIGN_MATRIX": {
+      "template_id": "design_matrix",
+      "name": "Design Matrix",
+      "category": "design",
+      "atom_type": "design",
+      "operation": "design_matrix",
+      "description": "Construct GLM design matrix from events",
+      "default_config": {
+        "hrf_model": "glover",
+        "drift_model": "polynomial",
+        "drift_order": 3
+      },
+      "parameter_options": {
+        "hrf_model": [
+          "glover",
+          "spm"
+        ]
+      },
+      "ports": [
+        {
+          "name": "haemoglobin",
+          "direction": "in",
+          "port_schema": "HaemoglobinData"
+        },
+        {
+          "name": "design_spec",
+          "direction": "in",
+          "port_schema": "DesignSpec"
+        },
+        {
+          "name": "design_matrix",
+          "direction": "out",
+          "port_schema": "DesignMatrix"
+        }
+      ],
+      "reference": "MNE-NIRS: mne_nirs.experimental_paradigm",
+      "tags": [
+        "design",
+        "glm"
+      ]
+    },
+    "OPTICAL_DENSITY": {
+      "template_id": "optical_density",
+      "name": "Optical Density Conversion",
+      "category": "preprocessing",
+      "atom_type": "optical_density",
+      "operation": "optical_density_conversion",
+      "description": "Convert raw intensity to optical density",
+      "ports": [
+        {
+          "name": "raw_data",
+          "direction": "in",
+          "port_schema": "RawData"
+        },
+        {
+          "name": "geometry",
+          "direction": "in",
+          "port_schema": "ProbeGeometry",
+          "required": false
+        },
+        {
+          "name": "od_data",
+          "direction": "out",
+          "port_schema": "OpticalDensityData"
+        }
+      ],
+      "evidence_refs": [
+        "evidence-mne-od"
+      ],
+      "reference": "MNE-NIRS: mne.preprocessing.nirs.optical_density",
+      "tags": [
+        "preprocessing",
+        "od"
+      ]
+    },
+    "TDDR_MOTION": {
+      "template_id": "tddr_motion_correction",
+      "name": "TDDR Motion Correction",
+      "category": "preprocessing",
+      "atom_type": "motion_correction",
+      "operation": "tddr",
+      "description": "Temporal Derivative Distribution Repair for motion artifacts",
+      "default_config": {
+        "method": "tddr"
+      },
+      "ports": [
+        {
+          "name": "od_data",
+          "direction": "in",
+          "port_schema": "OpticalDensityData"
+        },
+        {
+          "name": "od_corrected",
+          "direction": "out",
+          "port_schema": "OpticalDensityData"
+        }
+      ],
+      "evidence_refs": [
+        "evidence-mne-tddr"
+      ],
+      "reference": "MNE-NIRS: mne.preprocessing.nirs.temporal_derivative_distribution_repair",
+      "tags": [
+        "preprocessing",
+        "motion"
+      ]
+    },
+    "SPLINE_MOTION": {
+      "template_id": "spline_motion_correction",
+      "name": "Spline Motion Correction",
+      "category": "preprocessing",
+      "atom_type": "motion_correction",
+      "operation": "spline",
+      "description": "Spline-based motion artifact correction",
+      "default_config": {
+        "method": "spline",
+        "spline_segments": 3
+      },
+      "ports": [
+        {
+          "name": "od_data",
+          "direction": "in",
+          "port_schema": "OpticalDensityData"
+        },
+        {
+          "name": "od_corrected",
+          "direction": "out",
+          "port_schema": "OpticalDensityData"
+        }
+      ],
+      "tags": [
+        "preprocessing",
+        "motion"
+      ]
+    },
+    "WAVELET_MOTION": {
+      "template_id": "wavelet_motion_correction",
+      "name": "Wavelet Motion Correction",
+      "category": "preprocessing",
+      "atom_type": "motion_correction",
+      "operation": "wavelet",
+      "description": "Wavelet-based motion artifact correction (339 studies in literature)",
+      "default_config": {
+        "method": "wavelet",
+        "wavelet_level": 5
+      },
+      "ports": [
+        {
+          "name": "od_data",
+          "direction": "in",
+          "port_schema": "OpticalDensityData"
+        },
+        {
+          "name": "od_corrected",
+          "direction": "out",
+          "port_schema": "OpticalDensityData"
+        }
+      ],
+      "evidence_refs": [
+        "prep-wavelet-339"
+      ],
+      "reference": "HOMER3: hmrR_MotionCorrectWavelet; Molavi & Dumont 2012",
+      "tags": [
+        "preprocessing",
+        "motion",
+        "wavelet"
+      ]
+    },
+    "ICA_MOTION": {
+      "template_id": "ica_motion_correction",
+      "name": "ICA Motion Correction",
+      "category": "preprocessing",
+      "atom_type": "motion_correction",
+      "operation": "ica",
+      "description": "Independent Component Analysis for motion artifact removal (405 studies)",
+      "default_config": {
+        "method": "ica",
+        "n_components": null,
+        "threshold": 3.0
+      },
+      "ports": [
+        {
+          "name": "od_data",
+          "direction": "in",
+          "port_schema": "OpticalDensityData"
+        },
+        {
+          "name": "od_corrected",
+          "direction": "out",
+          "port_schema": "OpticalDensityData"
+        },
+        {
+          "name": "ica_components",
+          "direction": "out",
+          "port_schema": "ICAComponents"
+        }
+      ],
+      "evidence_refs": [
+        "prep-ica-405"
+      ],
+      "reference": "fNIRS-ICA: Virtanen et al. 2019; Chiarelli et al. 2018",
+      "tags": [
+        "preprocessing",
+        "motion",
+        "ica"
+      ]
+    },
+    "PCA_MOTION": {
+      "template_id": "pca_motion_correction",
+      "name": "PCA Motion Correction",
+      "category": "preprocessing",
+      "atom_type": "motion_correction",
+      "operation": "pca",
+      "description": "Principal Component Analysis for motion artifact removal (56 studies)",
+      "default_config": {
+        "method": "pca",
+        "n_components": 0.95,
+        "threshold": 3.0
+      },
+      "ports": [
+        {
+          "name": "od_data",
+          "direction": "in",
+          "port_schema": "OpticalDensityData"
+        },
+        {
+          "name": "od_corrected",
+          "direction": "out",
+          "port_schema": "OpticalDensityData"
+        }
+      ],
+      "evidence_refs": [
+        "prep-pca-56"
+      ],
+      "reference": "Yücel et al. 2014; HOMER3: hmrR_MotionCorrectPCA",
+      "tags": [
+        "preprocessing",
+        "motion",
+        "pca"
+      ]
+    },
+    "MARA_MOTION": {
+      "template_id": "mara_motion_correction",
+      "name": "MARA Motion Correction",
+      "category": "preprocessing",
+      "atom_type": "motion_correction",
+      "operation": "mara",
+      "description": "Subtract a smoothing spline from masked OD intervals and align segment baselines",
+      "default_config": {
+        "method": "mara",
+        "smoothing": 0.99,
+        "artifact_mask": null
+      },
+      "ports": [
+        {
+          "name": "od_data",
+          "direction": "in",
+          "port_schema": "OpticalDensityData"
+        },
+        {
+          "name": "od_corrected",
+          "direction": "out",
+          "port_schema": "OpticalDensityData"
+        }
+      ],
+      "evidence_refs": [
+        "prep-mara-60"
+      ],
+      "reference": "Scholkmann et al. 2010; HOMER3: hmrR_MotionCorrectSpline",
+      "tags": [
+        "preprocessing",
+        "motion",
+        "mara"
+      ]
+    },
+    "CBSI_MOTION": {
+      "template_id": "cbsi_motion_correction",
+      "name": "CBSI Motion Correction",
+      "category": "preprocessing",
+      "atom_type": "motion_correction",
+      "operation": "cbsi",
+      "description": "Correlation-Based Signal Improvement for motion artifact correction",
+      "default_config": {
+        "method": "cbsi"
+      },
+      "ports": [
+        {
+          "name": "haemoglobin",
+          "direction": "in",
+          "port_schema": "HaemoglobinData"
+        },
+        {
+          "name": "haemoglobin_corrected",
+          "direction": "out",
+          "port_schema": "HaemoglobinData"
+        }
+      ],
+      "evidence_refs": [
+        "prep-cbsi-5"
+      ],
+      "reference": "Cui et al. 2010; HOMER3: hmrR_MotionCorrectCBSI",
+      "tags": [
+        "preprocessing",
+        "motion",
+        "cbsi"
+      ]
+    },
+    "RLS_ADAPTIVE_FILTER": {
+      "template_id": "rls_adaptive_filter",
+      "name": "RLS Adaptive Filter",
+      "category": "preprocessing",
+      "atom_type": "motion_correction",
+      "operation": "rls",
+      "description": "Recursive Least Squares adaptive filtering for motion artifact removal",
+      "default_config": {
+        "forgetting_factor": 0.99
+      },
+      "ports": [
+        {
+          "name": "od_data",
+          "direction": "in",
+          "port_schema": "OpticalDensityData"
+        },
+        {
+          "name": "reference",
+          "direction": "in",
+          "port_schema": "ReferenceSignal"
+        },
+        {
+          "name": "od_corrected",
+          "direction": "out",
+          "port_schema": "OpticalDensityData"
+        }
+      ],
+      "evidence_refs": [
+        "prep-rls-1"
+      ],
+      "tags": [
+        "preprocessing",
+        "motion",
+        "adaptive"
+      ]
+    },
+    "KALMAN_FILTER": {
+      "template_id": "kalman_filter",
+      "name": "Kalman Filter",
+      "category": "preprocessing",
+      "atom_type": "motion_correction",
+      "operation": "kalman",
+      "description": "Filter each OD channel with a scalar Gaussian random-walk state and observation model",
+      "default_config": {
+        "method": "kalman",
+        "process_noise": 0.01,
+        "measurement_noise": 0.1,
+        "initial_mean": 0.0,
+        "initial_variance": 1.0
+      },
+      "ports": [
+        {
+          "name": "od_data",
+          "direction": "in",
+          "port_schema": "OpticalDensityData"
+        },
+        {
+          "name": "od_corrected",
+          "direction": "out",
+          "port_schema": "OpticalDensityData"
+        }
+      ],
+      "evidence_refs": [
+        "prep-kalman-1"
+      ],
+      "tags": [
+        "preprocessing",
+        "motion",
+        "kalman"
+      ]
+    },
+    "BLOCK_REJECTION": {
+      "template_id": "block_rejection",
+      "name": "Block/Trial Rejection",
+      "category": "validation",
+      "atom_type": "motion_correction",
+      "operation": "block_rejection",
+      "description": "Mark sample ranges exceeding a channel z-score threshold",
+      "default_config": {
+        "threshold": 3.0
+      },
+      "ports": [
+        {
+          "name": "haemoglobin",
+          "direction": "in",
+          "port_schema": "HaemoglobinData"
+        },
+        {
+          "name": "blocks",
+          "direction": "in",
+          "port_schema": "SampleRanges"
+        },
+        {
+          "name": "keep_mask",
+          "direction": "out",
+          "port_schema": "BooleanMask"
+        }
+      ],
+      "evidence_refs": [
+        "prep-block-rejection"
+      ],
+      "tags": [
+        "preprocessing",
+        "motion",
+        "rejection"
+      ]
+    },
+    "BANDPASS_FILTER": {
+      "template_id": "bandpass_filter",
+      "name": "Bandpass Filter",
+      "category": "preprocessing",
+      "atom_type": "filter",
+      "operation": "bandpass",
+      "description": "Apply bandpass filter to fNIRS data (97 studies report band-pass filtering)",
+      "default_config": {
+        "l_freq": 0.01,
+        "h_freq": 0.2,
+        "implementation": "fir",
+        "fir_design": "firwin"
+      },
+      "ports": [
+        {
+          "name": "input_data",
+          "direction": "in",
+          "port_schema": "OpticalDensityData"
+        },
+        {
+          "name": "filtered_data",
+          "direction": "out",
+          "port_schema": "OpticalDensityData"
+        }
+      ],
+      "evidence_refs": [
+        "prep-bandpass-97"
+      ],
+      "reference": "MNE-Python: mne.io.Raw.filter",
+      "tags": [
+        "preprocessing",
+        "filter",
+        "bandpass"
+      ]
+    },
+    "NOTCH_FILTER": {
+      "template_id": "notch_filter",
+      "name": "Notch Filter",
+      "category": "preprocessing",
+      "atom_type": "filter",
+      "operation": "notch",
+      "description": "Apply notch filter to remove line noise (13 studies report notch filtering)",
+      "default_config": {
+        "freqs": [
+          50.0,
+          100.0
+        ],
+        "implementation": "fir",
+        "notch_widths": 2.0
+      },
+      "ports": [
+        {
+          "name": "input_data",
+          "direction": "in",
+          "port_schema": "OpticalDensityData"
+        },
+        {
+          "name": "filtered_data",
+          "direction": "out",
+          "port_schema": "OpticalDensityData"
+        }
+      ],
+      "evidence_refs": [
+        "prep-notch-13"
+      ],
+      "reference": "MNE-Python: mne.filter.notch_filter",
+      "tags": [
+        "preprocessing",
+        "filter",
+        "notch"
+      ]
+    },
+    "LOWPASS_FILTER": {
+      "template_id": "lowpass_filter",
+      "name": "Lowpass Filter",
+      "category": "preprocessing",
+      "atom_type": "filter",
+      "operation": "lowpass",
+      "description": "Apply lowpass filter to fNIRS data (3 studies report lowpass filtering)",
+      "default_config": {
+        "h_freq": 0.5,
+        "implementation": "fir",
+        "fir_design": "firwin"
+      },
+      "ports": [
+        {
+          "name": "input_data",
+          "direction": "in",
+          "port_schema": "OpticalDensityData"
+        },
+        {
+          "name": "filtered_data",
+          "direction": "out",
+          "port_schema": "OpticalDensityData"
+        }
+      ],
+      "evidence_refs": [
+        "prep-lowpass-3"
+      ],
+      "tags": [
+        "preprocessing",
+        "filter",
+        "lowpass"
+      ]
+    },
+    "BEER_LAMBERT": {
+      "template_id": "beer_lambert_law",
+      "name": "Modified Beer-Lambert Law",
+      "category": "preprocessing",
+      "atom_type": "mbll_conversion",
+      "operation": "mbll",
+      "description": "Convert optical density to haemoglobin concentration",
+      "default_config": {
+        "ppf": 6.0
+      },
+      "ports": [
+        {
+          "name": "od_data",
+          "direction": "in",
+          "port_schema": "OpticalDensityData"
+        },
+        {
+          "name": "geometry",
+          "direction": "in",
+          "port_schema": "ProbeGeometry",
+          "required": false
+        },
+        {
+          "name": "pathlength",
+          "direction": "in",
+          "port_schema": "PathlengthFactors",
+          "required": false
+        },
+        {
+          "name": "haemoglobin",
+          "direction": "out",
+          "port_schema": "HaemoglobinData"
+        }
+      ],
+      "evidence_refs": [
+        "evidence-mne-mbll"
+      ],
+      "reference": "MNE-NIRS: mne.preprocessing.nirs.beer_lambert_law",
+      "tags": [
+        "preprocessing",
+        "mbll"
+      ]
+    },
+    "SHORT_CHANNEL_REGRESSION": {
+      "template_id": "short_channel_regression",
+      "name": "Short-Channel Regression",
+      "category": "preprocessing",
+      "atom_type": "short_channel_regression",
+      "operation": "short_channel_regression",
+      "description": "Remove systemic physiological noise using short-separation channels",
+      "default_config": {
+        "short_channel_threshold": 0.01,
+        "method": "joint_ols"
+      },
+      "parameter_options": {
+        "method": [
+          "linear",
+          "joint_ols"
+        ]
+      },
+      "parameter_specs": {
+        "short_channel_threshold": {
+          "type": "number",
+          "unit": "m"
+        }
+      },
+      "ports": [
+        {
+          "name": "haemoglobin",
+          "direction": "in",
+          "port_schema": "HaemoglobinData"
+        },
+        {
+          "name": "haemoglobin_clean",
+          "direction": "out",
+          "port_schema": "HaemoglobinData"
+        }
+      ],
+      "evidence_refs": [
+        "prep-short-channel-17"
+      ],
+      "reference": "MNE-NIRS; Gagnon et al. 2012",
+      "tags": [
+        "preprocessing",
+        "regression",
+        "short_channel"
+      ]
+    },
+    "SYSTEMIC_PHYSIOLOGY_REGRESSION": {
+      "template_id": "systemic_physiology_regression",
+      "name": "Systemic Physiology Regression",
+      "category": "preprocessing",
+      "atom_type": "short_channel_regression",
+      "operation": "systemic_physiology_regression",
+      "description": "Regress out systemic physiological confounds",
+      "default_config": {
+        "confounds": [
+          "heart_rate",
+          "respiration",
+          "blood_pressure"
+        ],
+        "method": "linear",
+        "include_derivatives": true
+      },
+      "ports": [
+        {
+          "name": "haemoglobin",
+          "direction": "in",
+          "port_schema": "HaemoglobinData"
+        },
+        {
+          "name": "physio_signals",
+          "direction": "in",
+          "port_schema": "PhysioSignals"
+        },
+        {
+          "name": "haemoglobin_clean",
+          "direction": "out",
+          "port_schema": "HaemoglobinData"
+        }
+      ],
+      "evidence_refs": [
+        "prep-systemic-regression"
+      ],
+      "reference": "Tachtsidis & Scholkmann 2016; Kirilina et al. 2013",
+      "tags": [
+        "preprocessing",
+        "regression",
+        "systemic",
+        "physiology"
+      ]
+    },
+    "NUISANCE_REGRESSION": {
+      "template_id": "nuisance_regression",
+      "name": "Nuisance Regression",
+      "category": "preprocessing",
+      "atom_type": "short_channel_regression",
+      "operation": "nuisance_regression",
+      "description": "Regress nuisance signals from haemoglobin data",
+      "default_config": {
+        "confound_types": [
+          "motion_parameters",
+          "physiological",
+          "task_related"
+        ],
+        "method": "ols",
+        "add_intercept": true
+      },
+      "ports": [
+        {
+          "name": "haemoglobin",
+          "direction": "in",
+          "port_schema": "HaemoglobinData"
+        },
+        {
+          "name": "confounds",
+          "direction": "in",
+          "port_schema": "Confounds"
+        },
+        {
+          "name": "haemoglobin_clean",
+          "direction": "out",
+          "port_schema": "HaemoglobinData"
+        }
+      ],
+      "evidence_refs": [
+        "prep-nuisance-regression"
+      ],
+      "reference": "MNE-NIRS; GLM-based denoising",
+      "tags": [
+        "preprocessing",
+        "regression",
+        "nuisance"
+      ]
+    },
+    "BAD_CHANNEL_DETECTION": {
+      "template_id": "bad_channel_detection",
+      "name": "Bad Channel Detection",
+      "category": "preprocessing",
+      "atom_type": "signal_qc",
+      "operation": "bad_channel_detection",
+      "description": "Mark bad channels using intensity CV, optical-density SCI and spectral SNR",
+      "default_config": {
+        "sci_threshold": 0.8,
+        "cv_threshold": 0.15,
+        "snr_threshold": 2.0
+      },
+      "ports": [
+        {
+          "name": "raw_data",
+          "direction": "in",
+          "port_schema": "RawData"
+        },
+        {
+          "name": "od_clean",
+          "direction": "out",
+          "port_schema": "OpticalDensityData"
+        },
+        {
+          "name": "bad_channel_mask",
+          "direction": "out",
+          "port_schema": "ChannelMask"
+        },
+        {
+          "name": "qc_report",
+          "direction": "out",
+          "port_schema": "QCReport"
+        }
+      ],
+      "tags": [
+        "preprocessing",
+        "qc"
+      ]
+    },
+    "QC_METRICS": {
+      "template_id": "qc_metrics",
+      "name": "QC Metrics",
+      "category": "validation",
+      "atom_type": "signal_qc",
+      "operation": "qc_metrics",
+      "description": "Compute quality control metrics (SCI, CV, SNR, etc.)",
+      "default_config": {
+        "preset": "conservative_qc",
+        "sci_threshold": 0.8,
+        "sd_distance_min": 0.01,
+        "sd_distance_max": 0.08
+      },
+      "ports": [
+        {
+          "name": "raw_data",
+          "direction": "in",
+          "port_schema": "RawData"
+        },
+        {
+          "name": "qc_report",
+          "direction": "out",
+          "port_schema": "QCReport"
+        }
+      ],
+      "tags": [
+        "qc",
+        "validation"
+      ]
+    },
+    "SCI_CHECK": {
+      "template_id": "sci_check",
+      "name": "SCI Quality Check",
+      "category": "validation",
+      "atom_type": "signal_qc",
+      "operation": "sci_check",
+      "description": "Scalp Coupling Index quality assessment",
+      "default_config": {
+        "l_freq": 0.7,
+        "h_freq": 1.5,
+        "threshold": 0.8
+      },
+      "ports": [
+        {
+          "name": "od_data",
+          "direction": "in",
+          "port_schema": "OpticalDensityData"
+        },
+        {
+          "name": "sci_values",
+          "direction": "out",
+          "port_schema": "FloatArray"
+        },
+        {
+          "name": "pass_mask",
+          "direction": "out",
+          "port_schema": "BooleanMask"
+        }
+      ],
+      "reference": "MNE-NIRS: mne.preprocessing.nirs.scalp_coupling_index",
+      "tags": [
+        "qc",
+        "sci"
+      ]
+    },
+    "CV_CHECK": {
+      "template_id": "cv_check",
+      "name": "Coefficient of Variation Check",
+      "category": "validation",
+      "atom_type": "signal_qc",
+      "operation": "cv_check",
+      "description": "Coefficient of variation on raw continuous-wave intensity",
+      "default_config": {
+        "cv_threshold": 0.15
+      },
+      "ports": [
+        {
+          "name": "raw_data",
+          "direction": "in",
+          "port_schema": "RawData"
+        },
+        {
+          "name": "cv_values",
+          "direction": "out",
+          "port_schema": "FloatArray"
+        },
+        {
+          "name": "pass_mask",
+          "direction": "out",
+          "port_schema": "BooleanMask"
+        }
+      ],
+      "evidence_refs": [
+        "qc-cv"
+      ],
+      "tags": [
+        "qc",
+        "cv",
+        "signal_quality"
+      ]
+    },
+    "SNR_CHECK": {
+      "template_id": "snr_check",
+      "name": "Signal-to-Noise Ratio Check",
+      "category": "validation",
+      "atom_type": "signal_qc",
+      "operation": "snr_check",
+      "description": "Signal-to-Noise Ratio quality assessment",
+      "default_config": {
+        "snr_threshold": 2.0,
+        "method": "spectral_power_ratio"
+      },
+      "ports": [
+        {
+          "name": "od_data",
+          "direction": "in",
+          "port_schema": "OpticalDensityData"
+        },
+        {
+          "name": "snr_values",
+          "direction": "out",
+          "port_schema": "FloatArray"
+        },
+        {
+          "name": "pass_mask",
+          "direction": "out",
+          "port_schema": "BooleanMask"
+        }
+      ],
+      "evidence_refs": [
+        "qc-snr"
+      ],
+      "tags": [
+        "qc",
+        "snr",
+        "signal_quality"
+      ]
+    },
+    "FIRST_LEVEL_GLM": {
+      "template_id": "first_level_glm",
+      "name": "First-Level GLM",
+      "category": "analysis",
+      "atom_type": "first_level_glm",
+      "operation": "first_level_glm",
+      "description": "General linear model for task activation",
+      "default_config": {
+        "hrf_model": "glover",
+        "noise_model": "ols"
+      },
+      "parameter_options": {
+        "hrf_model": [
+          "glover",
+          "spm"
+        ],
+        "noise_model": [
+          "ols"
+        ]
+      },
+      "ports": [
+        {
+          "name": "haemoglobin",
+          "direction": "in",
+          "port_schema": "HaemoglobinData"
+        },
+        {
+          "name": "design_matrix",
+          "direction": "in",
+          "port_schema": "DesignMatrix"
+        },
+        {
+          "name": "glm_results",
+          "direction": "out",
+          "port_schema": "GLMResults"
+        }
+      ],
+      "reference": "MNE-NIRS: mne_nirs.statistics",
+      "tags": [
+        "analysis",
+        "glm"
+      ]
+    },
+    "CONTRAST": {
+      "template_id": "contrast",
+      "name": "Contrast Estimation",
+      "category": "analysis",
+      "atom_type": "first_level_glm",
+      "operation": "contrast",
+      "description": "Estimate contrasts between conditions",
+      "ports": [
+        {
+          "name": "glm_results",
+          "direction": "in",
+          "port_schema": "GLMResults"
+        },
+        {
+          "name": "contrast_results",
+          "direction": "out",
+          "port_schema": "ContrastResults"
+        }
+      ],
+      "tags": [
+        "analysis",
+        "contrast"
+      ]
+    },
+    "MULTIPLE_COMPARISON_CORRECTION": {
+      "template_id": "multiple_comparison_correction",
+      "name": "Multiple Comparison Correction",
+      "category": "analysis",
+      "atom_type": "first_level_glm",
+      "operation": "multiple_comparison_correction",
+      "description": "Adjust a vector of p-values for multiple comparisons with Benjamini–Hochberg",
+      "default_config": {
+        "method": "fdr_bh",
+        "alpha": 0.05
+      },
+      "ports": [
+        {
+          "name": "p_values",
+          "direction": "in",
+          "port_schema": "PValueVector"
+        },
+        {
+          "name": "corrected_results",
+          "direction": "out",
+          "port_schema": "AdjustedPValues"
+        }
+      ],
+      "evidence_refs": [
+        "ana-mcc-bonferroni",
+        "ana-mcc-fdr",
+        "ana-mcc-fwe"
+      ],
+      "reference": "statsmodels: multipletests; MNE: mne.stats.fdr_correction",
+      "tags": [
+        "analysis",
+        "statistics",
+        "multiple_comparisons"
+      ]
+    },
+    "NUISANCE_GLM": {
+      "template_id": "nuisance_glm",
+      "name": "Nuisance GLM",
+      "category": "analysis",
+      "atom_type": "first_level_glm",
+      "operation": "nuisance_glm",
+      "description": "GLM with nuisance regressors (motion, physiology) for signal cleaning",
+      "default_config": {
+        "nuisance_types": [
+          "motion_parameters",
+          "heart_rate",
+          "respiration"
+        ],
+        "include_derivatives": true,
+        "hrf_model": "canonical"
+      },
+      "ports": [
+        {
+          "name": "haemoglobin",
+          "direction": "in",
+          "port_schema": "HaemoglobinData"
+        },
+        {
+          "name": "design_matrix",
+          "direction": "in",
+          "port_schema": "DesignMatrix"
+        },
+        {
+          "name": "nuisance_signals",
+          "direction": "in",
+          "port_schema": "NuisanceSignals"
+        },
+        {
+          "name": "glm_results",
+          "direction": "out",
+          "port_schema": "GLMResults"
+        }
+      ],
+      "evidence_refs": [
+        "ana-nuisance-glm"
+      ],
+      "reference": "MNE-NIRS; GLM with confound regressors",
+      "tags": [
+        "analysis",
+        "glm",
+        "nuisance"
+      ]
+    },
+    "BLOCK_AVERAGING": {
+      "template_id": "block_averaging",
+      "name": "Block/Trial Averaging",
+      "category": "analysis",
+      "atom_type": "first_level_glm",
+      "operation": "block_averaging",
+      "description": "Average haemodynamic responses across trials/blocks (78 studies)",
+      "default_config": {
+        "baseline_window": [
+          -5,
+          0
+        ],
+        "response_window": [
+          0,
+          20
+        ],
+        "baseline_correction": "mean"
+      },
+      "parameter_options": {
+        "baseline_correction": [
+          "mean",
+          "zscore"
+        ]
+      },
+      "ports": [
+        {
+          "name": "haemoglobin",
+          "direction": "in",
+          "port_schema": "HaemoglobinData"
+        },
+        {
+          "name": "events",
+          "direction": "in",
+          "port_schema": "EventData"
+        },
+        {
+          "name": "average_response",
+          "direction": "out",
+          "port_schema": "AverageResponse"
+        }
+      ],
+      "evidence_refs": [
+        "ana-block-averaging-78"
+      ],
+      "reference": "HOMER3: hmrR_BlockAvg; MNE-NIRS",
+      "tags": [
+        "analysis",
+        "averaging",
+        "erp"
+      ]
+    },
+    "CONNECTIVITY_ANALYSIS": {
+      "template_id": "connectivity_analysis",
+      "name": "Functional Connectivity Analysis",
+      "category": "analysis",
+      "atom_type": "resting_connectivity",
+      "operation": "pearson",
+      "description": "Compute functional connectivity between channels/ROIs (Pearson correlation)",
+      "default_config": {
+        "method": "pearson"
+      },
+      "ports": [
+        {
+          "name": "haemoglobin",
+          "direction": "in",
+          "port_schema": "HaemoglobinData"
+        },
+        {
+          "name": "connectivity_matrix",
+          "direction": "out",
+          "port_schema": "ConnectivityMatrix"
+        }
+      ],
+      "evidence_refs": [
+        "ana-fc-pearson"
+      ],
+      "reference": "MNE-NIRS; resting-state FC common in 29/45 hyperscanning studies",
+      "tags": [
+        "analysis",
+        "connectivity",
+        "resting_state",
+        "pearson"
+      ]
+    },
+    "PLV_CONNECTIVITY": {
+      "template_id": "plv_connectivity",
+      "name": "Phase Locking Value Connectivity",
+      "category": "analysis",
+      "atom_type": "resting_connectivity",
+      "operation": "plv",
+      "description": "Compute Phase Locking Value (PLV) for phase synchronization between channels",
+      "default_config": {
+        "band_hz": [
+          0.01,
+          0.1
+        ]
+      },
+      "ports": [
+        {
+          "name": "haemoglobin",
+          "direction": "in",
+          "port_schema": "HaemoglobinData"
+        },
+        {
+          "name": "connectivity_matrix",
+          "direction": "out",
+          "port_schema": "ConnectivityMatrix"
+        }
+      ],
+      "evidence_refs": [
+        "ana-plv"
+      ],
+      "reference": "Lachaux et al. 1999; fNIRS PLV applications",
+      "tags": [
+        "analysis",
+        "connectivity",
+        "resting_state",
+        "plv",
+        "phase"
+      ]
+    },
+    "COHERENCE_CONNECTIVITY": {
+      "template_id": "coherence_connectivity",
+      "name": "Coherence Connectivity",
+      "category": "analysis",
+      "atom_type": "resting_connectivity",
+      "operation": "coherence",
+      "description": "Compute spectral coherence between channels for frequency-domain connectivity",
+      "default_config": {
+        "band_hz": [
+          0.01,
+          0.1
+        ],
+        "nperseg": 256
+      },
+      "ports": [
+        {
+          "name": "haemoglobin",
+          "direction": "in",
+          "port_schema": "HaemoglobinData"
+        },
+        {
+          "name": "coherence",
+          "direction": "out",
+          "port_schema": "CoherenceSpectrum"
+        }
+      ],
+      "evidence_refs": [
+        "ana-coherence"
+      ],
+      "reference": "scipy.signal.coherence; fNIRS coherence analysis",
+      "tags": [
+        "analysis",
+        "connectivity",
+        "resting_state",
+        "coherence",
+        "frequency"
+      ]
+    },
+    "WTC_CONNECTIVITY": {
+      "template_id": "wtc_connectivity",
+      "name": "Wavelet Transform Coherence",
+      "category": "analysis",
+      "atom_type": "resting_connectivity",
+      "operation": "wtc",
+      "description": "Compute Wavelet Transform Coherence for time-frequency connectivity",
+      "default_config": {
+        "method": "wtc",
+        "mother_wavelet": "morlet",
+        "omega0": 6,
+        "band_hz": [
+          0.01,
+          0.1
+        ],
+        "voices_per_octave": 12,
+        "pairs": null
+      },
+      "ports": [
+        {
+          "name": "haemoglobin",
+          "direction": "in",
+          "port_schema": "HaemoglobinData"
+        },
+        {
+          "name": "connectivity_matrix",
+          "direction": "out",
+          "port_schema": "ConnectivityMatrix"
+        },
+        {
+          "name": "wtc_spectrum",
+          "direction": "out",
+          "port_schema": "WTCSpectrum"
+        }
+      ],
+      "evidence_refs": [
+        "ana-wtc"
+      ],
+      "reference": "Grinsted et al. 2004; MATLAB: wtc; Python: awr",
+      "tags": [
+        "analysis",
+        "connectivity",
+        "resting_state",
+        "wtc",
+        "wavelet"
+      ]
+    },
+    "GRANGER_CAUSALITY": {
+      "template_id": "granger_causality",
+      "name": "Granger Causality",
+      "category": "analysis",
+      "atom_type": "resting_connectivity",
+      "operation": "granger",
+      "description": "Test whether lagged values of the second channel improve prediction of the first",
+      "default_config": {
+        "max_lag": 10
+      },
+      "ports": [
+        {
+          "name": "haemoglobin",
+          "direction": "in",
+          "port_schema": "HaemoglobinData"
+        },
+        {
+          "name": "lags",
+          "direction": "out",
+          "port_schema": "GrangerLagTests"
+        }
+      ],
+      "evidence_refs": [
+        "ana-granger"
+      ],
+      "reference": "Restricted versus unrestricted autoregressive model F test",
+      "tags": [
+        "analysis",
+        "connectivity",
+        "effective_connectivity",
+        "granger"
+      ]
+    },
+    "GRAPH_THEORY": {
+      "template_id": "graph_theory",
+      "name": "Graph Theory Analysis",
+      "category": "analysis",
+      "atom_type": "resting_connectivity",
+      "operation": "graph_theory",
+      "description": "Report degree, clustering and density after absolute-weight thresholding",
+      "default_config": {
+        "threshold": 0.15
+      },
+      "ports": [
+        {
+          "name": "connectivity_matrix",
+          "direction": "in",
+          "port_schema": "ConnectivityMatrix"
+        },
+        {
+          "name": "graph_metrics",
+          "direction": "out",
+          "port_schema": "GraphMetrics"
+        }
+      ],
+      "evidence_refs": [
+        "ana-graph-theory"
+      ],
+      "reference": "NetworkX; BCT; 2/16 rsfNIRS studies",
+      "tags": [
+        "analysis",
+        "connectivity",
+        "graph_theory"
+      ]
+    },
+    "INTER_BRAIN_CONNECTIVITY": {
+      "template_id": "inter_brain_connectivity",
+      "name": "Inter-Brain Connectivity",
+      "category": "analysis",
+      "atom_type": "resting_connectivity",
+      "operation": "inter_brain_connectivity",
+      "description": "Estimate aligned dyad correlations with a circular-shift familywise null",
+      "default_config": {
+        "method": "pearson",
+        "level": "dyad",
+        "surrogate": null,
+        "n_permutations": 999
+      },
+      "ports": [
+        {
+          "name": "haemoglobin_multi",
+          "direction": "in",
+          "port_schema": "HaemoglobinDataMulti"
+        },
+        {
+          "name": "inter_brain_matrix",
+          "direction": "out",
+          "port_schema": "ConnectivityMatrix"
+        }
+      ],
+      "tags": [
+        "analysis",
+        "connectivity",
+        "hyperscanning"
+      ]
+    },
+    "FEATURE_EXTRACTION": {
+      "template_id": "feature_extraction",
+      "name": "Feature Extraction",
+      "category": "analysis",
+      "atom_type": "feature_extraction",
+      "operation": "feature_extraction",
+      "description": "Extract ML features from fNIRS signals",
+      "default_config": {
+        "features": [
+          "mean",
+          "std",
+          "slope",
+          "peak"
+        ],
+        "window_size": 10
+      },
+      "ports": [
+        {
+          "name": "haemoglobin",
+          "direction": "in",
+          "port_schema": "HaemoglobinData"
+        },
+        {
+          "name": "features",
+          "direction": "out",
+          "port_schema": "FeatureMatrix"
+        }
+      ],
+      "tags": [
+        "analysis",
+        "ml",
+        "features"
+      ]
+    },
+    "ML_MODEL": {
+      "template_id": "ml_model",
+      "name": "ML Model",
+      "category": "analysis",
+      "atom_type": "ml_classification",
+      "operation": "ml_model",
+      "description": "Train and evaluate machine learning model (generic)",
+      "default_config": {
+        "model_type": "svm",
+        "split_strategy": "subject_wise"
+      },
+      "ports": [
+        {
+          "name": "features",
+          "direction": "in",
+          "port_schema": "FeatureMatrix"
+        },
+        {
+          "name": "labels",
+          "direction": "in",
+          "port_schema": "LabelVector"
+        },
+        {
+          "name": "groups",
+          "direction": "in",
+          "port_schema": "GroupVector"
+        },
+        {
+          "name": "ml_results",
+          "direction": "out",
+          "port_schema": "MLResults"
+        }
+      ],
+      "tags": [
+        "analysis",
+        "ml"
+      ]
+    },
+    "SVM_MODEL": {
+      "template_id": "svm_model",
+      "name": "SVM Classifier",
+      "category": "analysis",
+      "atom_type": "ml_classification",
+      "operation": "svm",
+      "description": "Support Vector Machine classifier (common in fNIRS ML studies)",
+      "default_config": {
+        "model_type": "svm",
+        "split_strategy": "subject_wise"
+      },
+      "ports": [
+        {
+          "name": "features",
+          "direction": "in",
+          "port_schema": "FeatureMatrix"
+        },
+        {
+          "name": "labels",
+          "direction": "in",
+          "port_schema": "LabelVector"
+        },
+        {
+          "name": "groups",
+          "direction": "in",
+          "port_schema": "GroupVector"
+        },
+        {
+          "name": "ml_results",
+          "direction": "out",
+          "port_schema": "MLResults"
+        }
+      ],
+      "evidence_refs": [
+        "ml-svm"
+      ],
+      "reference": "scikit-learn: SVC; common in fNIRS-ML literature",
+      "tags": [
+        "analysis",
+        "ml",
+        "svm"
+      ]
+    },
+    "LDA_MODEL": {
+      "template_id": "lda_model",
+      "name": "LDA Classifier",
+      "category": "analysis",
+      "atom_type": "ml_classification",
+      "operation": "lda",
+      "description": "Linear Discriminant Analysis classifier (used with connectivity features)",
+      "default_config": {
+        "model_type": "lda",
+        "split_strategy": "subject_wise"
+      },
+      "ports": [
+        {
+          "name": "features",
+          "direction": "in",
+          "port_schema": "FeatureMatrix"
+        },
+        {
+          "name": "labels",
+          "direction": "in",
+          "port_schema": "LabelVector"
+        },
+        {
+          "name": "groups",
+          "direction": "in",
+          "port_schema": "GroupVector"
+        },
+        {
+          "name": "ml_results",
+          "direction": "out",
+          "port_schema": "MLResults"
+        }
+      ],
+      "evidence_refs": [
+        "ml-lda"
+      ],
+      "reference": "scikit-learn: LinearDiscriminantAnalysis; shrinkage LDA with connectivity features",
+      "tags": [
+        "analysis",
+        "ml",
+        "lda"
+      ]
+    },
+    "CNN_MODEL": {
+      "template_id": "cnn_model",
+      "name": "CNN Model",
+      "category": "analysis",
+      "atom_type": "ml_classification",
+      "operation": "cnn",
+      "description": "One-dimensional CNN classifier for segmented fNIRS observations",
+      "default_config": {
+        "hidden_size": 16,
+        "epochs": 1
+      },
+      "ports": [
+        {
+          "name": "features",
+          "direction": "in",
+          "port_schema": "FeatureTensor"
+        },
+        {
+          "name": "labels",
+          "direction": "in",
+          "port_schema": "LabelVector"
+        },
+        {
+          "name": "ml_results",
+          "direction": "out",
+          "port_schema": "MLResults"
+        }
+      ],
+      "evidence_refs": [
+        "ml-cnn"
+      ],
+      "reference": "PyTorch Conv1d reference implementation",
+      "tags": [
+        "analysis",
+        "ml",
+        "cnn",
+        "deep_learning"
+      ]
+    },
+    "LSTM_MODEL": {
+      "template_id": "lstm_model",
+      "name": "LSTM Model",
+      "category": "analysis",
+      "atom_type": "ml_classification",
+      "operation": "lstm",
+      "description": "Long Short-Term Memory network for temporal fNIRS classification",
+      "default_config": {
+        "hidden_size": 16,
+        "epochs": 1
+      },
+      "ports": [
+        {
+          "name": "features",
+          "direction": "in",
+          "port_schema": "FeatureTensor"
+        },
+        {
+          "name": "labels",
+          "direction": "in",
+          "port_schema": "LabelVector"
+        },
+        {
+          "name": "ml_results",
+          "direction": "out",
+          "port_schema": "MLResults"
+        }
+      ],
+      "evidence_refs": [
+        "ml-lstm"
+      ],
+      "reference": "PyTorch/TensorFlow; MODWT-LSTM for physiological noise filtering",
+      "tags": [
+        "analysis",
+        "ml",
+        "lstm",
+        "deep_learning"
+      ]
+    },
+    "TRANSFORMER_MODEL": {
+      "template_id": "transformer_model",
+      "name": "Transformer Model",
+      "category": "analysis",
+      "atom_type": "ml_classification",
+      "operation": "transformer",
+      "description": "Transformer architecture for fNIRS sequence classification",
+      "default_config": {
+        "hidden_size": 16,
+        "n_heads": 2,
+        "epochs": 1
+      },
+      "ports": [
+        {
+          "name": "features",
+          "direction": "in",
+          "port_schema": "FeatureTensor"
+        },
+        {
+          "name": "labels",
+          "direction": "in",
+          "port_schema": "LabelVector"
+        },
+        {
+          "name": "ml_results",
+          "direction": "out",
+          "port_schema": "MLResults"
+        }
+      ],
+      "evidence_refs": [
+        "ml-transformer"
+      ],
+      "reference": "PyTorch; attention-based temporal modeling for fNIRS",
+      "tags": [
+        "analysis",
+        "ml",
+        "transformer",
+        "deep_learning"
+      ]
+    },
+    "DECISION_TREE_MODEL": {
+      "template_id": "decision_tree_model",
+      "name": "Decision Tree Classifier",
+      "category": "analysis",
+      "atom_type": "ml_classification",
+      "operation": "decision_tree",
+      "description": "Decision Tree classifier for interpretable fNIRS classification",
+      "default_config": {
+        "model_type": "decision_tree",
+        "split_strategy": "subject_wise"
+      },
+      "ports": [
+        {
+          "name": "features",
+          "direction": "in",
+          "port_schema": "FeatureMatrix"
+        },
+        {
+          "name": "labels",
+          "direction": "in",
+          "port_schema": "LabelVector"
+        },
+        {
+          "name": "groups",
+          "direction": "in",
+          "port_schema": "GroupVector"
+        },
+        {
+          "name": "ml_results",
+          "direction": "out",
+          "port_schema": "MLResults"
+        }
+      ],
+      "evidence_refs": [
+        "ml-decision-tree"
+      ],
+      "reference": "scikit-learn: DecisionTreeClassifier; interpretable ML for fNIRS",
+      "tags": [
+        "analysis",
+        "ml",
+        "decision_tree",
+        "interpretable"
+      ]
+    },
+    "FEATURE_SELECTION": {
+      "template_id": "feature_selection",
+      "name": "Feature Selection",
+      "category": "analysis",
+      "atom_type": "feature_extraction",
+      "operation": "feature_selection",
+      "description": "Rank features by one-way ANOVA F using the subject IDs configured in train_groups",
+      "default_config": {
+        "method": "anova_f",
+        "train_groups": []
+      },
+      "ports": [
+        {
+          "name": "features",
+          "direction": "in",
+          "port_schema": "FeatureMatrix"
+        },
+        {
+          "name": "labels",
+          "direction": "in",
+          "port_schema": "LabelVector"
+        },
+        {
+          "name": "groups",
+          "direction": "in",
+          "port_schema": "GroupVector"
+        },
+        {
+          "name": "selected_indices",
+          "direction": "out",
+          "port_schema": "FeatureIndexVector"
+        }
+      ],
+      "evidence_refs": [
+        "ml-feature-selection"
+      ],
+      "reference": "One-way ANOVA F computed on explicitly selected training groups",
+      "tags": [
+        "analysis",
+        "ml",
+        "feature_selection"
+      ]
+    },
+    "CROSS_VALIDATION": {
+      "template_id": "cross_validation",
+      "name": "Cross-Validation",
+      "category": "analysis",
+      "atom_type": "ml_classification",
+      "operation": "cross_validation",
+      "description": "Stratified subject-wise cross-validation",
+      "default_config": {
+        "model_type": "svm",
+        "split_strategy": "subject_wise"
+      },
+      "ports": [
+        {
+          "name": "features",
+          "direction": "in",
+          "port_schema": "FeatureMatrix"
+        },
+        {
+          "name": "labels",
+          "direction": "in",
+          "port_schema": "LabelVector"
+        },
+        {
+          "name": "groups",
+          "direction": "in",
+          "port_schema": "GroupVector"
+        },
+        {
+          "name": "cv_results",
+          "direction": "out",
+          "port_schema": "CVResults"
+        }
+      ],
+      "evidence_refs": [
+        "ml-cv-loo-23",
+        "ml-cv-nested-11",
+        "ml-cv-10fold-10"
+      ],
+      "reference": "scikit-learn: cross_val_score, GridSearchCV; LOSO preferred for fNIRS",
+      "tags": [
+        "analysis",
+        "ml",
+        "cross_validation"
+      ]
+    },
+    "CHANNEL_OUTPUT": {
+      "template_id": "channel_output",
+      "name": "Channel Output",
+      "category": "output",
+      "atom_type": "data_export",
+      "operation": "channel_output",
+      "description": "Prepare channel-level contrast results for report and file exporters",
+      "ports": [
+        {
+          "name": "contrast_results",
+          "direction": "in",
+          "port_schema": "ContrastResults"
+        },
+        {
+          "name": "channel_csv",
+          "direction": "out",
+          "port_schema": "CSVFile"
+        }
+      ],
+      "tags": [
+        "output",
+        "channel"
+      ]
+    },
+    "ROI_OUTPUT": {
+      "template_id": "roi_output",
+      "name": "ROI Output",
+      "category": "output",
+      "atom_type": "data_export",
+      "operation": "roi_output",
+      "description": "Aggregate channel-level results into user-supplied ROIs",
+      "default_config": {
+        "aggregation": "mean"
+      },
+      "ports": [
+        {
+          "name": "contrast_results",
+          "direction": "in",
+          "port_schema": "ContrastResults"
+        },
+        {
+          "name": "roi_csv",
+          "direction": "out",
+          "port_schema": "CSVFile"
+        }
+      ],
+      "tags": [
+        "output",
+        "roi"
+      ]
+    },
+    "GROUP_SUMMARY": {
+      "template_id": "group_summary",
+      "name": "Group Summary",
+      "category": "output",
+      "atom_type": "data_export",
+      "operation": "group_summary",
+      "description": "Compute group-level statistics across subjects",
+      "default_config": {
+        "exclude_subjects": []
+      },
+      "default_execution_scope": "group",
+      "ports": [
+        {
+          "name": "roi_results",
+          "direction": "in",
+          "port_schema": "ROIResults"
+        },
+        {
+          "name": "group_csv",
+          "direction": "out",
+          "port_schema": "CSVFile"
+        }
+      ],
+      "tags": [
+        "output",
+        "group"
+      ]
+    },
+    "REPORTING_CHECKLIST": {
+      "template_id": "reporting_checklist",
+      "name": "Reporting Checklist",
+      "category": "validation",
+      "atom_type": "methods_report",
+      "operation": "reporting_checklist",
+      "description": "Generate fNIRS reporting checklist",
+      "ports": [
+        {
+          "name": "qc_report",
+          "direction": "in",
+          "port_schema": "QCReport"
+        },
+        {
+          "name": "report",
+          "direction": "out",
+          "port_schema": "Report"
+        }
+      ],
+      "tags": [
+        "validation",
+        "reporting"
+      ]
+    },
+    "RISK_REGISTER": {
+      "template_id": "risk_register",
+      "name": "Risk Register",
+      "category": "validation",
+      "atom_type": "methods_report",
+      "operation": "risk_register",
+      "description": "Generate and manage risk register",
+      "ports": [
+        {
+          "name": "validation_results",
+          "direction": "in",
+          "port_schema": "ValidationResults"
+        },
+        {
+          "name": "risk_report",
+          "direction": "out",
+          "port_schema": "RiskRegister"
+        }
+      ],
+      "tags": [
+        "validation",
+        "risk"
+      ]
+    },
+    "PACKAGE_EXPORT": {
+      "template_id": "package_export",
+      "name": "Package Export",
+      "category": "export",
+      "atom_type": "data_export",
+      "operation": "package_export",
+      "description": "Export reproducibility package (.fnirsflow.zip)",
+      "default_config": {
+        "exclude_raw_data": true
+      },
+      "default_execution_scope": "project",
+      "ports": [
+        {
+          "name": "report",
+          "direction": "in",
+          "port_schema": "Report"
+        },
+        {
+          "name": "package",
+          "direction": "out",
+          "port_schema": "Package"
+        }
+      ],
+      "tags": [
+        "export",
+        "package"
+      ]
+    },
+    "METHODS_REPORT": {
+      "template_id": "methods_report",
+      "name": "Methods Report",
+      "category": "export",
+      "atom_type": "methods_report",
+      "operation": "methods_report",
+      "description": "Generate manuscript methods section",
+      "ports": [
+        {
+          "name": "plan",
+          "direction": "in",
+          "port_schema": "Plan"
+        },
+        {
+          "name": "qc_summary",
+          "direction": "in",
+          "port_schema": "QCReport"
+        },
+        {
+          "name": "methods_md",
+          "direction": "out",
+          "port_schema": "MarkdownFile"
+        }
+      ],
+      "tags": [
+        "export",
+        "methods"
+      ]
+    },
+    "SITE_METADATA_EXTRACTION": {
+      "template_id": "site_metadata_extraction",
+      "name": "Site Metadata Extraction",
+      "category": "data",
+      "atom_type": "data_import",
+      "operation": "site_metadata_extraction",
+      "description": "Extract site information from BIDS participants.tsv or SNIRF metadata",
+      "default_config": {
+        "site_field": "site",
+        "required_fields": [
+          "site",
+          "scanner_id"
+        ],
+        "allow_missing": false
+      },
+      "ports": [
+        {
+          "name": "data_manifest",
+          "direction": "in",
+          "port_schema": "DataManifest"
+        },
+        {
+          "name": "site_metadata",
+          "direction": "out",
+          "port_schema": "SiteMetadata"
+        }
+      ],
+      "tags": [
+        "data",
+        "multi_site",
+        "metadata"
+      ]
+    },
+    "SITE_LEVEL_QC": {
+      "template_id": "site_level_qc",
+      "name": "Site-Level QC",
+      "category": "validation",
+      "atom_type": "signal_qc",
+      "operation": "site_level_qc",
+      "description": "Compute QC metrics aggregated by site for batch effect detection",
+      "default_config": {
+        "metrics": [
+          "mean_intensity",
+          "snr",
+          "sci_pass_rate",
+          "channel_dropout_rate"
+        ],
+        "outlier_threshold": 2.0,
+        "min_subjects_per_site": 5
+      },
+      "ports": [
+        {
+          "name": "qc_report",
+          "direction": "in",
+          "port_schema": "QCReport"
+        },
+        {
+          "name": "site_metadata",
+          "direction": "in",
+          "port_schema": "SiteMetadata"
+        },
+        {
+          "name": "site_qc_report",
+          "direction": "out",
+          "port_schema": "SiteQCReport"
+        }
+      ],
+      "tags": [
+        "qc",
+        "multi_site",
+        "validation"
+      ]
+    },
+    "COMBAT_HARMONIZATION": {
+      "template_id": "combat_harmonization",
+      "name": "ComBat Harmonization",
+      "category": "preprocessing",
+      "atom_type": "short_channel_regression",
+      "operation": "combat_harmonization",
+      "description": "Descriptive cohort ComBat with one feature row per participant and protected covariates",
+      "default_config": {
+        "method": "combat",
+        "fit_scope": null,
+        "categorical_covariates": [],
+        "continuous_covariates": [],
+        "eb": true,
+        "parametric": true
+      },
+      "default_execution_scope": "group",
+      "ports": [
+        {
+          "name": "input_data",
+          "direction": "in",
+          "port_schema": "FeatureMatrix"
+        },
+        {
+          "name": "site_metadata",
+          "direction": "in",
+          "port_schema": "SiteMetadata"
+        },
+        {
+          "name": "covariate_matrix",
+          "direction": "in",
+          "port_schema": "CovariateMatrix",
+          "required": false
+        },
+        {
+          "name": "harmonized_data",
+          "direction": "out",
+          "port_schema": "HarmonizedMatrix"
+        }
+      ],
+      "reference": "ComBat: Johnson et al. 2007, NeuroImage",
+      "tags": [
+        "preprocessing",
+        "multi_site",
+        "harmonization"
+      ]
+    },
+    "LINEAR_MIXED_EFFECTS_GLM": {
+      "template_id": "linear_mixed_effects_glm",
+      "name": "Linear Mixed-Effects GLM",
+      "category": "analysis",
+      "atom_type": "first_level_glm",
+      "operation": "linear_mixed_effects_glm",
+      "description": "GLM with site as random effect for multi-site studies",
+      "default_config": {
+        "random_effects": [
+          "site"
+        ],
+        "random_intercept": true,
+        "random_slope": false,
+        "covariance_structure": "unstructured",
+        "reml": true
+      },
+      "default_execution_scope": "group",
+      "ports": [
+        {
+          "name": "haemoglobin",
+          "direction": "in",
+          "port_schema": "HaemoglobinData"
+        },
+        {
+          "name": "design_matrix",
+          "direction": "in",
+          "port_schema": "DesignMatrix"
+        },
+        {
+          "name": "site_metadata",
+          "direction": "in",
+          "port_schema": "SiteMetadata"
+        },
+        {
+          "name": "glm_results",
+          "direction": "out",
+          "port_schema": "GLMResults"
+        }
+      ],
+      "reference": "lme4: Bates et al. 2015, JSS",
+      "tags": [
+        "analysis",
+        "multi_site",
+        "mixed_effects"
+      ]
+    },
+    "SITE_COVARIATE_GLM": {
+      "template_id": "site_covariate_glm",
+      "name": "Site-Covariate GLM",
+      "category": "analysis",
+      "atom_type": "first_level_glm",
+      "operation": "site_covariate_glm",
+      "description": "GLM with site as fixed-effect covariate",
+      "default_config": {
+        "site_as_covariate": true,
+        "coding": "dummy",
+        "reference_site": "auto"
+      },
+      "default_execution_scope": "group",
+      "ports": [
+        {
+          "name": "haemoglobin",
+          "direction": "in",
+          "port_schema": "HaemoglobinData"
+        },
+        {
+          "name": "design_matrix",
+          "direction": "in",
+          "port_schema": "DesignMatrix"
+        },
+        {
+          "name": "site_metadata",
+          "direction": "in",
+          "port_schema": "SiteMetadata"
+        },
+        {
+          "name": "glm_results",
+          "direction": "out",
+          "port_schema": "GLMResults"
+        }
+      ],
+      "tags": [
+        "analysis",
+        "multi_site",
+        "covariate"
+      ]
+    },
+    "BATCH_EFFECT_DIAGNOSTICS": {
+      "template_id": "batch_effect_diagnostics",
+      "name": "Batch Effect Diagnostics",
+      "category": "validation",
+      "atom_type": "signal_qc",
+      "operation": "batch_effect_diagnostics",
+      "description": "Diagnose and visualize batch effects across sites",
+      "default_config": {
+        "methods": [
+          "pca",
+          "anova",
+          "icc"
+        ],
+        "significance_threshold": 0.05,
+        "icc_threshold": 0.1
+      },
+      "ports": [
+        {
+          "name": "haemoglobin",
+          "direction": "in",
+          "port_schema": "HaemoglobinData"
+        },
+        {
+          "name": "site_metadata",
+          "direction": "in",
+          "port_schema": "SiteMetadata"
+        },
+        {
+          "name": "diagnostics_report",
+          "direction": "out",
+          "port_schema": "DiagnosticsReport"
+        }
+      ],
+      "tags": [
+        "validation",
+        "multi_site",
+        "diagnostics"
+      ]
+    },
+    "CEDALION_SNIRF_READER": {
+      "template_id": "cedalion_snirf_reader",
+      "name": "Cedalion SNIRF Reader",
+      "category": "data",
+      "atom_type": "data_import",
+      "operation": "snirf_reader",
+      "description": "Read SNIRF format fNIRS data files using Cedalion backend",
+      "default_config": {
+        "preload": false
+      },
+      "ports": [
+        {
+          "name": "file_path",
+          "direction": "in",
+          "port_schema": "FilePath"
+        },
+        {
+          "name": "raw_data",
+          "direction": "out",
+          "port_schema": "RawData"
+        }
+      ],
+      "reference": "Cedalion: cedalion.io.read_snirf",
+      "tags": [
+        "data",
+        "snirf",
+        "cedalion"
+      ],
+      "backend_binding": {
+        "backend_id": "cedalion",
+        "operation": "read_run",
+        "version_spec": ">=26.5,<27"
+      }
+    },
+    "CEDALION_OPTICAL_DENSITY": {
+      "template_id": "cedalion_optical_density",
+      "name": "Cedalion Optical Density",
+      "category": "preprocessing",
+      "atom_type": "optical_density",
+      "operation": "optical_density",
+      "description": "Convert intensity to optical density using Cedalion backend",
+      "default_config": {
+        "nonpositive_policy": "nan"
+      },
+      "ports": [
+        {
+          "name": "raw_data",
+          "direction": "in",
+          "port_schema": "RawData"
+        },
+        {
+          "name": "od_data",
+          "direction": "out",
+          "port_schema": "OpticalDensityData"
+        }
+      ],
+      "reference": "Cedalion: cedalion.nirs.cw.int2od",
+      "tags": [
+        "preprocessing",
+        "optical_density",
+        "cedalion"
+      ],
+      "backend_binding": {
+        "backend_id": "cedalion",
+        "operation": "to_optical_density",
+        "version_spec": ">=26.5,<27"
+      }
+    },
+    "CEDALION_BEER_LAMBERT": {
+      "template_id": "cedalion_beer_lambert",
+      "name": "Cedalion Beer-Lambert Law",
+      "category": "preprocessing",
+      "atom_type": "beer_lambert_law",
+      "operation": "beer_lambert_law",
+      "description": "Convert optical density to haemoglobin concentration using Cedalion backend",
+      "default_config": {
+        "ppf": 6.0,
+        "spectrum": "prahl"
+      },
+      "ports": [
+        {
+          "name": "od_data",
+          "direction": "in",
+          "port_schema": "OpticalDensityData"
+        },
+        {
+          "name": "hb_data",
+          "direction": "out",
+          "port_schema": "HaemoglobinData"
+        }
+      ],
+      "reference": "Cedalion: cedalion.nirs.cw.od2conc",
+      "tags": [
+        "preprocessing",
+        "beer_lambert",
+        "cedalion"
+      ],
+      "backend_binding": {
+        "backend_id": "cedalion",
+        "operation": "to_haemoglobin",
+        "version_spec": ">=26.5,<27"
+      }
+    },
+    "PARTICIPANT_TABLE_INPUT": {
+      "template_id": "participant_table_input",
+      "name": "Participant Table Input",
+      "category": "data",
+      "atom_type": "participant_table_input",
+      "operation": "participant_table_input",
+      "description": "Read CSV/TSV/BIDS participants.tsv into a typed participant metadata table",
+      "default_config": {
+        "path": "",
+        "id_column": "participant_id",
+        "include_column": "include",
+        "delimiter": "auto",
+        "encoding": "utf-8-sig"
+      },
+      "default_readiness_status": "needs_attention",
+      "default_execution_scope": "group",
+      "ports": [
+        {
+          "name": "table_file",
+          "direction": "in",
+          "port_schema": "FilePath"
+        },
+        {
+          "name": "participant_table",
+          "direction": "out",
+          "port_schema": "ParticipantTable"
+        },
+        {
+          "name": "column_role_map",
+          "direction": "out",
+          "port_schema": "ColumnRoleMap"
+        },
+        {
+          "name": "validation_report",
+          "direction": "out",
+          "port_schema": "TableValidationReport"
+        }
+      ],
+      "tags": [
+        "metadata",
+        "participant",
+        "group",
+        "ml",
+        "site"
+      ]
+    },
+    "PARTICIPANT_METADATA_VALIDATE": {
+      "template_id": "participant_metadata_validate",
+      "name": "Participant Metadata Validate",
+      "category": "validation",
+      "atom_type": "participant_metadata_validate",
+      "operation": "participant_metadata_validate",
+      "description": "Validate participant metadata coverage, duplicates, include flags, and dataset joins",
+      "default_readiness_status": "needs_attention",
+      "default_execution_scope": "group",
+      "ports": [
+        {
+          "name": "participant_table",
+          "direction": "in",
+          "port_schema": "ParticipantTable"
+        },
+        {
+          "name": "data_manifest",
+          "direction": "in",
+          "port_schema": "DataManifest"
+        },
+        {
+          "name": "validated_participant_table",
+          "direction": "out",
+          "port_schema": "ValidatedParticipantTable"
+        },
+        {
+          "name": "join_preview",
+          "direction": "out",
+          "port_schema": "ParticipantJoinPreview"
+        }
+      ],
+      "tags": [
+        "metadata",
+        "validation",
+        "participant",
+        "group"
+      ]
+    },
+    "GROUP_DESIGN_MATRIX": {
+      "template_id": "group_design_matrix",
+      "name": "Group Design Matrix",
+      "category": "design",
+      "atom_type": "group_design_matrix",
+      "operation": "group_design_matrix",
+      "description": "Compile an SPM-style group-level design matrix from annotated subject results",
+      "default_config": {
+        "design_type": "two_sample_t",
+        "group_column": "group",
+        "covariates": []
+      },
+      "default_readiness_status": "needs_attention",
+      "default_execution_scope": "group",
+      "ports": [
+        {
+          "name": "annotated_subject_results",
+          "direction": "in",
+          "port_schema": "AnnotatedSubjectResults"
+        },
+        {
+          "name": "group_design_matrix",
+          "direction": "out",
+          "port_schema": "GroupDesignMatrix"
+        },
+        {
+          "name": "analysis_table",
+          "direction": "out",
+          "port_schema": "AnalysisTable"
+        }
+      ],
+      "tags": [
+        "group",
+        "design",
+        "spm"
+      ]
+    },
+    "PARTICIPANT_LABEL_PROJECTION": {
+      "template_id": "participant_label_projection",
+      "name": "Participant Label Projection",
+      "category": "data",
+      "atom_type": "participant_label_projection",
+      "operation": "participant_label_projection",
+      "description": "Project a participant table column to ML labels and subject IDs",
+      "default_config": {
+        "label_column": "group"
+      },
+      "default_readiness_status": "needs_attention",
+      "default_execution_scope": "group",
+      "ports": [
+        {
+          "name": "participant_table",
+          "direction": "in",
+          "port_schema": "ParticipantTable"
+        },
+        {
+          "name": "labels",
+          "direction": "out",
+          "port_schema": "LabelVector"
+        },
+        {
+          "name": "subject_ids",
+          "direction": "out",
+          "port_schema": "SubjectIDs"
+        }
+      ],
+      "tags": [
+        "metadata",
+        "machine_learning",
+        "labels"
+      ]
+    },
+    "PARTICIPANT_SITE_PROJECTION": {
+      "template_id": "participant_site_projection",
+      "name": "Participant Site Projection",
+      "category": "data",
+      "atom_type": "participant_site_projection",
+      "operation": "participant_site_projection",
+      "description": "Project participant metadata into site and scanner metadata for multisite analysis",
+      "default_config": {
+        "site_column": "site"
+      },
+      "default_readiness_status": "needs_attention",
+      "default_execution_scope": "group",
+      "ports": [
+        {
+          "name": "participant_table",
+          "direction": "in",
+          "port_schema": "ParticipantTable"
+        },
+        {
+          "name": "site_metadata",
+          "direction": "out",
+          "port_schema": "SiteMetadata"
+        },
+        {
+          "name": "batch_labels",
+          "direction": "out",
+          "port_schema": "BatchLabels"
+        }
+      ],
+      "tags": [
+        "metadata",
+        "site",
+        "combat"
+      ]
+    },
+    "OBSERVATION_PAIRING_PROJECTION": {
+      "template_id": "observation_pairing_projection",
+      "name": "Observation Pairing Projection",
+      "category": "data",
+      "atom_type": "observation_pairing_projection",
+      "operation": "observation_pairing_projection",
+      "description": "Project observation rows into paired, repeated-measures, or dyad structures",
+      "default_readiness_status": "needs_attention",
+      "default_execution_scope": "group",
+      "ports": [
+        {
+          "name": "observation_table",
+          "direction": "in",
+          "port_schema": "ObservationTable"
+        },
+        {
+          "name": "pairing_structure",
+          "direction": "out",
+          "port_schema": "PairingStructure"
+        },
+        {
+          "name": "dyad_structure",
+          "direction": "out",
+          "port_schema": "DyadStructure"
+        }
+      ],
+      "tags": [
+        "metadata",
+        "paired",
+        "repeated_measures",
+        "hyperscanning"
+      ]
+    }
+  },
+  "processed_hb_v130_templates": [
+    {
+      "template_id": "ingest_frozen_window_set",
+      "name": "Ingest Frozen Window Set",
+      "category": "design",
+      "atom_type": "frozen_window_set",
+      "operation": "ingest_frozen_window_set",
+      "default_config": {
+        "closure": "left"
+      },
+      "ports": [
+        {
+          "name": "config",
+          "direction": "in",
+          "port_schema": "WindowConfig"
+        },
+        {
+          "name": "window_set",
+          "direction": "out",
+          "port_schema": "FrozenWindowSet"
+        }
+      ],
+      "tags": [
+        "vendor_processed_hb",
+        "windows"
+      ],
+      "implementation_module": "fnirs_flow.execution.processed_hb_handlers",
+      "implementation_callable": "ingest_frozen_window_set_handler"
+    },
+    {
+      "template_id": "join_channel_annotation_table",
+      "name": "Join Channel Annotation Table",
+      "category": "data",
+      "atom_type": "channel_annotation",
+      "operation": "join_channel_annotation_table",
+      "ports": [
+        {
+          "name": "channels",
+          "direction": "in",
+          "port_schema": "Channels"
+        },
+        {
+          "name": "annotations",
+          "direction": "out",
+          "port_schema": "ChannelAnnotationTable"
+        }
+      ],
+      "tags": [
+        "vendor_processed_hb",
+        "spatial"
+      ],
+      "implementation_module": "fnirs_flow.execution.processed_hb_handlers",
+      "implementation_callable": "join_channel_annotation_table_handler"
+    },
+    {
+      "template_id": "evaluate_processed_hb_window_qc",
+      "name": "Evaluate Processed-Hb Window QC",
+      "category": "validation",
+      "atom_type": "window_qc",
+      "operation": "evaluate_processed_hb_window_qc",
+      "default_config": {
+        "min_valid_sample_fraction": 0.8,
+        "max_artifact_duration_s": 10.0
+      },
+      "ports": [
+        {
+          "name": "processed_hb",
+          "direction": "in",
+          "port_schema": "ProcessedHb"
+        },
+        {
+          "name": "qc",
+          "direction": "out",
+          "port_schema": "WindowQC"
+        }
+      ],
+      "tags": [
+        "vendor_processed_hb",
+        "qc"
+      ],
+      "implementation_module": "fnirs_flow.execution.processed_hb_handlers",
+      "implementation_callable": "evaluate_processed_hb_window_qc_handler"
+    },
+    {
+      "template_id": "aggregate_window_modality_availability",
+      "name": "Aggregate Window Availability",
+      "category": "validation",
+      "atom_type": "window_availability",
+      "operation": "aggregate_window_modality_availability",
+      "default_config": {
+        "min_valid_channel_fraction": 0.5
+      },
+      "ports": [
+        {
+          "name": "qc",
+          "direction": "in",
+          "port_schema": "WindowQC"
+        },
+        {
+          "name": "availability",
+          "direction": "out",
+          "port_schema": "WindowAvailability"
+        }
+      ],
+      "tags": [
+        "vendor_processed_hb",
+        "qc"
+      ],
+      "implementation_module": "fnirs_flow.execution.processed_hb_handlers",
+      "implementation_callable": "aggregate_window_modality_availability_handler"
+    },
+    {
+      "template_id": "extract_processed_hb_channel_window_features",
+      "name": "Extract Channel Window Features",
+      "category": "analysis",
+      "atom_type": "channel_window_features",
+      "operation": "extract_processed_hb_channel_window_features",
+      "default_config": {
+        "feature_names": [
+          "mean",
+          "sd",
+          "median",
+          "iqr",
+          "min",
+          "max",
+          "linear_slope",
+          "auc_abs_signal"
+        ]
+      },
+      "ports": [
+        {
+          "name": "processed_hb",
+          "direction": "in",
+          "port_schema": "ProcessedHb"
+        },
+        {
+          "name": "features",
+          "direction": "out",
+          "port_schema": "ChannelWindowFeatures"
+        }
+      ],
+      "tags": [
+        "vendor_processed_hb",
+        "features"
+      ],
+      "implementation_module": "fnirs_flow.execution.processed_hb_handlers",
+      "implementation_callable": "extract_processed_hb_channel_window_features_handler"
+    },
+    {
+      "template_id": "freeze_processed_hb_feature_artifacts",
+      "name": "Freeze Processed-Hb Feature Artifacts",
+      "category": "output",
+      "atom_type": "feature_freeze",
+      "operation": "freeze_processed_hb_feature_artifacts",
+      "default_config": {
+        "approval_status": "pending"
+      },
+      "ports": [
+        {
+          "name": "artifacts",
+          "direction": "in",
+          "port_schema": "Artifacts"
+        },
+        {
+          "name": "freeze_manifest",
+          "direction": "out",
+          "port_schema": "FeatureFreezeManifest"
+        }
+      ],
+      "tags": [
+        "vendor_processed_hb",
+        "freeze"
+      ],
+      "implementation_module": "fnirs_flow.execution.processed_hb_handlers",
+      "implementation_callable": "freeze_processed_hb_feature_artifacts_handler"
+    },
+    {
+      "template_id": "write_processed_hb_ml_derivatives",
+      "name": "Write Processed-Hb ML Derivatives",
+      "category": "output",
+      "atom_type": "ml_derivatives",
+      "operation": "write_processed_hb_ml_derivatives",
+      "ports": [
+        {
+          "name": "features",
+          "direction": "in",
+          "port_schema": "ChannelWindowFeatures"
+        },
+        {
+          "name": "derivatives",
+          "direction": "out",
+          "port_schema": "ProcessedHbDerivatives"
+        }
+      ],
+      "tags": [
+        "vendor_processed_hb",
+        "derivatives"
+      ],
+      "implementation_module": "fnirs_flow.execution.processed_hb_handlers",
+      "implementation_callable": "write_processed_hb_ml_derivatives_handler"
+    },
+    {
+      "template_id": "nested_grouped_regression",
+      "name": "Nested Grouped Regression",
+      "category": "analysis",
+      "atom_type": "nested_grouped_regression",
+      "operation": "nested_grouped_regression",
+      "default_config": {
+        "inner_folds": 5,
+        "preprocessing_in_fold": true
+      },
+      "ports": [
+        {
+          "name": "features",
+          "direction": "in",
+          "port_schema": "FeatureMatrix"
+        },
+        {
+          "name": "predictions",
+          "direction": "out",
+          "port_schema": "OOFPredictions"
+        }
+      ],
+      "tags": [
+        "vendor_processed_hb",
+        "machine_learning",
+        "loso"
+      ],
+      "implementation_module": "fnirs_flow.execution.processed_hb_handlers",
+      "implementation_callable": "nested_grouped_regression_handler"
+    },
+    {
+      "template_id": "validate_information_boundary",
+      "name": "Validate Information Boundary",
+      "category": "validation",
+      "atom_type": "information_boundary",
+      "operation": "validate_information_boundary",
+      "ports": [
+        {
+          "name": "features",
+          "direction": "in",
+          "port_schema": "FeatureColumns"
+        },
+        {
+          "name": "validated",
+          "direction": "out",
+          "port_schema": "FeatureColumns"
+        }
+      ],
+      "tags": [
+        "vendor_processed_hb",
+        "leakage"
+      ],
+      "implementation_module": "fnirs_flow.execution.processed_hb_handlers",
+      "implementation_callable": "validate_information_boundary_handler"
+    },
+    {
+      "template_id": "run_continuous_vas_models",
+      "name": "Continuous VAS M0/M3/M0-AR/M4",
+      "category": "analysis",
+      "atom_type": "continuous_vas_models",
+      "operation": "run_continuous_vas_models",
+      "default_config": {
+        "inner_folds": 5,
+        "n_permutations": 10000,
+        "n_bootstrap": 2000
+      },
+      "ports": [
+        {
+          "name": "features",
+          "direction": "in",
+          "port_schema": "FeatureMatrix"
+        },
+        {
+          "name": "predictions",
+          "direction": "out",
+          "port_schema": "OOFPredictions"
+        }
+      ],
+      "tags": [
+        "vendor_processed_hb",
+        "continuous_vas",
+        "m3",
+        "m4",
+        "loso"
+      ],
+      "implementation_module": "fnirs_flow.execution.processed_hb_handlers",
+      "implementation_callable": "run_continuous_vas_models_handler"
+    }
+  ]
+}

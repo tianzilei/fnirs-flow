@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from fnirs_flow.infrastructure.concurrency import get_lock_registry
+
 
 class ProjectDataRootStore:
     """Persist local data roots outside portable project bundles."""
@@ -12,33 +14,29 @@ class ProjectDataRootStore:
     def __init__(self, base_dir: Path) -> None:
         self._base_dir = Path(base_dir)
         self._roots_file = self._base_dir / "project_data_roots.json"
-        self._roots: dict[str, str] = {}
-        self._load()
 
-    def _load(self) -> None:
-        if not self._roots_file.exists():
-            return
+    def _load(self) -> dict[str, str]:
         try:
             data = json.loads(self._roots_file.read_text(encoding="utf-8"))
             roots = data.get("roots", {})
             if isinstance(roots, dict):
-                self._roots = {str(key): str(value) for key, value in roots.items()}
+                return {str(key): str(value) for key, value in roots.items()}
         except (json.JSONDecodeError, OSError):
-            self._roots = {}
-
-    def _save(self) -> None:
-        self._base_dir.mkdir(parents=True, exist_ok=True)
-        self._roots_file.write_text(
-            json.dumps({"version": "1.0.0", "roots": self._roots}, indent=2), encoding="utf-8"
-        )
+            pass
+        return {}
 
     def set(self, project_id: str, data_root: str) -> None:
-        clean_root = data_root.strip()
-        if clean_root:
-            self._roots[project_id] = clean_root
-        else:
-            self._roots.pop(project_id, None)
-        self._save()
+        registry = get_lock_registry(self._base_dir / ".locks")
+        with registry.write_lock("project-data-roots", "save_data_root"):
+            roots = self._load()
+            clean_root = data_root.strip()
+            if clean_root:
+                roots[project_id] = clean_root
+            else:
+                roots.pop(project_id, None)
+            temporary = self._roots_file.with_suffix(".tmp")
+            temporary.write_text(json.dumps({"version": "1.0.0", "roots": roots}, indent=2), encoding="utf-8")
+            temporary.replace(self._roots_file)
 
     def get(self, project_id: str) -> str:
-        return self._roots.get(project_id, "")
+        return self._load().get(project_id, "")

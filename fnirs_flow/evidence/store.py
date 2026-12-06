@@ -16,7 +16,7 @@ from typing import Any, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from fnirs_flow.history.canonical import canonical_json_bytes
+from fnirs_flow.infrastructure.canonical_json import canonical_json_bytes
 
 from .contracts import (
     EVIDENCE_ADMISSION_RULES_VERSION,

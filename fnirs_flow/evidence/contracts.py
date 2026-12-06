@@ -15,14 +15,19 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic.functional_validators import field_validator
 
-from fnirs_flow.recommendation.contracts import EvidenceDirection
-
 EVIDENCE_SCHEMA_VERSION = "2.0.0"
 EVIDENCE_ADMISSION_RULES_VERSION = "2.0.0-automated"
 
 
 class StringEnum(str, Enum):
     """String enum compatible with Python 3.10."""
+
+
+class EvidenceDirection(StringEnum):
+    SUPPORTS = "supports"
+    OPPOSES = "opposes"
+    NEUTRAL = "neutral"
+    BACKGROUND_ONLY = "background_only"
 
 
 class EvidenceObjectType(StringEnum):

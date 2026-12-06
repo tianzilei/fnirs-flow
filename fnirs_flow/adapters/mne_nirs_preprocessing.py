@@ -6,6 +6,9 @@ from typing import Any
 
 import numpy as np
 
+from fnirs_flow.adapters.mne_nirs_io import require_cw_intensity
+from fnirs_flow.flow.operation_parameters import SHORT_CHANNEL_METHODS
+
 __all__ = [
     "beer_lambert_law",
     "cbsi_motion_correction",
@@ -38,6 +41,7 @@ def optical_density(raw: Any) -> Any:
     try:
         from mne.preprocessing.nirs import optical_density as _od
 
+        require_cw_intensity(raw)
         result = _od(raw)
         if hasattr(result, "_fnirs_flow_acquisition"):
             acquisition = result._fnirs_flow_acquisition
@@ -396,6 +400,12 @@ def wavelet_motion_correction(
     except ImportError:
         raise ImportError("PyWavelets is required. Install with: pip install PyWavelets") from None
 
+    wavelet = pywt.Wavelet("db4")
+    max_level = pywt.dwt_max_level(data.shape[1], wavelet.dec_len)
+    if type(wavelet_level) is not int or not 1 <= wavelet_level <= max_level:
+        raise ValueError(f"Wavelet level must be between 1 and {max_level} for this recording.")
+    if threshold_type not in {"soft", "hard"}:
+        raise ValueError("Wavelet shrinkage supports soft or hard thresholding.")
     corrected = np.zeros_like(data)
     n_channels = data.shape[0]
 
@@ -403,18 +413,16 @@ def wavelet_motion_correction(
         signal = data[ch, :]
 
         # Wavelet decomposition
-        coeffs = pywt.wavedec(signal, "db4", level=wavelet_level)
+        coeffs = pywt.wavedec(signal, wavelet, level=wavelet_level)
 
         # Threshold detail coefficients (remove motion artifacts)
         for i in range(1, len(coeffs)):
             threshold = np.std(coeffs[i]) * np.sqrt(2 * np.log(len(signal)))
-            if threshold_type == "soft":
-                coeffs[i] = pywt.threshold(coeffs[i], threshold, mode="soft")
-            else:
-                coeffs[i] = pywt.threshold(coeffs[i], threshold, mode="hard")
+            if threshold > 0:
+                coeffs[i] = pywt.threshold(coeffs[i], threshold, mode=threshold_type)
 
         # Reconstruct
-        corrected[ch, :] = pywt.waverec(coeffs, "db4")[: data.shape[1]]
+        corrected[ch, :] = pywt.waverec(coeffs, wavelet)[: data.shape[1]]
 
     return corrected
 
@@ -423,6 +431,7 @@ def spline_motion_correction(
     data: np.ndarray,
     spline_segments: int = 3,
     threshold: float = 1.0,
+    artifact_mask: Any = None,
 ) -> np.ndarray:
     """Spline-based motion artifact correction.
 
@@ -438,33 +447,34 @@ def spline_motion_correction(
     """
     from scipy.interpolate import CubicSpline
 
-    corrected = np.zeros_like(data)
+    if type(spline_segments) is not int or spline_segments < 1 or not 0 < threshold < np.inf:
+        raise ValueError("Use a positive segment count and a positive finite spline threshold.")
+    explicit_mask = np.asarray(artifact_mask) if artifact_mask is not None else None
+    if explicit_mask is not None:
+        if explicit_mask.shape == (data.shape[1],):
+            explicit_mask = np.broadcast_to(explicit_mask, data.shape)
+        if explicit_mask.dtype.kind != "b" or explicit_mask.shape != data.shape:
+            raise ValueError("Spline artifact mask must contain one Boolean per sample or per channel and sample.")
+    corrected = data.copy()
     n_channels = data.shape[0]
     n_samples = data.shape[1]
 
     for ch in range(n_channels):
         signal = data[ch, :]
 
-        # Detect artifacts using moving standard deviation
-        window_size = max(n_samples // spline_segments, 10)
-        moving_std = np.array(
-            [np.std(signal[max(0, i - window_size) : min(n_samples, i + window_size)]) for i in range(n_samples)]
-        )
-
-        # Identify artifact regions
-        median_std = np.median(moving_std)
-        artifact_mask = moving_std > (median_std * threshold)
-
-        if artifact_mask.any():
-            # Interpolate over artifacts
-            good_indices = np.where(~artifact_mask)[0]
-            if len(good_indices) > 3:
-                cs = CubicSpline(good_indices, signal[good_indices])
-                corrected[ch, :] = cs(np.arange(n_samples))
-            else:
-                corrected[ch, :] = signal
+        if explicit_mask is None:
+            window = max(n_samples // spline_segments, 10)
+            moving_std = np.array([
+                np.std(signal[max(0, i - window):min(n_samples, i + window)]) for i in range(n_samples)
+            ])
+            detected = moving_std > np.median(moving_std) * threshold
         else:
-            corrected[ch, :] = signal
+            detected = explicit_mask[ch]
+        if detected.any():
+            clean = np.flatnonzero(~detected)
+            if len(clean) < 4 or detected[0] or detected[-1]:
+                raise ValueError("Spline repair requires unmasked anchors on both sides of the artifact.")
+            corrected[ch, detected] = CubicSpline(clean, signal[clean], extrapolate=False)(np.flatnonzero(detected))
 
     return corrected
 
@@ -493,11 +503,17 @@ def ica_motion_correction(
 
     # Transpose for ICA (samples x channels)
     data_t = data.T
+    rank = np.linalg.matrix_rank(data_t - data_t.mean(axis=0))
+    if not 0 < threshold < np.inf or rank == 0 or (
+        n_components is not None and (type(n_components) is not int or not 1 <= n_components <= rank)
+    ):
+        raise ValueError(
+            "ICA requires a varying signal, a positive threshold and a component count within signal rank."
+        )
 
     # Apply ICA
-    ica = FastICA(n_components=n_components, random_state=42, max_iter=500)
+    ica = FastICA(n_components=n_components or rank, random_state=42, max_iter=500)
     sources = ica.fit_transform(data_t)
-    mixing = ica.mixing_
 
     # Detect artifact components (high kurtosis or variance)
     from scipy.stats import kurtosis
@@ -510,7 +526,7 @@ def ica_motion_correction(
     sources_clean[:, artifact_mask] = 0
 
     # Reconstruct
-    corrected_t = sources_clean @ mixing.T
+    corrected_t = ica.inverse_transform(sources_clean)
     corrected = corrected_t.T
 
     return corrected, ica.components_
@@ -535,6 +551,8 @@ def pca_motion_correction(
     """
     from sklearn.decomposition import PCA
 
+    if not 0 < threshold < np.inf:
+        raise ValueError("PCA motion correction requires a positive finite variance threshold.")
     # Transpose for PCA (samples x channels)
     data_t = data.T
 
@@ -603,36 +621,42 @@ def short_channel_regression(
     Args:
         haemoglobin: Haemoglobin data (channels x samples)
         short_channel_mask: Boolean mask indicating short channels
-        method: Regression method ('linear' or 'ols')
+        method: Historical sequential regression ('linear') or joint least squares ('joint_ols')
 
     Returns:
         Cleaned haemoglobin data
     """
+    if method not in SHORT_CHANNEL_METHODS:
+        raise ValueError(f"Unsupported short-channel regression method {method!r}.")
     if not short_channel_mask.any():
         return haemoglobin
 
     short_channels = haemoglobin[short_channel_mask, :]
-    long_channels = haemoglobin[~short_channel_mask, :]
-    cleaned_long = np.zeros_like(long_channels)
+    if method == "linear":
+        # Historical workflows used sample covariance with population variance.
+        # Preserve their coefficient and original regressor order during replay.
+        cleaned = haemoglobin.copy()
+        for index in np.flatnonzero(~short_channel_mask):
+            signal = haemoglobin[index]
+            for short_signal in short_channels:
+                if np.std(short_signal) > 0:
+                    beta = np.cov(signal, short_signal)[0, 1] / np.var(short_signal)
+                    signal = signal - beta * short_signal
+            cleaned[index] = signal
+        return cleaned
 
-    for ch in range(long_channels.shape[0]):
-        signal = long_channels[ch, :]
-
-        # Linear regression to remove short-channel signal
-        if method == "linear":
-            # Simple linear regression
-            for sc in range(short_channels.shape[0]):
-                sc_signal = short_channels[sc, :]
-                if np.std(sc_signal) > 0:
-                    beta = np.cov(signal, sc_signal)[0, 1] / np.var(sc_signal)
-                    signal = signal - beta * sc_signal
-
-        cleaned_long[ch, :] = signal
-
-    # Reconstruct full array
-    cleaned: np.ndarray = haemoglobin.copy()
-    cleaned[~short_channel_mask, :] = cleaned_long
-
+    short_channels = short_channels[np.isfinite(short_channels).all(axis=1)]
+    if not short_channels.size:
+        return haemoglobin.copy()
+    short_channels = short_channels[np.ptp(short_channels, axis=1) > 0]
+    if not short_channels.size:
+        return haemoglobin.copy()
+    nuisance = (short_channels - short_channels.mean(axis=1, keepdims=True)).T
+    usable = ~short_channel_mask & np.isfinite(haemoglobin).all(axis=1)
+    signals = haemoglobin[usable].T
+    cleaned = haemoglobin.copy()
+    coefficients = np.linalg.lstsq(nuisance, signals, rcond=None)[0]
+    cleaned[usable] = (signals - nuisance @ coefficients).T
     return cleaned
 
 

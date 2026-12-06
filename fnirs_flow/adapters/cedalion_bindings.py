@@ -38,6 +38,7 @@ VERIFIED_CEDALION_METHOD_ATOMS: Final[frozenset[str]] = frozenset(
     {
         "ATOM_channel_distance_computation",
         "ATOM_extinction_coefficients",
+        "ATOM_psp_quality_metric",
     }
 )
 

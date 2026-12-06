@@ -11,29 +11,47 @@ from typing import Any
 
 import pytest
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-TEST_TMP = PROJECT_ROOT / ".tmp" / "pytest"
-MNE_HOME = PROJECT_ROOT / ".tmp" / "mne"
-TEST_TMP.mkdir(parents=True, exist_ok=True)
-MNE_HOME.mkdir(parents=True, exist_ok=True)
-
-os.environ["TMP"] = str(TEST_TMP)
-os.environ["TEMP"] = str(TEST_TMP)
-os.environ["TMPDIR"] = str(TEST_TMP)
-os.environ["PYTEST_DEBUG_TEMPROOT"] = str(TEST_TMP)
-tempfile.tempdir = str(TEST_TMP)
-os.environ.setdefault("_MNE_FAKE_HOME_DIR", str(MNE_HOME))
-os.environ.setdefault("MNE_HOME", str(MNE_HOME))
-os.environ.setdefault("MNE_DONTWRITE_HOME", "true")
-
 
 def pytest_configure(config):
-    """Register custom markers."""
+    """Isolate test runtime files and register custom markers."""
+    basetemp = config.getoption("basetemp")
+    temp_parent = Path(basetemp).resolve().parent if basetemp else None
+    workspace = tempfile.TemporaryDirectory(prefix="fnirs-flow-tests-", dir=temp_parent)
+    config.add_cleanup(workspace.cleanup)
+    root = Path(workspace.name)
+    mne_home = root / "mne"
+    mne_home.mkdir()
+
+    environment = pytest.MonkeyPatch()
+    config.add_cleanup(environment.undo)
+    for name in ("TMP", "TEMP", "TMPDIR", "PYTEST_DEBUG_TEMPROOT"):
+        environment.setenv(name, str(root))
+    environment.setattr(tempfile, "tempdir", str(root))
+    for name, value in {
+        "MPLCONFIGDIR": str(root / "matplotlib"),
+        "_MNE_FAKE_HOME_DIR": str(mne_home),
+        "MNE_HOME": str(mne_home),
+        "MNE_DONTWRITE_HOME": "true",
+    }.items():
+        if name not in os.environ:
+            environment.setenv(name, value)
+
     config.addinivalue_line("markers", "core: marks tests as core (no MNE/Cedalion required)")
     config.addinivalue_line("markers", "full: marks tests as full (requires MNE)")
     config.addinivalue_line("markers", "cedalion: marks tests as cedalion (requires Cedalion)")
     config.addinivalue_line("markers", "adapter: marks tests as adapter (requires MNE or Cedalion)")
     config.addinivalue_line("markers", "real_data: marks tests that use real local datasets")
+
+
+@pytest.fixture
+def mne_motor_recording(monkeypatch, tmp_path):
+    datasets = pytest.importorskip("mne.datasets.fnirs_motor")
+    dataset = tmp_path / "motor"
+    dataset.mkdir()
+    recording = dataset / "sub-01_task-motor_run-01.snirf"
+    recording.touch()
+    monkeypatch.setattr(datasets, "data_path", lambda: dataset)
+    return recording
 
 
 def _minimal_flow_dict() -> dict[str, Any]:
@@ -104,3 +122,11 @@ def minimal_flow_factory() -> Callable[..., dict[str, Any]]:
 def minimal_flow_dict(minimal_flow_factory: Callable[..., dict[str, Any]]) -> dict[str, Any]:
     """Minimal valid flow dict kept for tests that do not need customization."""
     return minimal_flow_factory()
+
+
+@pytest.fixture
+def legacy_guided_cli_reads(monkeypatch):
+    """Select catalog-based reads for mocks that implement the older server routes."""
+    from fnirs_flow import cli_task
+
+    monkeypatch.setattr(cli_task, "_read_v1", lambda *_: None)

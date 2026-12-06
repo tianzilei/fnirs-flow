@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import csv
-import hashlib
 import json
 import math
 import zipfile
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
+
+from fnirs_flow.infrastructure.filesystem import sha256_file
 
 FROZEN_INPUTS = (
     "fnirs_signal_provenance.csv",
@@ -24,10 +25,6 @@ def _csv_rows(path: Path) -> list[dict[str, str]]:
         return []
     with path.open(newline="", encoding="utf-8-sig") as stream:
         return list(csv.DictReader(stream))
-
-
-def _sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def _verify_feature_freeze(feature_root: Path) -> tuple[bool, list[str]]:
@@ -50,11 +47,11 @@ def _verify_feature_freeze(feature_root: Path) -> tuple[bool, list[str]]:
             "qc_table_sha256": feature_root / "channel_window_qc.csv.gz",
         }
         for key, path in direct.items():
-            if not path.is_file() or manifest.get(key) != _sha256(path):
+            if not path.is_file() or manifest.get(key) != sha256_file(path):
                 failures.append(key)
         for relative, expected in manifest.get("artifact_sha256", {}).items():
             path = feature_root / relative
-            if not path.is_file() or _sha256(path) != expected:
+            if not path.is_file() or sha256_file(path) != expected:
                 failures.append(relative)
         for key in ("config_sha256", "input_manifest_sha256", "mapping_sha256"):
             if not manifest.get(key):
@@ -189,7 +186,7 @@ def build_processed_hb_acceptance_report(
     artifact_hash_failures = []
     for key, expected in artifact_hashes.items():
         path = derivatives / key
-        if not path.exists() or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
+        if not path.exists() or sha256_file(path) != expected:
             artifact_hash_failures.append(key)
 
     paired = defaultdict(set)

@@ -1,6 +1,7 @@
 """Atlas counting, coordinate identity, and executable registration-to-label flow."""
 
 import csv
+import hashlib
 import json
 from copy import deepcopy
 from pathlib import Path
@@ -131,6 +132,12 @@ def test_compiled_registration_to_labeling_runs_in_python(reference_dir, tmp_pat
         RunContext(run_id="test", data_path=str(path)), compiled.execution_dag.model_dump(), out, result,
     )
     assert result.status == "completed", [(a.atom_id, a.error) for a in result.atom_results]
+    for receipt in result.atom_results:
+        assert compiled.execution_dag.atom_map()[receipt.atom_id].template_id
+        assert receipt.artifacts
+        for artifact in receipt.artifacts:
+            file = out / artifact["relative_path"]
+            assert hashlib.sha256(file.read_bytes()).hexdigest() == artifact["checksum"]
     report_path = next(p for p in out.rglob("anatomical_labels.json") if not p.name.startswith("._"))
     assert json.loads(report_path.read_text())["channels"][0]["sample_count"] == 4
 

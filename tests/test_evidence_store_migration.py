@@ -82,9 +82,11 @@ def test_fresh_migrations_are_byte_deterministic(tmp_path: Path) -> None:
     assert first.events_path.read_bytes() == second.events_path.read_bytes()
 
 
-def test_packaged_migration_conserves_all_3222_links(tmp_path: Path) -> None:
+def test_packaged_migration_conserves_all_links(tmp_path: Path) -> None:
+    with (PACKAGE_LIBRARY_DIR / "atom_evidence_links.csv").open(encoding="utf-8-sig", newline="") as stream:
+        links = sum(1 for _ in csv.DictReader(stream))
     report = migrate_legacy_csv(PACKAGE_LIBRARY_DIR, VersionedEvidenceStore(tmp_path / "store"))
-    assert report.total_input == 3222
+    assert report.total_input == links > 0
     assert report.conserved
     assert report.link_events_written == 0
-    assert sum(report.status_counts.values()) == 3222
+    assert sum(report.status_counts.values()) == links

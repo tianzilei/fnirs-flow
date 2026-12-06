@@ -2,27 +2,18 @@
 
 from __future__ import annotations
 
-import csv
 import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from fnirs_flow.data.tabular import parse_finite_float
+from fnirs_flow.data.tabular import read_delimited_rows as read_table
+
 
 def parse_bool(value: Any) -> bool:
     return str(value).strip().lower() in {"1", "true", "yes", "y"}
-
-
-def read_table(path: str | Path, *, delimiter: str = ",") -> list[dict[str, str]]:
-    with Path(path).open("r", encoding="utf-8-sig", newline="") as stream:
-        reader = csv.DictReader(stream, delimiter=delimiter)
-        if reader.fieldnames is None:
-            raise ValueError(f"table has no header: {path}")
-        duplicate_fields = sorted({name for name in reader.fieldnames if reader.fieldnames.count(name) > 1})
-        if duplicate_fields:
-            raise ValueError(f"table has duplicate columns {duplicate_fields}: {path}")
-        return [dict(row) for row in reader]
 
 
 @dataclass(frozen=True)
@@ -148,10 +139,7 @@ def parse_window_weights(value: str) -> tuple[str, dict[str, float]]:
         key = name.strip()
         if key in weights:
             raise ValueError(f"duplicate contrast weight for {key}")
-        parsed_weight = float(weight)
-        if not math.isfinite(parsed_weight):
-            raise ValueError(f"contrast weight for {key} is non-finite")
-        weights[key] = parsed_weight
+        weights[key] = parse_finite_float(weight, nonfinite_message=f"contrast weight for {key} is non-finite")
     if not any(value != 0.0 for value in weights.values()):
         raise ValueError("linear contrast must contain at least one non-zero weight")
     return "linear", weights

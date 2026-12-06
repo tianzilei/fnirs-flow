@@ -460,6 +460,8 @@ def project_label_vector(table: ParticipantTable, label_column: str | None = Non
     labels = []
     for row in table.rows:
         if _is_included(row, roles.include_column):
+            if row.get(column) is None or not str(row[column]).strip():
+                raise ValueError(f"LABEL_MISSING: included observations require {column!r}.")
             labels.append({"participant_id": row.get(roles.id_column), "label": row.get(column)})
     return {"type": "LabelVector", "label_column": column, "labels": labels}
 
@@ -470,6 +472,8 @@ def project_site_metadata(table: ParticipantTable, site_column: str | None = Non
     rows = []
     for row in table.rows:
         if _is_included(row, roles.include_column):
+            if row.get(site) is None or not str(row[site]).strip():
+                raise ValueError(f"SITE_MISSING: included observations require {site!r}.")
             rows.append(
                 {
                     "participant_id": row.get(roles.id_column),

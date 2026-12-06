@@ -61,3 +61,27 @@ class ProjectBusyError(ProjectTransactionError):
 
 class StagingDirectoryError(ProjectTransactionError):
     """Raised when staging directory operations fail."""
+
+
+class StaleCompiledPlanError(ValueError):
+    """Raised when persisted compiled artifacts do not match the current Flow."""
+
+
+class ProjectReadOnlyError(ValueError):
+    """Raised when an imported read-only project's Flow is mutated."""
+
+
+class ProjectDescriptionNotPortableError(ValueError):
+    """The description contains a machine-local path."""
+
+
+class ProjectCreationConflictError(ValueError):
+    """The creation key is reserved for different project inputs."""
+
+
+class ProjectQuarantineError(ValueError):
+    """Raised when execution is attempted with quarantined imported atoms."""
+
+
+class ProjectDataNotReadyError(ValueError):
+    """Raised when no usable dataset run is available for execution."""

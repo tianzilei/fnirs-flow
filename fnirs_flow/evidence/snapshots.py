@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, cast
 
-from fnirs_flow.history.canonical import canonical_json_bytes
+from fnirs_flow.infrastructure.canonical_json import canonical_json_bytes
 
 from .contracts import EvidenceSnapshotManifest
 from .store import VersionedEvidenceStore

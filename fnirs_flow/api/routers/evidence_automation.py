@@ -26,7 +26,7 @@ from fnirs_flow.evidence.contracts import (
     EvidenceRole,
 )
 from fnirs_flow.evidence.store import EvidenceWrite
-from fnirs_flow.history.canonical import canonical_json_bytes
+from fnirs_flow.infrastructure.canonical_json import canonical_json_bytes
 from fnirs_flow.recommendation.readiness import audit_library
 from fnirs_flow.registry.methodatom_library import PACKAGE_LIBRARY_DIR
 

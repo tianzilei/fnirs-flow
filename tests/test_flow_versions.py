@@ -75,3 +75,49 @@ def test_internal_flow_changes_invalidate_editor_token(tmp_path):
     store.update_flow(project.id, {"name": "internal"})
     with pytest.raises(FlowVersionConflictError):
         store.save_flow_versioned(project.id, {"name": "stale"}, token)
+
+
+def test_flow_editor_migrates_legacy_project_on_read_and_preserves_quarantine(monkeypatch, tmp_path):
+    import fnirs_flow.api.app as api_module
+
+    store = ProjectStore(tmp_path)
+    project = store.create("historical")
+    legacy = {
+        "schema_version": "0.2.0",
+        "flow_id": "historical",
+        "nodes": [
+            {
+                "id": "glm",
+                "type": "first_level_glm",
+                "category": "analysis",
+                "position": {"x": 0, "y": 0},
+                "config": {"noise_model": "ar1"},
+                "status": "quarantined",
+                "security_status": "trusted",
+                "readiness_status": "ready",
+            },
+        ],
+        "edges": [],
+    }
+    with store.edit_project(project.id, "historical_fixture") as tx:
+        store._replace_flow(project.id, legacy)
+        tx.commit()
+
+    restarted = ProjectStore(tmp_path)
+    monkeypatch.setattr(api_module, "_store", restarted)
+    client = TestClient(app)
+    url = f"/api/projects/{project.id}/flow"
+    read = client.get(url)
+    assert read.status_code == 200
+    canonical = read.json()
+    assert "nodes" not in canonical
+    atom = canonical["flow_atoms"][0]
+    assert atom["readiness_status"] == "ready"
+    assert atom["security_status"] == "quarantined"
+    assert atom["config"]["noise_model"] == "ols"
+    assert restarted._read_committed_metadata(project.id)["flow"] == legacy
+
+    canonical["schema_version"] = "0.4.0"
+    saved = client.put(url, headers={"If-Match": read.headers["etag"]}, json={"flow": canonical})
+    assert saved.status_code == 200
+    assert restarted._read_committed_metadata(project.id)["flow"] == canonical

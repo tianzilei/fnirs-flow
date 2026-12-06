@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any, Protocol
+
+from fnirs_flow.application.data_use_cases import discover_project_data
+from fnirs_flow.application.execution_use_cases import dry_run_project, execute_project_runs
+from fnirs_flow.application.flow_use_cases import compile_project_flow, validate_project_flow
+from fnirs_flow.infrastructure.project_store import ProjectStore
 
 
 class ProjectUseCasePort(Protocol):
-    """Implementation port supplied by an interface composition root."""
+    """Implementation port for project operations."""
 
     def validate(self, *args: Any, **kwargs: Any) -> Any: ...
     def compile(self, *args: Any, **kwargs: Any) -> Any: ...
@@ -16,12 +22,28 @@ class ProjectUseCasePort(Protocol):
     def execute(self, *args: Any, **kwargs: Any) -> Any: ...
 
 
+@dataclass
+class ProjectUseCases:
+    """Default bindings for a bundle-backed project's application operations."""
+
+    validate: Any = validate_project_flow
+    compile: Any = compile_project_flow
+    discover: Any = discover_project_data
+    dry_run: Any = dry_run_project
+    execute: Any = execute_project_runs
+
+
 class ProjectApplicationService:
     """Coordinate project use cases without depending on the HTTP package."""
 
     def __init__(self, store: Any, port: ProjectUseCasePort) -> None:
         self.store = store
         self.port = port
+
+    @classmethod
+    def for_repository(cls, store: ProjectStore) -> ProjectApplicationService:
+        """Compose the application service with the standard project use cases."""
+        return cls(store, ProjectUseCases())
 
     def validate(self, project_id: str) -> Any:
         return self.port.validate(self.store, project_id)

@@ -246,18 +246,30 @@ def test_mat_source_and_mapping_resolve_against_the_same_base_dir(saved_registra
 
 
 def test_group_executor_resolves_relative_mat_mapping(saved_registration, tmp_path, monkeypatch):
+    import hashlib
+
+    from fnirs_flow.compiler.compiler import compile_flow
     from fnirs_flow.execution.service import ExecutionService
+    from fnirs_flow.flow.models import FlowGraph
+    from fnirs_flow.registry.atom_templates import create_method_atom_library
 
     elsewhere = tmp_path / "cwd"
     elsewhere.mkdir()
     monkeypatch.chdir(elsewhere)
-    dag = {"atoms": [{
-        "atom_id": "localize", "operation": "localization_projection_import", "execution_scope": "group",
-        "parameters": {
+    atom = create_method_atom_library().create_atom(
+        "localization_projection_import", atom_id="localize", config_override={
             "path": "registration/registration.mat", "template_id": "template-A",
             "channel_mapping_path": "registration/channel_mapping.csv",
+            "readiness_status": "ready",
         },
-    }]}
-    results = ExecutionService()._execute_group_scope_atoms(dag, tmp_path)
+    )
+    flow = FlowGraph(flow_id="localize", flow_atoms=[atom])
+    compiled = compile_flow(flow.model_dump(mode="json", by_alias=True, exclude_none=True), tmp_path)
+    node = compiled.execution_dag.atom_map()["localize"]
+    assert node.template_id == "localization_projection_import" and len(node.template_definition_sha256) == 64
+    results = ExecutionService()._execute_group_scope_atoms(compiled.execution_dag.model_dump(), tmp_path)
     assert len(results) == 1 and results[0].status == "completed", results
     assert results[0].output_handles["channels"] == 2
+    for artifact in results[0].artifacts:
+        file = tmp_path / artifact["relative_path"]
+        assert hashlib.sha256(file.read_bytes()).hexdigest() == artifact["checksum"]

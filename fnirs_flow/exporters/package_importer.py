@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from fnirs_flow.exporters.package_policy import ABSOLUTE_MAX_PACKAGE_BYTES, MAX_MANIFEST_BYTES, validate_archive_size
 from fnirs_flow.infrastructure.filesystem import (
     is_macos_metadata_path,
     macos_metadata_ignore,
@@ -21,13 +22,6 @@ from fnirs_flow.infrastructure.portability import (
     format_archive_portability_error,
 )
 from fnirs_flow.infrastructure.uri import ProjectURI, URIBindingStore, create_external_data_uri
-
-MAX_PACKAGE_BYTES = 10 * 1024**2
-MAX_UNCOMPRESSED_BYTES = 10 * 1024**2
-MAX_MEMBER_BYTES = 8 * 1024**2
-MAX_PACKAGE_FILES = 5_000
-MAX_COMPRESSION_RATIO = 1_000
-MAX_MANIFEST_BYTES = 1024**2
 
 
 def _plan_atom_records(plan: dict[str, Any]) -> list[dict[str, Any]]:
@@ -207,6 +201,14 @@ def _hash_zip_member(zf: zipfile.ZipFile, member: str) -> str:
     return digest.hexdigest()
 
 
+def _hash_package(package_path: Path) -> str:
+    digest = hashlib.sha256()
+    with package_path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def _verify_declared_manifest(zf: zipfile.ZipFile, names: set[str]) -> None:
     if "manifest.json" not in names:
         return
@@ -233,16 +235,9 @@ def _verify_declared_manifest(zf: zipfile.ZipFile, names: set[str]) -> None:
 
 
 def _validate_zip_for_import(package_path: Path, zf: zipfile.ZipFile, extract_dir: Path) -> list[zipfile.ZipInfo]:
-    if package_path.stat().st_size > MAX_PACKAGE_BYTES:
-        raise ValueError("Package exceeds the 10 MiB size limit")
+    validate_archive_size(zf, package_path.stat().st_size)
     infos = zf.infolist()
     names = [info.filename for info in infos]
-    if len(names) != len(set(names)):
-        raise ValueError("Package contains duplicate paths")
-    if len(names) > MAX_PACKAGE_FILES:
-        raise ValueError("Package contains too many files")
-
-    total_uncompressed = 0
     file_infos: list[zipfile.ZipInfo] = []
     for info in infos:
         member = info.filename
@@ -255,15 +250,6 @@ def _validate_zip_for_import(package_path: Path, zf: zipfile.ZipFile, extract_di
         mode = info.external_attr >> 16
         if stat.S_ISLNK(mode):
             raise ValueError(f"Symbolic links are not allowed in packages: {member}")
-        if info.file_size > MAX_MEMBER_BYTES:
-            raise ValueError(f"Package member exceeds the 8 MiB size limit: {member}")
-        total_uncompressed += info.file_size
-        if total_uncompressed > MAX_UNCOMPRESSED_BYTES:
-            raise ValueError("Package exceeds the 10 MiB extracted-size limit")
-        if info.file_size and info.compress_size == 0:
-            raise ValueError(f"Package member has an invalid compressed size: {member}")
-        if info.compress_size and info.file_size / info.compress_size > MAX_COMPRESSION_RATIO:
-            raise ValueError(f"Package member compression ratio is too high: {member}")
         file_infos.append(info)
 
     path_findings = find_archive_absolute_path_records(zf)
@@ -305,6 +291,8 @@ def import_package(
         Dict with import results
     """
     package_path = Path(package_path)
+    if package_path.stat().st_size > ABSOLUTE_MAX_PACKAGE_BYTES:
+        raise ValueError("Package exceeds the absolute limit of 8 GiB")
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     extract_dir = outdir / "compiled" if project_layout else outdir
@@ -337,7 +325,7 @@ def import_package(
     import_metadata: dict[str, Any] = {
         "imported_at": datetime.now(timezone.utc).isoformat(),
         "source_package": package_path.name,
-        "source_package_sha256": hashlib.sha256(package_path.read_bytes()).hexdigest(),
+        "source_package_sha256": _hash_package(package_path),
         "read_only": True,
         "quarantined_atoms": [],
         "relinked": relinked,

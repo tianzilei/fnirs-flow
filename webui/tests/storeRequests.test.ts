@@ -4,6 +4,7 @@ import { registerHooks } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import type { StoreGet, StoreSet, StoreState } from '../src/store/types.ts';
+import type { TaskPlan } from '../src/api/client.ts';
 
 // Resolve the same TypeScript feature modules used by the application, replacing
 // only their HTTP boundary. Each Node test file has its own module context.
@@ -11,7 +12,8 @@ let api: Record<string, (...args: any[]) => any> = {};
 (globalThis as any).__storeRequestApi = () => api;
 const apiNames = ['getFlowState', 'getProjectStatus', 'getImportStatus', 'getCompileResult', 'getDiscoverResult',
   'listExecutionAttempts', 'getExecutionAttempt', 'updateFlow', 'validateFlow', 'compileFlow', 'discoverData',
-  'executeProject', 'dryRun', 'cancelExecutionAttempt', 'subscribeProgress', 'formatApiError', 'isFlowVersionConflict'];
+  'executeProject', 'dryRun', 'cancelExecutionAttempt', 'subscribeProgress', 'formatApiError', 'isFlowVersionConflict',
+  'getGuidedTask', 'getGuidedPlan', 'getGuidedConfirmation'];
 registerHooks({
   resolve(specifier, context, next) {
     if (specifier.endsWith('/api/client')) return { url: 'store-test:api', shortCircuit: true };
@@ -28,10 +30,11 @@ registerHooks({
   },
 });
 
-const { createProjectActions } = await import('../src/features/project/store.ts');
-const { createFlowActions } = await import('../src/features/flow/store.ts');
-const { createDataActions } = await import('../src/features/data/store.ts');
-const { createExecutionActions } = await import('../src/features/execution/store.ts');
+const { createProjectActions, selectProject } = await import('../src/features/project/store.ts');
+const { createFlowActions, selectFlow } = await import('../src/features/flow/store.ts');
+const { createDataActions, selectDiscoverResult, selectParticipantTableResult } = await import('../src/features/data/store.ts');
+const { createExecutionActions, selectRuns, selectCurrentAttempt, selectProgressEvents } = await import('../src/features/execution/store.ts');
+const { excludedConditions, readSavedGuidedPlan } = await import('../src/features/guided-task/plan.ts');
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -146,4 +149,57 @@ test('late failures and progress messages cannot pollute the new project', async
   await promise;
   assert.equal(store.get().error, null);
   assert.deepEqual(store.get().progressEvents, []);
+});
+
+test('workspace selectors keep snapshot identity across unrelated store updates', () => {
+  const store = setup();
+  store.set({ discoverResult: {} as StoreState['discoverResult'],
+    participantTableResult: {} as StoreState['participantTableResult'], progressEvents: [] });
+  const selectors = [selectProject, selectFlow, selectDiscoverResult, selectParticipantTableResult,
+    selectRuns, selectCurrentAttempt, selectProgressEvents];
+  const values = selectors.map((select) => select(store.get()));
+  store.set({ loading: true });
+  selectors.forEach((select, index) => assert.strictEqual(select(store.get()), values[index]));
+});
+
+test('closed progress streams ignore late callbacks while the project is still selected', () => {
+  const store = setup();
+  store.set({ progressEvents: [] });
+  let emit!: (event: any) => void;
+  let closed = false;
+  api.subscribeProgress = (_id, listener) => {
+    emit = listener;
+    return () => { closed = true; };
+  };
+  const close = store.get().subscribeExecutionProgress('A');
+  emit({ type: 'run_started', project_id: 'A' });
+  close();
+  emit({ type: 'run_finished', project_id: 'A' });
+  assert.equal(closed, true);
+  assert.deepEqual(store.get().progressEvents, [{ type: 'run_started', project_id: 'A' }]);
+});
+
+test('guided observability uses the confirmed plan and reports both policy and record exclusions', async () => {
+  setup();
+  const approved = {
+    revision: 4, effective_parameters: { design_matrix: { excluded_event_conditions: ['ignored'] } },
+    records: { first: { excluded_conditions: { ignored: 'entry_policy', dropped: 'entry_policy' } } },
+  } as unknown as TaskPlan;
+  api.getGuidedTask = async () => ({ active: true, selection: {}, records: [{}], revision: 5 });
+  api.getGuidedConfirmation = async () => ({
+    status: 'current', confirmation: { plan: approved }, revision: 5,
+  });
+  const saved = await readSavedGuidedPlan('A', new AbortController().signal);
+  assert.ok(saved);
+  assert.strictEqual(saved.plan, approved);
+  assert.equal(saved.revision, 5);
+  assert.deepEqual(excludedConditions(approved), ['ignored', 'dropped']);
+});
+
+test('guided observability rejects a plan and confirmation read across project revisions', async () => {
+  setup();
+  api.getGuidedTask = async () => ({ active: true, selection: {}, records: [{}], revision: 5 });
+  api.getGuidedConfirmation = async () => ({ status: 'stale', revision: 5 });
+  api.getGuidedPlan = async () => ({ revision: 6 });
+  await assert.rejects(readSavedGuidedPlan('A', new AbortController().signal), /project changed/);
 });

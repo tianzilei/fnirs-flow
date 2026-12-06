@@ -1,6 +1,9 @@
+import json
+
 import pytest
 
 from fnirs_flow.compiler.execution_dag import ExecutionDag
+from fnirs_flow.execution.acquisition_handlers import edge_inputs
 from fnirs_flow.execution.dag_payload import assert_atom_security, normalize_execution_dag_payload
 from fnirs_flow.execution.dag_scheduler import DAGScheduler, resolve_edge_dependency
 from fnirs_flow.execution.engine import RunContext
@@ -25,6 +28,86 @@ def test_execution_dag_security_gate_blocks_quarantined_atom():
 
 def test_execution_dag_security_gate_allows_trusted_atom():
     assert_atom_security({"atoms": [{"atom_id": "local-1", "security_status": "trusted"}]})
+
+
+def test_legacy_execution_dag_resolves_dual_written_atoms_and_the_mne_ols_label():
+    atom = {
+        "step_id": "glm",
+        "atom_id": None,
+        "node_type": "first_level_glm",
+        "atom_type": None,
+        "parameters": {"noise_model": "ar1"},
+    }
+    legacy = {"schema_version": "0.1.0", "nodes": [atom], "atoms": [atom]}
+    normalized = normalize_execution_dag_payload(legacy)
+    assert normalize_execution_dag_payload(normalized) == normalized
+    glm = ExecutionDag.model_validate(normalized).atom_map()["glm"]
+    assert glm.atom_type == "first_level_glm"
+    assert glm.parameters["noise_model"] == "ols"
+    assert glm.parameter_sources["noise_model"] == "legacy_mne_ar1_label"
+    assert legacy["nodes"][0]["parameters"]["noise_model"] == "ar1"
+
+    current = {"schema_version": "0.1.0", "atoms": [{
+        "atom_id": "glm", "atom_type": "first_level_glm", "parameters": {"noise_model": "ar1"},
+    }]}
+    assert normalize_execution_dag_payload(current) == current
+
+
+def test_legacy_pearson_uses_the_connected_hb_data_port():
+    import numpy as np
+
+    registry = create_default_registry()
+    assert registry.canonicalize("connectivity_analysis") == "pearson"
+    haemoglobin = np.array([[1, 2, 3, 4], [4, 3, 2, 1]])
+    wrong_raw = np.array([[1, 2, 3, 4], [1, 2, 3, 4]])
+    result = registry.execute(
+        "connectivity_analysis",
+        OperationContext(adapter=object(), raw=wrong_raw, parameters={"_inputs": {"hb_data": haemoglobin}}),
+    )
+    np.testing.assert_allclose(result, [[1, -1], [-1, 1]])
+
+
+def test_legacy_pearson_persists_the_result_without_a_template_id(monkeypatch, tmp_path):
+    pytest.importorskip("mne")
+    import numpy as np
+
+    from fnirs_flow.adapters.mne_nirs_adapter import MneNirsAdapter
+    from fnirs_flow.execution.models import RunExecutionResult
+    from fnirs_flow.execution.orchestrator_impl import ExecutionService
+    from fnirs_flow.infrastructure.canonical_json import canonical_json_sha256
+
+    monkeypatch.setattr(MneNirsAdapter, "read_run", lambda *_: np.array([[1, 2, 3, 4], [4, 3, 2, 1]]))
+    dag = {"nodes": [{
+        "step_id": "connectivity",
+        "node_type": "connectivity_analysis",
+        "category": "analysis",
+        "parameters": {"metric": "correlation", "fisher_z": True},
+    }]}
+    run = RunExecutionResult(run_id="legacy", status="running")
+    ExecutionService()._execute_dag(RunContext(run_id=run.run_id, data_path="input.snirf"), dag, tmp_path, run)
+
+    receipt, = run.atom_results
+    assert receipt.status == "completed", receipt.error
+    artifact, = receipt.artifacts
+    assert artifact["type"] == "ScientificResult"
+    payload = json.loads((tmp_path / artifact["relative_path"]).read_text(encoding="utf-8"))
+    assert payload["operation"] == "connectivity_analysis"
+    assert payload["template_id"] is None
+    assert payload["compiled_parameters_sha256"] == canonical_json_sha256({})
+    np.testing.assert_allclose(payload["result"], [[1, -1], [-1, 1]])
+
+
+def test_legacy_discovery_supplies_the_preloaded_run_only_on_the_raw_edge():
+    discovery = {"status": "skipped", "data": None}
+    raw = object()
+    edges = [
+        {"source": "discover", "source_handle": "data_manifest", "target": "od", "target_handle": "raw_data"},
+        {"source": "discover", "source_handle": "data_manifest", "target": "od", "target_handle": "data_manifest"},
+    ]
+    inputs = edge_inputs("od", edges, {"discover": discovery}, legacy_discovery_raw={"discover": raw})
+    assert inputs == {"raw_data": raw, "data_manifest": discovery}
+    with pytest.raises(ValueError, match="INPUT_AMBIGUOUS"):
+        edge_inputs("od", [*edges, edges[0]], {"discover": discovery}, legacy_discovery_raw={"discover": raw})
 
 
 def test_run_executor_projects_atom_failure_into_run_summary(tmp_path):

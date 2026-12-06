@@ -197,6 +197,7 @@ def validity(signal: OpticalSignal) -> dict:
         raise ValueError("INTENSITY_REQUIRED: validity checks require intensity")
     finite = np.isfinite(signal.data)
     good = finite & (signal.data > 0)
+    minima = np.where(finite, signal.data, np.inf).min(axis=0)
     return {
         "source_sha256": signal.metadata.get("source_sha256"),
         "data_sha256": hashlib.sha256(signal.data.tobytes()).hexdigest(),
@@ -205,7 +206,7 @@ def validity(signal: OpticalSignal) -> dict:
         "keep_pairs": good.all(axis=(0, 2)).tolist(),
         "nonpositive_counts": ((signal.data <= 0) & finite).sum(axis=0).tolist(),
         "nonfinite_counts": (~finite).sum(axis=0).tolist(),
-        "minimum": np.where(finite, signal.data, np.inf).min(axis=0).tolist(),
+        "minimum": [[float(value) if np.isfinite(value) else None for value in row] for row in minima],
     }
 
 
@@ -240,7 +241,7 @@ def select(signal: OpticalSignal, *, report=None, include_channels=None, exclude
 
 
 def native_hb(signal: OpticalSignal) -> OpticalSignal:
-    from ._omm.omm_to_nirs_spm import _header_profile, hb_coefficients, vendor_round
+    from ._omm.omm_to_nirs_spm import _header_profile, hb_coefficients, supported_record_flag, vendor_round
 
     if signal.stage != "dark_corrected" or signal.metadata.get("history") != ["omm_reader", "dark_current_correction"]:
         raise ValueError("NATIVE_PROFILE_INPUT: requires the full, unprocessed dark-corrected acquisition")
@@ -251,7 +252,7 @@ def native_hb(signal: OpticalSignal) -> OpticalSignal:
         signal.flags is None
         or signal.flags[0] != 0xA
         or np.count_nonzero(signal.flags == 0xA) != 1
-        or not np.isin(signal.flags, [0, 0xA, 0x140]).all()
+        or not np.all([supported_record_flag(int(v)) for v in signal.flags])
         or signal.marks is None
         or np.any(signal.marks)
         or signal.errors is None
@@ -265,7 +266,14 @@ def native_hb(signal: OpticalSignal) -> OpticalSignal:
     a = 4.515436681142 - np.log10(np.maximum(values, 1))
     a[values < 0] = 4.515
     absolute = ((a[:, :, :1] * k[0] + a[:, :, 1:2] * k[1]) + a[:, :, 2:3] * k[2]).astype("f4")
-    hb = vendor_round((absolute - absolute[:1]).astype("f4"), 6)
+    starts = list(np.flatnonzero(np.isin(np.asarray(signal.flags), [0xA, 0x2])))
+    if not starts or starts[0] != 0:
+        starts = [0] + starts
+    relative = absolute.copy()
+    for index, start in enumerate(starts):
+        end = starts[index + 1] if index + 1 < len(starts) else len(relative)
+        relative[start:end] = absolute[start:end] - absolute[start]
+    hb = vendor_round((relative - relative[:1]).astype("f4"), 6)
     meta = deepcopy(signal.metadata)
     meta.update(
         history=[*meta["history"], "shimadzu_native_hb"],

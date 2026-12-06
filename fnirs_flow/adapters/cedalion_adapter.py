@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+import numpy as np
 
 from fnirs_flow.adapters.cedalion_capabilities import detect_cedalion
 from fnirs_flow.adapters.cedalion_steps import (
@@ -38,22 +41,30 @@ from fnirs_flow.execution.provenance import ProvenanceRecord
 
 
 def _compute_recording_hash(recording: Any) -> str:
-    """Compute a content hash of a Cedalion Recording."""
-    try:
-        if hasattr(recording, "timeseries"):
-            digest = hashlib.sha256()
-            for key, timeseries in recording.timeseries.items():
-                digest.update(str(key).encode())
-                digest.update(timeseries.values.tobytes())
-            return digest.hexdigest()[:16]
-        # Try to hash the data array
-        if hasattr(recording, "values"):
-            data_bytes = recording.values.tobytes()
-            return hashlib.sha256(data_bytes).hexdigest()[:16]
-        # Fallback to string representation
-        return hashlib.sha256(str(recording).encode()).hexdigest()[:16]
-    except (AttributeError, TypeError, ValueError):
-        return hashlib.sha256(str(type(recording)).encode()).hexdigest()[:16]
+    """Hash signal samples, acquisition axes, units and probe geometry."""
+    digest = hashlib.sha256()
+
+    def update(name: str, value: Any) -> None:
+        plain = value.pint.dequantify() if hasattr(value, "pint") else value
+        for label, array in [(name, plain), *sorted(plain.coords.items())]:
+            data = np.ascontiguousarray(array.data)
+            header = [label, list(array.dims), list(data.shape), data.dtype.str, str(array.attrs.get("units", ""))]
+            digest.update(json.dumps(header, ensure_ascii=False).encode())
+            if data.dtype.hasobject:
+                payload = json.dumps(data.tolist(), ensure_ascii=False, default=str).encode()
+            else:
+                payload = data.data
+            digest.update(data.nbytes.to_bytes(8, "big"))
+            digest.update(payload)
+
+    if hasattr(recording, "timeseries"):
+        for key, values in sorted(recording.timeseries.items()):
+            update(str(key), values)
+        if getattr(recording, "geo3d", None) is not None:
+            update("probe_geometry", recording.geo3d)
+    else:
+        update("timeseries", recording)
+    return digest.hexdigest()
 
 
 class CedalionAdapter:
@@ -65,6 +76,8 @@ class CedalionAdapter:
       3. Emits a structured ArtifactRecord
       4. Writes real artifact files (JSON/TSV) to outdir
     """
+
+    backend_id = "cedalion"
 
     def __init__(
         self,
@@ -313,12 +326,22 @@ class CedalionAdapter:
 
         return citations
 
-    def get_extinction_coefficients(self, wavelengths: list[float], spectrum: str = "prahl") -> Any:
+    def get_extinction_coefficients(self, wavelengths: Any, spectrum: str = "prahl") -> Any:
         """Get molar extinction coefficients for given wavelengths."""
-        return get_extinction_coefficients(wavelengths, spectrum)
+        if hasattr(wavelengths, "wavelengths"):
+            wavelengths = wavelengths.wavelengths
+        values = np.asarray(wavelengths, dtype=float)
+        if values.ndim != 1 or not values.size or not np.isfinite(values).all() or (values <= 0).any():
+            raise ValueError("Provide finite positive wavelengths in nanometres.")
+        return get_extinction_coefficients(values.tolist(), spectrum)
 
-    def compute_channel_distances(self, amplitudes: Any, geo3d: Any) -> Any:
+    def compute_channel_distances(self, amplitudes: Any, geo3d: Any = None) -> Any:
         """Compute source-detector channel distances."""
+        if hasattr(amplitudes, "get_timeseries"):
+            geo3d = amplitudes.geo3d if geo3d is None else geo3d
+            amplitudes = amplitudes.get_timeseries("amp")
+        if geo3d is None or not hasattr(amplitudes, "coords"):
+            raise ValueError("Channel distances require a recording or intensities with named optode geometry.")
         return compute_channel_distances(amplitudes, geo3d)
 
     def get_tissue_properties(
@@ -407,7 +430,14 @@ class CedalionAdapter:
 
     def compute_psp(self, amplitudes: Any, window_length_s: float = 10.0, psp_threshold: float = 0.1, **kwargs) -> Any:
         """Compute Peak Spectral Power quality metric."""
-        return compute_psp(amplitudes, window_length_s, psp_threshold, **kwargs)
+        if hasattr(amplitudes, "get_timeseries"):
+            amplitudes = amplitudes.get_timeseries("od")
+        if not np.isfinite(window_length_s) or window_length_s <= 0:
+            raise ValueError("Peak spectral power requires a positive window duration in seconds.")
+        if not np.isfinite(psp_threshold) or not 0 <= psp_threshold <= 1:
+            raise ValueError("Peak spectral power threshold must be in [0, 1].")
+        values, mask = compute_psp(amplitudes, window_length_s, psp_threshold, **kwargs)
+        return {"psp": values, "pass_mask": mask}
 
     def motion_correction_spline(self, ts: Any, t_inc_ch: Any, p: float = 0.99) -> Any:
         """Apply spline interpolation motion correction."""

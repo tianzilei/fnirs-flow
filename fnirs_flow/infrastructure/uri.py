@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path, PurePosixPath
+from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 
 _SUPPORTED_SCHEMES = {"project", "external-data"}
@@ -134,10 +135,14 @@ class URIBindingStore:
 
     def _save(self) -> None:
         self._project_dir.mkdir(parents=True, exist_ok=True)
-        self._bindings_file.write_text(
-            json.dumps({"version": "1.0.0", "bindings": self._bindings}, indent=2),
-            encoding="utf-8",
-        )
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=self._project_dir, delete=False) as stream:
+            temporary = Path(stream.name)
+            try:
+                json.dump({"version": "1.0.0", "bindings": self._bindings}, stream, indent=2)
+                stream.close()
+                temporary.replace(self._bindings_file)
+            finally:
+                temporary.unlink(missing_ok=True)
 
     def bind(self, dataset_id: str, local_path: Path) -> None:
         self._bindings[_validate_dataset_id(dataset_id)] = str(local_path.resolve())
@@ -146,6 +151,9 @@ class URIBindingStore:
     def unbind(self, dataset_id: str) -> None:
         self._bindings.pop(_validate_dataset_id(dataset_id), None)
         self._save()
+
+    def has_binding(self, dataset_id: str) -> bool:
+        return _validate_dataset_id(dataset_id) in self._bindings
 
     def get_binding(self, dataset_id: str) -> Path | None:
         path = self._bindings.get(_validate_dataset_id(dataset_id))

@@ -7,6 +7,20 @@ from typing import cast
 import numpy as np
 
 
+def design_rank_and_condition(matrix: np.ndarray) -> tuple[int, float]:
+    """Measure design rank and the 2-norm condition number."""
+    rank = int(np.linalg.matrix_rank(matrix))
+    condition = float(np.linalg.cond(matrix)) if matrix.size else float("inf")
+    return rank, condition
+
+
+def lag_one_correlation(values: np.ndarray) -> float | None:
+    """Return the lag-one Pearson correlation when both lags vary."""
+    if len(values) < 3 or np.std(values[:-1]) == 0.0 or np.std(values[1:]) == 0.0:
+        return None
+    return float(np.corrcoef(values[:-1], values[1:])[0, 1])
+
+
 def finite_matmul(left: np.ndarray, right: np.ndarray) -> np.ndarray:
     """Multiply finite one- or two-dimensional operands without ``matmul``."""
     first = np.asarray(left, dtype=float)

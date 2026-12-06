@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-import csv
-import hashlib
 from pathlib import Path
 
 from fnirs_flow.data.processed_hb_models import DataManifest, ProcessedHbRun
-
-
-def _rows(path: str | Path) -> list[dict[str, str]]:
-    with Path(path).open(newline="", encoding="utf-8-sig") as stream:
-        return list(csv.DictReader(stream))
+from fnirs_flow.data.tabular import read_delimited_rows
+from fnirs_flow.infrastructure.filesystem import sha256_file
+from fnirs_flow.infrastructure.uri import ProjectURI, resolve_external_data_uri
 
 
 def _resolve(uri_or_path: str, root: str | Path | None) -> Path:
@@ -25,6 +21,32 @@ def _resolve(uri_or_path: str, root: str | Path | None) -> Path:
     raise FileNotFoundError(uri_or_path)
 
 
+def _window_reference(
+    row: dict[str, str], table: str | Path, runtime_root: str | Path | None
+) -> tuple[str, str]:
+    uri = row.get("window_set_uri") or row.get("window_set_path") or ""
+    if not uri:
+        return "", ""
+    expected = (row.get("window_set_sha256") or "").strip()
+    try:
+        if uri.startswith("external-data://"):
+            parsed = ProjectURI(uri)
+            assert parsed.dataset_id is not None
+            bindings = {parsed.dataset_id: Path(runtime_root)} if runtime_root else {}
+            local = resolve_external_data_uri(parsed, bindings)
+        else:
+            candidates = [Path(table).parent / uri, Path(uri)]
+            if runtime_root is not None:
+                candidates.append(Path(runtime_root) / uri)
+            local = next((path for path in candidates if path.is_file()), None)
+        if local is not None and local.is_file():
+            return str(local.resolve()), expected or sha256_file(local)
+    except (OSError, ValueError):
+        # The runner records unreadable/invalid window inputs at record scope.
+        pass
+    return uri, expected
+
+
 def discover_frozen_processed_hb(
     signal_provenance_csv: str | Path,
     population_manifest_csv: str | Path,
@@ -34,8 +56,8 @@ def discover_frozen_processed_hb(
     contrast_matrix_uri: str = "",
 ) -> DataManifest:
     """Join frozen tables by explicit ``fnirs_record_id`` (never filenames)."""
-    signal_rows = _rows(signal_provenance_csv)
-    population_rows = _rows(population_manifest_csv)
+    signal_rows = read_delimited_rows(signal_provenance_csv, require_header=False)
+    population_rows = read_delimited_rows(population_manifest_csv, require_header=False)
 
     def index(rows: list[dict[str, str]], name: str) -> dict[str, dict[str, str]]:
         result: dict[str, dict[str, str]] = {}
@@ -50,6 +72,7 @@ def discover_frozen_processed_hb(
     runs: list[ProcessedHbRun] = []
     for record_id, pop in populations.items():
         signal = signals.get(record_id)
+        window_uri, window_sha = _window_reference(pop, population_manifest_csv, runtime_root)
         if signal is None:
             runs.append(
                 ProcessedHbRun(
@@ -59,6 +82,8 @@ def discover_frozen_processed_hb(
                     subject_id=pop.get("subject_id", ""),
                     session_id=pop.get("session_id", ""),
                     signal_uri=pop.get("fnirs_signal_uri", pop.get("fnirs_signal_path", "")),
+                    window_set_uri=window_uri,
+                    window_set_sha256=window_sha,
                     artifact_mask_uri=pop.get("artifact_mask_uri", ""),
                     artifact_mask_sha256=pop.get("artifact_mask_sha256", ""),
                     runtime_signal_path="",
@@ -67,6 +92,8 @@ def discover_frozen_processed_hb(
                 )
             )
             continue
+        if not window_uri:
+            window_uri, window_sha = _window_reference(signal, signal_provenance_csv, runtime_root)
         source = signal.get("fnirs_signal_path", signal.get("fnirs_signal_uri", ""))
         runtime = ""
         sha = signal.get("input_sha256", "")
@@ -74,7 +101,7 @@ def discover_frozen_processed_hb(
             local = _resolve(source, runtime_root)
             runtime = str(local)
             if not sha:
-                sha = hashlib.sha256(local.read_bytes()).hexdigest()
+                sha = sha256_file(local)
         except FileNotFoundError:
             pass
         included = str(pop.get("analysis_included", pop.get("include", "true"))).casefold() in {"1", "true", "yes", "y"}
@@ -86,6 +113,8 @@ def discover_frozen_processed_hb(
                 subject_id=pop.get("subject_id", signal.get("subject_id", "")),
                 session_id=pop.get("session_id", signal.get("session_id", "")),
                 signal_uri=source,
+                window_set_uri=window_uri,
+                window_set_sha256=window_sha,
                 artifact_mask_uri=pop.get("artifact_mask_uri", signal.get("artifact_mask_uri", "")),
                 artifact_mask_sha256=pop.get(
                     "artifact_mask_sha256", signal.get("artifact_mask_sha256", "")
@@ -104,19 +133,16 @@ def discover_frozen_processed_hb(
             )
         )
 
-    def digest(path: str | Path) -> str:
-        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-
     return DataManifest(
         signal_provenance_uri=str(signal_provenance_csv),
         population_manifest_uri=str(population_manifest_csv),
         events_uri=events_uri,
         contrast_matrix_uri=contrast_matrix_uri,
         frozen_input_sha256={
-            "signal_provenance": digest(signal_provenance_csv),
-            "population_manifest": digest(population_manifest_csv),
-            **({"events": digest(events_uri)} if events_uri else {}),
-            **({"contrast_matrix": digest(contrast_matrix_uri)} if contrast_matrix_uri else {}),
+            "signal_provenance": sha256_file(Path(signal_provenance_csv)),
+            "population_manifest": sha256_file(Path(population_manifest_csv)),
+            **({"events": sha256_file(Path(events_uri))} if events_uri else {}),
+            **({"contrast_matrix": sha256_file(Path(contrast_matrix_uri))} if contrast_matrix_uri else {}),
         },
         runs=runs,
     )

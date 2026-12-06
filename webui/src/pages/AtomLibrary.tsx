@@ -38,6 +38,28 @@ const categoryIcons: Record<string, typeof Database> = {
 
 const categoryOrder = ['data', 'design', 'preprocessing', 'analysis', 'output', 'validation', 'export'];
 
+const executionLabels: Record<string, string> = {
+  native_adapter: 'Native adapter',
+  generic_scientific: 'Generic scientific handler',
+  deep_learning: 'Deep learning handler',
+  dedicated_handler: 'Dedicated handler',
+  delegated: 'Project or workflow operation',
+  literature_candidate: 'Method candidate',
+  available: 'Dependencies available',
+  needs_dependencies: 'Dependencies missing or incompatible',
+  not_checked: 'Environment not checked',
+  unverified: 'Numerical equivalence unverified',
+};
+
+const evidenceConditionLabels: Record<string, string> = {
+  applicable_when: 'Applies when',
+  not_applicable_when: 'Does not apply when',
+  required_metadata_keys: 'Required metadata',
+  required_user_confirmations: 'Review required',
+  evidence_use: 'Evidence use',
+  method_readiness: 'Method readiness',
+};
+
 export function AtomLibrary() {
   const navigate = useNavigate();
   const [templates, setTemplates] = useState<AtomTemplate[]>([]);
@@ -168,7 +190,35 @@ export function AtomLibrary() {
               <div className="atom-detail-section">
                 <h4>Operation</h4>
                 <p>{selectedAtom.operation || '-'}</p>
+                {selectedAtom.operation_contract && (
+                  <ul>
+                    {[
+                      selectedAtom.operation_contract.execution_route,
+                      selectedAtom.operation_contract.environment_status,
+                      selectedAtom.operation_contract.numerical_equivalence,
+                    ].filter((value): value is string => Boolean(value && executionLabels[value])).map((value) => (
+                      <li key={value}>{executionLabels[value]}</li>
+                    ))}
+                  </ul>
+                )}
+                {selectedAtom.operation_contract?.blocked_reason && (
+                  <p>{selectedAtom.operation_contract.blocked_reason}</p>
+                )}
               </div>
+
+              {Object.keys(selectedAtom.evidence_conditions || {}).length > 0 && (
+                <div className="atom-detail-section">
+                  <h4>Evidence conditions</h4>
+                  <dl>
+                    {Object.entries(selectedAtom.evidence_conditions || {}).map(([key, value]) => (
+                      <div key={key}>
+                        <dt>{evidenceConditionLabels[key] || key}</dt>
+                        <dd>{typeof value === 'string' ? value : JSON.stringify(value)}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </div>
+              )}
 
               {selectedAtom.description && (
                 <div className="atom-detail-section">

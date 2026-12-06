@@ -36,6 +36,11 @@ def _optional_positive_int(name: str) -> int | None:
     return value
 
 
+def _optional_path(name: str) -> Path | None:
+    value = os.environ.get(name, "").strip()
+    return Path(value).expanduser().absolute() if value else None
+
+
 @dataclass(frozen=True)
 class Settings:
     project_store_dir: Path = Path("outputs/api_projects")
@@ -53,6 +58,10 @@ class Settings:
     memory_budget_mb: int | None = None
     progress_buffer_limit: int = 1000
     bundle_retention: int = 5
+    preprocessing_cache: bool = True
+    backend_python_cedalion: Path | None = None
+    backend_python_mne_nirs: Path | None = None
+    backend_worker_timeout: int = 600
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -93,6 +102,11 @@ class Settings:
             memory_budget_mb=_optional_positive_int("FNIRS_MEMORY_BUDGET_MB"),
             progress_buffer_limit=_positive_int("FNIRS_PROGRESS_BUFFER_LIMIT", 1000),
             bundle_retention=_positive_int("FNIRS_BUNDLE_RETENTION", 5),
+            preprocessing_cache=os.environ.get("FNIRS_PREPROCESSING_CACHE", "1").strip().lower()
+            not in {"0", "false", "off", "no"},
+            backend_python_cedalion=_optional_path("FNIRS_BACKEND_PYTHON_CEDALION"),
+            backend_python_mne_nirs=_optional_path("FNIRS_BACKEND_PYTHON_MNE_NIRS"),
+            backend_worker_timeout=_positive_int("FNIRS_BACKEND_WORKER_TIMEOUT", 600),
         )
 
 

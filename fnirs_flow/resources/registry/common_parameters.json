@@ -1,0 +1,189 @@
+{
+  "options": {
+    "aggregation": [
+      "mean"
+    ],
+    "baseline_correction": [
+      "mean",
+      "median",
+      "linear",
+      "none"
+    ],
+    "coding": [
+      "dummy",
+      "effect",
+      "helmert"
+    ],
+    "covariance_structure": [
+      "unstructured",
+      "diagonal",
+      "compound_symmetry",
+      "autoregressive"
+    ],
+    "cv_strategy": [
+      "leave_one_out",
+      "k_fold",
+      "stratified_k_fold",
+      "group_k_fold",
+      "nested"
+    ],
+    "data_type": [
+      "continuous_wave",
+      "frequency_domain",
+      "time_domain"
+    ],
+    "design_type": [
+      "block",
+      "event",
+      "mixed",
+      "two_sample_t",
+      "paired_t",
+      "one_sample_t",
+      "anova",
+      "regression"
+    ],
+    "delimiter": [
+      "auto",
+      ",",
+      "\\t",
+      ";"
+    ],
+    "fdr_method": [
+      "indep",
+      "negcorr"
+    ],
+    "fir_design": [
+      "firwin",
+      "firwin2"
+    ],
+    "format": [
+      "csv",
+      "tsv",
+      "json",
+      "parquet"
+    ],
+    "hrf_model": [
+      "canonical",
+      "fir",
+      "finite_impulse_response"
+    ],
+    "kernel": [
+      "linear",
+      "poly",
+      "rbf",
+      "sigmoid"
+    ],
+    "level": [
+      "dyad",
+      "subject",
+      "channel",
+      "roi",
+      "group"
+    ],
+    "model_type": [
+      "svm",
+      "lda",
+      "random_forest",
+      "logistic_regression",
+      "xgboost",
+      "cnn",
+      "lstm",
+      "transformer"
+    ],
+    "mother_wavelet": [
+      "morlet",
+      "paul",
+      "dog"
+    ],
+    "noise_model": [
+      "ar1",
+      "ols"
+    ],
+    "nonpositive_policy": [
+      "nan",
+      "clip",
+      "raise"
+    ],
+    "solver": [
+      "svd",
+      "lsqr",
+      "eigen"
+    ],
+    "spectrum": [
+      "prahl",
+      "wray",
+      "matcher"
+    ],
+    "split_strategy": [
+      "subject_wise",
+      "run_wise",
+      "trial_wise",
+      "random",
+      "leave_one_subject_out"
+    ],
+    "threshold_method": [
+      "proportional",
+      "absolute",
+      "density",
+      "mst"
+    ],
+    "threshold_type": [
+      "soft",
+      "hard"
+    ]
+  },
+  "specs": {
+    "path": {
+      "type": "text",
+      "control": "path",
+      "description": "Project-relative path inside the project data root."
+    },
+    "bids_dir": {
+      "type": "text",
+      "control": "path",
+      "description": "Project-relative BIDS dataset folder."
+    },
+    "reference_dir": {
+      "type": "text",
+      "control": "path",
+      "description": "Project-relative reference folder."
+    },
+    "dataset_id": {
+      "type": "text",
+      "description": "Dataset identifier used in reports and manifests."
+    },
+    "delimiter": {
+      "type": "text",
+      "control": "select"
+    },
+    "encoding": {
+      "type": "text"
+    }
+  },
+  "probability_names": [
+    "alpha",
+    "cv_threshold",
+    "dropout",
+    "forgetting_factor",
+    "icc_threshold",
+    "power",
+    "sci_threshold",
+    "significance_level"
+  ],
+  "positive_integer_name_parts": [
+    "basis",
+    "component",
+    "filter",
+    "fold",
+    "kernel",
+    "lag",
+    "layer",
+    "nhead",
+    "nperseg",
+    "order",
+    "round",
+    "seed",
+    "segment",
+    "trial"
+  ]
+}
