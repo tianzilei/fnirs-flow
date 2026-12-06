@@ -100,29 +100,30 @@ def refresh_method_atom_templates(
     if local_changed:
         local_discovery = discover_local_method_atom_templates(configured_local_atom_dir)
         if local_discovery.errors:
-            local_errors = local_discovery.errors
-        else:
-            local_templates: list[MethodAtomTemplate] = []
-            reserved_ids = {
-                template.template_id
-                for template in [*HANDWRITTEN_ATOM_TEMPLATES, *LITERATURE_METHOD_ATOM_TEMPLATES]
-            }
-            for template in local_discovery.templates:
-                if template.template_id in reserved_ids:
-                    local_errors.append(
-                        f"{template.metadata.get('local_atom_file', '<local>')}: "
-                        f"template_id {template.template_id!r} conflicts with a bundled Atom"
-                    )
-                    continue
-                if any(item.template_id == template.template_id for item in local_templates):
-                    local_errors.append(
-                        f"{template.metadata.get('local_atom_file', '<local>')}: "
-                        f"duplicate local template_id {template.template_id!r}"
-                    )
-                    continue
-                local_templates.append(template)
-            LOCAL_METHOD_ATOM_TEMPLATES[:] = local_templates
-            _LOCAL_LIBRARY_STATE = local_state
+            local_errors = list(local_discovery.errors)
+        local_templates: list[MethodAtomTemplate] = []
+        reserved_ids = {
+            template.template_id
+            for template in [*HANDWRITTEN_ATOM_TEMPLATES, *LITERATURE_METHOD_ATOM_TEMPLATES]
+        }
+        for template in local_discovery.templates:
+            if template.template_id in reserved_ids:
+                local_errors.append(
+                    f"{template.metadata.get('local_atom_file', '<local>')}: "
+                    f"template_id {template.template_id!r} conflicts with a bundled Atom"
+                )
+                continue
+            if any(item.template_id == template.template_id for item in local_templates):
+                local_errors.append(
+                    f"{template.metadata.get('local_atom_file', '<local>')}: "
+                    f"duplicate local template_id {template.template_id!r}"
+                )
+                continue
+            local_templates.append(template)
+        # Always publish the successfully parsed subset: a single broken file
+        # must not keep stale templates (or hide the valid ones) after an edit.
+        LOCAL_METHOD_ATOM_TEMPLATES[:] = local_templates
+        _LOCAL_LIBRARY_STATE = local_state
     raw_combined = [
         *HANDWRITTEN_ATOM_TEMPLATES,
         *LITERATURE_METHOD_ATOM_TEMPLATES,
