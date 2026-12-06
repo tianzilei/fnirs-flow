@@ -24,7 +24,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 
 | 检查 | 结果 |
 |---|---|
-| pytest（两轮修复后；排除 2 个需联网下载数据集的用例） | **1752 passed, 7 skipped, 2 deselected** |
+| pytest（两轮修复后；排除 2 个需联网下载数据集的用例） | **1753 passed, 7 skipped, 2 deselected** |
 | `ruff check fnirs_flow` | **0 error**（审计前 2 个） |
 | `mypy fnirs_flow` | **0 error, 271 files**（审计前 5 个） |
 | vulture（80% 置信度） | 仅剩 `__exit__` 参数等误报 |
@@ -65,7 +65,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 
 ### 基础设施 / 持久化（`raw/infra.md`、`raw/history.md`）
 
-- **P0 数据丢失（已复核）**：`ProjectBundleManager.save()` 在 workspace 未 materialize 时直接打包，`save_draft` 可让 `outputs/derivatives/*` 从 bundle 消失。需要 workspace revision/心跳机制。
+- **P0 数据丢失（已修复）**：`save()` 现在用 `.workspace_state.json` 标记判断 workspace 是否完整，缺失时先从现有 bundle 恢复成员、再写回新 metadata（`dc6f358`）。
 - **P0 数据丢失（已复核）**：`ProjectStore.__init__` 的 `_recover_staging` 无条件删除 `.staging/*`，第二个进程启动会删掉活动事务的 staging（API 与 CLI 并发时）。
 - **P1 并发（已复核）**：跨进程锁 stale 判定与 unlink 之间存在 TOCTOU，release 无条件 unlink，可能删掉后继持有者的锁。
 - **P1 健壮性（已复核）**：`project.json` 为 `[]`、`files` 为 list、`revision="x"` 等畸形 manifest 以 `AttributeError/TypeError` 打崩 `ProjectStore` 构造。
@@ -117,7 +117,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 
 ## 4. 测试与工程化改动
 
-新增回归测试（24 个文件，全部通过）：
+新增回归测试（25 个文件，全部通过）：
 
 | 文件 | 覆盖 |
 |---|---|
@@ -145,6 +145,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 | `tests/test_package_import_quarantine.py` | 全索引隔离、坏 JSON 预校验 |
 | `tests/test_inclusion_and_hash_regressions.py` | 精确缺失计数、对象篡改拒绝复用 |
 | `tests/test_cross_process_lock_identity.py` | 释放前校验持有者身份 |
+| `tests/test_workspace_state_marker.py` | workspace 清空后 save 恢复 outputs/draft |
 
 除一处经复核的语义修正外，未修改既有测试断言：`tests/test_processed_hb_windows.py` 原先断言窗口集无效的记录不进入 GLM（`successful_record_pairs == 1`），与「窗口分支不得改变模型资格」的设计相悖；现改为断言两条记录都产生GLM 估计、只有有效窗口记录产生窗口特征（见 §5 #20）。`.venv-atoms` 是外置盘已有环境，未向内部磁盘安装新依赖。
 
@@ -173,8 +174,10 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 | 29 | `history/zip_json_store.py` | `get_object`/`get_commit` 读取时不重算哈希，直接篡改文件即可让调用方拿到伪造内容 | `14543a1` |
 | 30 | `infrastructure/concurrency.py` | `release()` 无条件 unlink 锁文件，失去所有权的旧持有者会删掉后继者的锁 | `da3f2a6` |
 | 31 | `infrastructure/concurrency.py` | stale 判定与 unlink 之间存在 TOCTOU，心跳恰好落在此期间会删掉活锁 | `77adc00` |
+| 32 | `infrastructure/project_bundle.py` | `save()` 打包 workspace 现状：workspace 被清空后会把只剩 `project.json` 的 stub 写成新 bundle，`outputs/` 静默丢失 | `dc6f358` |
+| 33 | `application/project_use_cases.py` | 重启后 `get_draft()` 不 materialize，pending draft 看似消失 | `dc6f358` |
 
-第六轮结束验证：pytest **1752 passed / 7 skipped / 2 deselected**，ruff 与 mypy 均无问题。
+第七轮结束验证：pytest **1753 passed / 7 skipped / 2 deselected**，ruff 与 mypy 均无问题。
 
 ## 6. 限制与后续建议
 
