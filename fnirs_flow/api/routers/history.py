@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fnirs_flow.api.error_responses import api_error
 from fnirs_flow.api.models import CheckoutResponse, CommitIdResponse, DesignHistoryStatus, HistoryMigrationReport
 from fnirs_flow.api.router_dependencies import bind_router_context, current_store
+from fnirs_flow.history.errors import BranchNotFound, CommitNotFound, HistoryNotInitialized
 from fnirs_flow.history.models import BranchInfo, CommitLogEntry, DesignCommit, DiffResult
 
 router = APIRouter(dependencies=[Depends(bind_router_context)])
@@ -44,7 +45,14 @@ async def get_design_history_endpoint(project_id: str) -> dict[str, Any]:
 async def list_design_commits_endpoint(
     project_id: str, branch: str | None = None, limit: int = 50, offset: int = 0
 ) -> Any:
-    return _store().list_design_commits(project_id, branch, limit=limit, offset=offset)
+    try:
+        return _store().list_design_commits(project_id, branch, limit=limit, offset=offset)
+    except HistoryNotInitialized as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (BranchNotFound, CommitNotFound) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/api/projects/{project_id}/history/commits/{commit_id}", response_model=DesignCommit)
@@ -78,6 +86,8 @@ async def create_design_commit_endpoint(project_id: str, body: dict[str, Any]) -
             recoverable=True,
             suggested_action="Modify the flow before committing",
         ) from exc
+    except HistoryNotInitialized as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.get("/api/projects/{project_id}/history/diff", response_model=DiffResult)
@@ -124,6 +134,8 @@ async def delete_design_branch_endpoint(project_id: str, name: str) -> dict[str,
         _store().delete_design_branch(project_id, name)
     except BranchNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"status": "deleted"}
 
 
@@ -134,7 +146,7 @@ async def checkout_design_branch_endpoint(project_id: str, body: dict[str, Any])
     target = body.get("target", "")
     try:
         return {"flow": _store().switch_design_branch(project_id, target), "target": target}
-    except BranchNotFound as exc:
+    except (BranchNotFound, CommitNotFound) as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
