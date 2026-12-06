@@ -24,7 +24,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 
 | 检查 | 结果 |
 |---|---|
-| pytest（两轮修复后；排除 2 个需联网下载数据集的用例） | **1746 passed, 7 skipped, 2 deselected** |
+| pytest（两轮修复后；排除 2 个需联网下载数据集的用例） | **1750 passed, 7 skipped, 2 deselected** |
 | `ruff check fnirs_flow` | **0 error**（审计前 2 个） |
 | `mypy fnirs_flow` | **0 error, 271 files**（审计前 5 个） |
 | vulture（80% 置信度） | 仅剩 `__exit__` 参数等误报 |
@@ -69,7 +69,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 - **P0 数据丢失（已复核）**：`ProjectStore.__init__` 的 `_recover_staging` 无条件删除 `.staging/*`，第二个进程启动会删掉活动事务的 staging（API 与 CLI 并发时）。
 - **P1 并发（已复核）**：跨进程锁 stale 判定与 unlink 之间存在 TOCTOU，release 无条件 unlink，可能删掉后继持有者的锁。
 - **P1 健壮性（已复核）**：`project.json` 为 `[]`、`files` 为 list、`revision="x"` 等畸形 manifest 以 `AttributeError/TypeError` 打崩 `ProjectStore` 构造。
-- **P1（已复核，部分修复）**：history 迁移的 `flow_atoms` 支持与 `main/HEAD` 回退已修（`5ddce4d`）；`put_object` 现在校验已存在对象的哈希（`d79cd3b`），但 `get_object` 读取时仍不重算，直接篡改文件后读取仍会返回内容；`state.json` 无 CAS、diff 漏顶层 `settings`、legacy 与 canonical 的 semantic hash 不一致仍未处理。
+- **P1（已复核，部分修复）**：history 迁移的 `flow_atoms` 支持与 `main/HEAD` 回退已修（`5ddce4d`）；object/commit 的哈希在 put 与 get 两侧都会校验（`d79cd3b`、`14543a1`）；`state.json` 无 CAS、diff 漏顶层 `settings`、legacy 与 canonical 的 semantic hash 不一致仍未处理。
 - **P1（待复核）**：bundle 1.0 schema 迁移在首次 save 时静默丢弃 1.0 允许的文件。
 - **P2（已复核）**：URI bindings/data roots 写入非原子，损坏后 `_load` 静默清空。
 
@@ -117,7 +117,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 
 ## 4. 测试与工程化改动
 
-新增回归测试（23 个文件，全部通过）：
+新增回归测试（24 个文件，全部通过）：
 
 | 文件 | 覆盖 |
 |---|---|
@@ -144,6 +144,7 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 | `tests/test_job_cancellation.py` | shutdown 取消、commit 后取消不改状态 |
 | `tests/test_package_import_quarantine.py` | 全索引隔离、坏 JSON 预校验 |
 | `tests/test_inclusion_and_hash_regressions.py` | 精确缺失计数、对象篡改拒绝复用 |
+| `tests/test_cross_process_lock_identity.py` | 释放前校验持有者身份 |
 
 除一处经复核的语义修正外，未修改既有测试断言：`tests/test_processed_hb_windows.py` 原先断言窗口集无效的记录不进入 GLM（`successful_record_pairs == 1`），与「窗口分支不得改变模型资格」的设计相悖；现改为断言两条记录都产生GLM 估计、只有有效窗口记录产生窗口特征（见 §5 #20）。`.venv-atoms` 是外置盘已有环境，未向内部磁盘安装新依赖。
 
@@ -169,8 +170,10 @@ HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
 | 26 | `exporters/package_importer.py` | 先解压后解析 JSON，坏 `plan/flow/dag` 会留下半导入目录 | `c042985` |
 | 27 | `exporters/inclusion_audit.py` | 缺失字段人数用 `int((1-completeness)*n)` 截断，1/10 缺失报告 0/10 | `fd40af3` |
 | 28 | `history/zip_json_store.py` | `put_object` 见文件存在即复用，被篡改的对象可长期保留；`HistoryHashMismatch` 从未使用 | `d79cd3b` |
+| 29 | `history/zip_json_store.py` | `get_object`/`get_commit` 读取时不重算哈希，直接篡改文件即可让调用方拿到伪造内容 | `14543a1` |
+| 30 | `infrastructure/concurrency.py` | `release()` 无条件 unlink 锁文件，失去所有权的旧持有者会删掉后继者的锁 | `da3f2a6` |
 
-第四轮结束验证：pytest **1746 passed / 7 skipped / 2 deselected**，ruff 与 mypy 均无问题。
+第五轮结束验证：pytest **1750 passed / 7 skipped / 2 deselected**，ruff 与 mypy 均无问题。
 
 ## 6. 限制与后续建议
 
