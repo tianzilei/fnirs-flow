@@ -133,12 +133,12 @@ def verify_package(package_path: str | Path, expected_profile: str | None = None
                         actual_checksum = _compute_file_hash(zf, file_path)
                         if actual_checksum != expected_checksum:
                             result.checksum_mismatches.append(file_path)
+                elif file_path in required_files:
+                    # A manifest entry is not proof that the member exists.
+                    if file_path not in result.missing_files:
+                        result.missing_files.append(file_path)
                 else:
-                    if file_path in required_files:
-                        # Already reported as missing
-                        pass
-                    else:
-                        result.warnings.append(f"File in manifest but not in archive: {file_path}")
+                    result.warnings.append(f"File in manifest but not in archive: {file_path}")
 
             # Check for unexpected files
             archive_files = set(zf.namelist())
