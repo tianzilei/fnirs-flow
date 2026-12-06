@@ -246,40 +246,54 @@ class DependencyResolver:
                     return False
         return True
 
-    def _check_version_match(self, installed: str, specifier: str) -> bool:
-        """Check if installed version matches the specifier.
+    @staticmethod
+    def _parse_version(value: str) -> tuple[int, ...] | None:
+        """Parse a numeric version, treating a trailing '.*' as a prefix."""
+        parts = value.strip().split(".")
+        if parts and parts[-1] == "*":
+            parts = parts[:-1]
+        if not parts:
+            return None
+        try:
+            return tuple(int(part) for part in parts)
+        except ValueError:
+            return None
 
-        Simple implementation for common specifier patterns.
+    def _check_version_match(self, installed: str, specifier: str) -> bool:
+        """Check if an installed version satisfies a comma-separated specifier.
+
+        Supports ``==``, ``>=``, ``<=``, ``>`` and ``<`` with PEP 440 style
+        wildcard equality such as ``==1.9.*``; unparseable input fails closed.
         """
         if not specifier or specifier == "*":
             return True
-
-        try:
-            installed_parts = tuple(int(x) for x in installed.split("."))
-
-            for spec in specifier.split(","):
-                spec = spec.strip()
-                if spec.startswith("=="):
-                    required = tuple(int(x) for x in spec[2:].strip().split("."))
-                    if installed_parts[:len(required)] != required:
-                        return False
-                elif spec.startswith(">="):
-                    required = tuple(int(x) for x in spec[2:].strip().split("."))
-                    if installed_parts[:len(required)] < required:
-                        return False
-                elif spec.startswith("<"):
-                    required = tuple(int(x) for x in spec[1:].strip().split("."))
-                    if installed_parts[:len(required)] >= required:
-                        return False
-                elif spec.startswith(">"):
-                    required = tuple(int(x) for x in spec[1:].strip().split("."))
-                    if installed_parts[:len(required)] <= required:
-                        return False
-
-            return True
-        except (ValueError, IndexError):
-            # If we can't parse, assume incompatible (fail closed)
+        installed_parts = self._parse_version(installed)
+        if installed_parts is None:
             return False
+        for spec in specifier.split(","):
+            spec = spec.strip()
+            if not spec:
+                continue
+            operator = next((op for op in ("==", ">=", "<=", ">", "<") if spec.startswith(op)), None)
+            if operator is None:
+                return False
+            required = self._parse_version(spec[len(operator):])
+            if required is None:
+                return False
+            prefix = installed_parts[: len(required)]
+            if operator == "==":
+                matches = prefix == required
+            elif operator == ">=":
+                matches = prefix >= required
+            elif operator == "<=":
+                matches = prefix <= required
+            elif operator == ">":
+                matches = prefix > required
+            else:
+                matches = prefix < required
+            if not matches:
+                return False
+        return True
 
     def _create_environment_action(
         self,
