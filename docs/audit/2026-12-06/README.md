@@ -1,0 +1,144 @@
+# fnirs-flow Python 主包审计报告
+
+- 日期：2026-12-06
+- 范围：`fnirs_flow/`（271 个 Python 文件，约 57k 行）及其测试、打包与 API 契约
+- 分支：`audit/python-package`（基于 `feat/per-record-windows-channel-identity`）
+- 结论：修复 11 类已复核缺陷（其中 5 类安全问题/数据丢失），静态检查与测试全部通过；剩余问题按子系统列在「未修复清单」，多数需要产品决策或较大重构。
+
+## 1. 方法与验证基线
+
+审计分三条线并行：
+
+1. **机器基线**：ruff、mypy、vulture、bandit、全量 pytest，先拿到"当前到底哪些是坏的"。
+2. **逐行人工审计**：按子系统切分 14 个审计单元，完整阅读源码，要求每条发现给出 `文件:行号`、触发条件、后果、最小修复和复现证据。
+3. **复核与修复**：对高严重度发现逐条回到源码验证，用最小脚本复现，再写回归测试并提交；未复核的条目标注「待复核」，不与已确认项混排。
+
+验证环境使用外置盘已有的开发环境（Python 3.12.14、MNE 1.12.1、mne-nirs 0.7.3、NumPy 1.26.4、FastAPI 0.148.0），无需重新安装：
+
+```bash
+HOME=$PWD/.tmp/home MPLCONFIGDIR=$PWD/.tmp/mpl \
+  /Volumes/新加卷/fnirs-flow-dev/.venv-atoms/bin/python -m pytest -q
+```
+
+最终结果：
+
+| 检查 | 结果 |
+|---|---|
+| pytest（排除 2 个需联网下载数据集的用例） | **1708 passed, 7 skipped, 2 deselected** |
+| `ruff check fnirs_flow` | **0 error**（审计前 2 个） |
+| `mypy fnirs_flow` | **0 error, 271 files**（审计前 5 个） |
+| vulture（80% 置信度） | 仅剩 `__exit__` 参数等误报 |
+| bandit | 无高/中危代码问题；subprocess 调用均为固定参数 |
+
+两个被排除的用例依赖 MNE `fnirs_motor` 数据集下载（本机缓存不完整，OSF 下载约 20 kB/s）：`tests/test_cli.py::TestCLI::test_discover_dataset`、`tests/test_dataset_discovery.py::TestDiscovery::test_discover_creates_manifest`。这本身是测试套件的可重复性缺陷：默认 `pytest` 在无数据/无网络机器上会挂起，而不是跳过。
+
+## 2. 已修复缺陷
+
+所有修复都有回归测试，未修改既有断言。
+
+| # | 级别 | 位置 | 问题 | 修复 commit |
+|---|---|---|---|---|
+| 1 | **P0 安全** | `dependencies/environment_manager.py`、`api/routers/dependencies.py` | `DELETE /api/dependency-environments/{id}` 将调用方传入的 profile/revision 直接拼路径，`..%2F..%2F<dir>` 可 `rmtree` 缓存根之外的任意目录 | `60a7afd` |
+| 2 | **P0 安全** | `history/zip_json_store.py` | object/commit ID 直接拼入路径，`../state` 可读写 history 目录之外；state 写入非原子 | `a064aaa` |
+| 3 | **P0 安全** | `execution/processed_hb_outputs.py` | 导入包 manifest 里的 `record_id`/`model_id` 含 `../` 时，衍生产物写到 derivatives 之外，返回的相对路径仍看似合法 | `a35f511` |
+| 4 | **P0 安全** | `infrastructure/project_bundle.py`、`infrastructure/transaction.py`、`api/routers/dependencies.py` | `POST /api/dependencies/resolve?project_id=../../outside` 在存在性检查前就创建事务，staging/lock/workspace 路径逃逸出项目库 | `e3d0560` |
+| 5 | **P1 功能** | `execution/scientific_handlers.py` | PCA/ICA 返回成分分数而非回投影信号（`n_components<channels` 时形状改变）；eta² 公式与分组无关且常量输入得 NaN；BF₁₀ 恒为 `n^-0.5`；RLS/Kalman 用 `np.empty_like` 且不校验参考长度；bootstrap 每次重设 `default_rng(0)` 导致零宽 CI；`power_analysis` 复用了这个假 CI | `3c2e60b` |
+| 6 | **P1 统计** | `execution/result_outputs.py` | 被试间方差为 0 时 `ttest_1samp` 产生 `p=0.0` 和零宽 CI，零方差组被当成"最显著"结果写进 group summary | `3c2e60b` |
+| 7 | **P1 安全/部署** | `api/middleware.py`、`api/routers/progress.py` | 设置 `FNIRS_API_KEY` 后静态 WebUI 资源全部 401（浏览器无法附带自定义头）；非 ASCII API key 头触发 `TypeError` 500；SSE 用列表下标做游标，buffered 截断后永久停止推送 | `3d4473a` |
+| 8 | **P1 打包** | `exporters/package_verifier.py` | 必需文件只在 manifest 中查、不在 zip 成员中查：manifest 声明 `plan.json` 但归档缺失时 `valid=True` | `fab34bb` |
+| 9 | **P1 数值** | `adapters/mne_nirs_preprocessing.py` | SNR 用 `(b, a)` + `filtfilt`，fs≥25 Hz 时数值失稳，SNR 达数百 dB 或 `-inf`，坏道判定失效 | `dc40e76` |
+| 10 | **P1 依赖** | `dependencies/resolver.py` | `==1.9.*` 被 `int("*")` 解析失败并 fail-closed，Cedalion profile 的所有依赖恒为 `INCOMPATIBLE_VERSION` | `7ce7d37` |
+| 11 | **P0 数据丢失** | `application/project_use_cases.py` | 重启后项目只加载了 7 字段 header，`save_draft`/`update_state`/`confirm_draft`/`discard_draft` 把 header 写回 `project.json`，Flow/快照/state 永久丢失 | `e1d7631` |
+| 12 | **P1 功能** | `registry/node_templates.py` | `ALL_NODE_TEMPLATES` 重建只收集模块级对象，`PROCESSED_HB_V130_TEMPLATES` 里的 10 个 v1.3.0 模板被整体丢弃，UI 不可见、引用即失败 | `0971cf0` |
+| 13 | 质量 | `acquisition/signals.py`、`cli.py` 等 | ruff 2 项、mypy 5 项；开发专用 CLI 命令用静态导入不存在的模块，导致 mypy 报错 | `176881f`、`30a157d` |
+
+### 复现要点
+
+- 路径穿越三项均用真实 API/存储调用复现：目标目录在 workspace 外创建/删除，且接口返回 200。
+- scientific handlers 用 NumPy 片段复现：6×60 数据 `n_components=2` 旧实现返回 `(2,60)`；`[-1,1,-1,1]` 与 `[5,5.5,6,6.5]` 的 BF₁₀ 分别为 0.5 与 0.5（旧实现与数据无关）。
+- SSE：buffer limit=3 推 5 条事件后，旧游标 `last_idx=len=3`，再推第 6 条仍返回空。
+- 包校验：只含 `manifest.json`、manifest 里声明 `plan.json` 的 zip，旧 `verify_package` 返回 `valid=True`。
+
+## 3. 未修复清单
+
+以下条目已定位但未在本轮修改，按"复核状态"标注。详细复现与代码引用见 `raw/<subsystem>.md`。
+
+### 基础设施 / 持久化（`raw/infra.md`、`raw/history.md`）
+
+- **P0 数据丢失（已复核）**：`ProjectBundleManager.save()` 在 workspace 未 materialize 时直接打包，`save_draft` 可让 `outputs/derivatives/*` 从 bundle 消失。需要 workspace revision/心跳机制。
+- **P0 数据丢失（已复核）**：`ProjectStore.__init__` 的 `_recover_staging` 无条件删除 `.staging/*`，第二个进程启动会删掉活动事务的 staging（API 与 CLI 并发时）。
+- **P1 并发（已复核）**：跨进程锁 stale 判定与 unlink 之间存在 TOCTOU，release 无条件 unlink，可能删掉后继持有者的锁。
+- **P1 健壮性（已复核）**：`project.json` 为 `[]`、`files` 为 list、`revision="x"` 等畸形 manifest 以 `AttributeError/TypeError` 打崩 `ProjectStore` 构造。
+- **P1（已复核）**：history 迁移跳过当前 `flow_atoms` 格式；迁移把 `main/HEAD` 回退到 legacy tip；`HistoryHashMismatch` 从未使用（篡改 object 仍返回）；`state.json` 无 CAS；diff 漏顶层 `settings`；legacy 与 canonical 的 semantic hash 不一致。
+- **P1（待复核）**：bundle 1.0 schema 迁移在首次 save 时静默丢弃 1.0 允许的文件。
+- **P2（已复核）**：URI bindings/data roots 写入非原子，损坏后 `_load` 静默清空。
+
+### API（`raw/api-core.md`、`raw/api-routers.md`）
+
+- **P0 已修复**：dependency environment 删除穿越（见上）。
+- **P1（已复核）**：`lifespan` 启动时触发 staging 清理，与 CLI 并发会删活动事务（同 infra）。
+- **P1（已复核）**：job cancel 落在 `tx.commit()` 窗口时，输出已提交但状态标 `cancelled`；`ExecutionJobManager` 从不 shutdown，线程非 daemon。
+- **P1（已复核）**：`/api/packages/import` 非事务：解压/写元数据后失败不回滚，项目变半导入只读。
+- **P1（已复核）**：AI provider 用同步 `urlopen` 阻塞事件循环，`timeout_seconds` 无上限；AI draft 绕过 ETag/写事务。
+- **P2（已复核）**：多个常规错误路径返回 500（history 未初始化/删除当前分支、admission 非标量值、discover 路径错误状态码错位、fork 不存在项目）。
+- **P2（已复核）**：SVG sanitizer 正则可被 `<a/onmouseover=...>`、`<image/onerror=...>` 绕过；`static` catch-all 对未知 `/api/*` 返回 200 HTML。
+- **P2（待复核）**：无 API key 时 `client=None`（如 `--uds`）被视为本机，且无 Host 校验，存在 DNS rebinding 风险。
+
+### 执行引擎（`raw/exec-core.md`、`raw/exec-handlers.md`）
+
+- **P1（已复核）**：`--no-continue-on-failure` 不停止后续 run；进程池取消不终止在跑 worker；`project` scope 原子（如 `package_export`）被静默跳过。
+- **P1（已复核）**：`group_executor` 白名单拒绝已注册的 `combat_harmonization` 等 group 原子；group design/GLM 失败被吞，CLI 仍返回 0。
+- **P1（已复核）**：`processed_hb_pipeline` 窗口/通道映射附属分支失败时 `continue`，把记录整个排除出主 GLM，与其注释 "do not alter model eligibility" 相反。
+- **P1（已复核）**：manifest 路径解析允许绝对路径与 `..`，且 basename 兜底会把缺失文件静默绑到另一文件。
+- **P1（已复核）**：`artifact_writer` 只检查顶层 `float` NaN，嵌套 NaN 写出非法 JSON；失败 run 留部分产物。
+- **P2（已复核）**：legacy/空 DAG 触发 `RecursionError`；group 参数 `TypeError` 可中止整个 execution；复用 outdir 会把上一 attempt 的 group 产物登记为本轮 artifact。
+- **P2（已复核）**：`alff_falff` 实际是 `detrend`；`block_average`/`artifact_detection` 是占位实现但标记 completed。
+
+### 适配器（`raw/adapters-io.md`、`raw/adapters-mne.md`）
+
+- **P1（已复核）**：MNE 适配器 `noise_model="ar1"` 只记录不生效，始终 OLS（AR(1) 数据上 t 从 5.26 虚高到 12.26）。
+- **P1（已复核）**：Homer3 导出参数名未映射（`h_freq` 不被 Homer3 读取）；`.cfg` 位置参数整段丢失；AnalyzIR 数值正则截断科学计数（`1e-3`→1.0）。
+- **P1（已复核）**：`processed_hb_mne_bridge` 用 `count×n` 广播矩阵算最近时间点，20 min@10 Hz 峰值约 2.3 GB。
+- **P1（已复核）**：CBSI 公式符号错误，功能信号被放进 HbR；`detect_bad_channels` 内部固定 fs=10。
+- **P2（已复核）**：定位投影同名输出互相覆盖；vendor HbT 非有限值绕过 QC；R 脚本未转义；Haemoglobin hash 只取首尾各 100 个样本。
+- **P2（待复核）**：多 recording SNIRF 的 `recording_index` 无法传入 Cedalion 适配器。
+
+### 导出 / 注册表 / 依赖
+
+- **P1（已复核）**：manifest 自报 `size_policy` 可把 10 MiB 默认上限抬到 8 GiB；`plan.json` 与 `./plan.json` 别名可绕过重复检测。
+- **P1（已复核）**：导入的 quarantine 只从 `plan.json` 派生，`execution_dag.json`/`flow.json` 中的 custom atom 不被隔离。
+- **P1（已复核）**：`package_exporter` 不校验 `MAX_PACKAGE_FILES`/压缩比，且直接 `ZipFile(path,"w")` 截断旧包，失败留下半包。
+- **P1（已复核）**：`scenarios.py` 把 `required_node_types` 当 `atom_type` 用，合法 draft 产生 7 条假阳性；6 个场景只有 2 个能生成。
+- **P2（已复核）**：`combat_diagnostics` 协变量/site 只回显不校验，缺 site 被计为 `unknown` 站点并通过 readiness；`evidence_config` 默认 preset ID 与 JSON key 不一致导致静默回退；方法原子 `combat_harmonization` 模板 `atom_type` 误写为 `short_channel_regression`。
+- **P1（已复核）**：本地 `.py` 原子语法错误或 `metadata` 非 mapping 会让 `refresh_method_atom_templates` 抛异常，API lifespan 启动失败。
+- **P1（已复核）**：场景校验拿模板 ID 与 `atom_type` 比较，合法 task draft 产生 7 条 high 假阳性；ML 泄漏校验 `atom_type == "ml_model"` 永不触发。
+- **P2（已复核）**：单个坏本地原子会丢弃全部本地原子并保留旧缓存；本地原子与内建同 operation 时被合并后 ID 消失；包内 `method_atoms.csv` 缺失时静默返回空库。
+- **P2（待复核）**：`inclusion_audit` 缺失计数被 `int()` 截断（1/10 缺失报告 0/10）；evidence 读取每次全量重算 SHA-256。
+
+## 4. 测试与工程化改动
+
+新增回归测试（12 个文件，全部通过）：
+
+| 文件 | 覆盖 |
+|---|---|
+| `tests/test_dependency_environment_paths.py` | profile/revision 穿越、API 400 |
+| `tests/test_history_store_paths.py` | object/commit ID 穿越、原子写 |
+| `tests/test_processed_hb_output_paths.py` | record/model ID 穿越 |
+| `tests/test_project_id_validation.py` | project_id 校验、resolve 422/404 |
+| `tests/test_api_key_middleware.py` | 静态资源免 key、API 需 key、非 ASCII key |
+| `tests/test_progress_cursor.py` | buffer 截断后的 SSE 游标 |
+| `tests/test_scientific_correctness.py` | PCA/ICA、eta²、BF、RLS、bootstrap、零方差 |
+| `tests/test_package_verifier_members.py` | manifest 声明但归档缺失 |
+| `tests/test_mne_preprocessing_snr.py` | 高采样率 SNR 数值稳定性 |
+| `tests/test_dependency_version_specifiers.py` | `==1.9.*` 等通配符 |
+| `tests/test_project_lazy_persistence.py` | 重启后 draft/state 不丢 Flow |
+| `tests/test_node_template_registry.py` | v1.3.0 模板未丢失、ID 唯一 |
+
+未修改任何既有测试断言；`.venv-atoms` 是外置盘已有环境，未向内部磁盘安装新依赖。
+
+## 5. 限制与后续建议
+
+- Cedalion、PyTorch、trimesh 未安装，相关适配器结论以静态审查为主（报告已标注「疑似」）。
+- 未做全量模糊测试与性能基准；`processed_hb` 的 O(N²) 时间对齐和 evidence 的全量读取建议单独优化。
+- 优先级建议：先修 §3 中 4 个数据丢失项（save 丢 outputs、staging 清理、事务回滚、history 迁移），再处理 execution 的 group 原子与取消语义，最后做适配器参数映射与数值修正。
+- 原始审计记录保留在 `raw/`，其中包含未复核线索与复现脚本说明；引用前请以本报告的复核状态为准。
