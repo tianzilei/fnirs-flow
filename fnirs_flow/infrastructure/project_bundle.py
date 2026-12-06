@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import stat
 import tempfile
@@ -40,6 +41,16 @@ MAX_PROJECT_METADATA_BYTES = 1024**2
 MAX_MEMBER_BYTES = 8 * 1024**2  # single file must not exceed 8 MiB
 MAX_COMPRESSION_RATIO = 1000  # reject zip-bomb-like ratios
 
+_PROJECT_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def validate_project_id(project_id: str) -> str:
+    """Return a project id that is safe to use as a single path component."""
+    text = str(project_id)
+    if not _PROJECT_ID_PATTERN.fullmatch(text) or text in {".", ".."}:
+        raise ValueError(f"invalid project_id: {project_id!r}")
+    return text
+
 
 class ProjectBundleError(ValueError):
     """Raised when an editable project bundle is corrupt or unsafe."""
@@ -58,10 +69,10 @@ class ProjectBundleManager:
             directory.mkdir(parents=True, exist_ok=True)
 
     def bundle_path(self, project_id: str) -> Path:
-        return self.base_dir / f"{project_id}{BUNDLE_SUFFIX}"
+        return self.base_dir / f"{validate_project_id(project_id)}{BUNDLE_SUFFIX}"
 
     def workspace_path(self, project_id: str) -> Path:
-        return self.workspace_root / project_id
+        return self.workspace_root / validate_project_id(project_id)
 
     def migrate_legacy_directories(self) -> list[str]:
         """Move legacy visible project folders into managed workspaces and bundle them.

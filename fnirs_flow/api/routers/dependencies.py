@@ -23,6 +23,14 @@ async def resolve_dependencies_endpoint(project_id: str) -> dict[str, Any]:
     from fnirs_flow.dependencies.resolver import resolve_dependencies
 
     store = _store()
+    from fnirs_flow.infrastructure.project_bundle import validate_project_id
+
+    try:
+        validate_project_id(project_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if not any(project.id == project_id for project in store.list_all()):
+        raise HTTPException(status_code=404, detail="Project not found")
     with ProjectTransaction(store, project_id, reason="dependency_plan_resolved") as tx:
         compiled_dir = tx.output_dir / "compiled"
         if not compiled_dir.exists():

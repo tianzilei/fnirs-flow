@@ -15,6 +15,7 @@ from fnirs_flow.application.errors import (
 )
 from fnirs_flow.infrastructure.concurrency import CrossProcessLock, LockHolder, get_lock_registry
 from fnirs_flow.infrastructure.filesystem import macos_metadata_ignore
+from fnirs_flow.infrastructure.project_bundle import validate_project_id
 
 
 class ProjectStoreProtocol(Protocol):
@@ -79,7 +80,7 @@ class ProjectTransaction:
         lock_timeout: float = 30.0,
     ) -> None:
         self._store = store
-        self._project_id = project_id
+        self._project_id = validate_project_id(project_id)
         self._reason = reason
         self._base_revision = base_revision
         self._expected_head_commit_id = expected_head_commit_id
