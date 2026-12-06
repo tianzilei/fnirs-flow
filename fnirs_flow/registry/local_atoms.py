@@ -131,6 +131,9 @@ def discover_local_method_atom_templates(directory: str | Path) -> LocalAtomDisc
     for filename in result.files:
         try:
             result.templates.extend(load_local_method_atom_file(filename))
-        except (OSError, ValueError, json.JSONDecodeError) as exc:
-            result.errors.append(str(exc))
+        except (OSError, ValueError, TypeError, SyntaxError, json.JSONDecodeError) as exc:
+            message = str(exc)
+            if filename not in message:
+                message = f"{filename}: {message}"
+            result.errors.append(message)
     return result
