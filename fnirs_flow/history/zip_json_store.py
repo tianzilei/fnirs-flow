@@ -14,8 +14,10 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from fnirs_flow.history.canonical import compute_object_id
 from fnirs_flow.history.errors import (
     CommitNotFound,
+    HistoryHashMismatch,
     HistoryNotInitialized,
     HistoryObjectMissing,
 )
@@ -110,6 +112,11 @@ class ZipJsonHistoryStore:
     def put_object(self, obj: DesignObject, object_id: str) -> None:
         path = self._object_path(object_id)
         if path.is_file():
+            stored = self._read_json(path)
+            if compute_object_id(stored) != object_id:
+                raise HistoryHashMismatch(
+                    f"Stored object {object_id} does not match its content hash; refusing to reuse it"
+                )
             return  # content-addressed; identical content is idempotent
         self._write_json(path, obj.model_dump())
 
