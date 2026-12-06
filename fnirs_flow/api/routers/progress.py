@@ -60,6 +60,27 @@ def push_progress(project_id: str, event: dict) -> None:
     _compatibility_buffer.push(project_id, event)
 
 
+def _collect_new_events(
+    events: list[dict[str, Any]],
+    last_sequences: dict[str, int],
+) -> list[dict[str, Any]]:
+    """Return events not yet delivered, tracking a cursor per attempt.
+
+    The project buffer is capped, so slicing by list length would stop
+    advancing once the buffer is full; per-attempt sequence numbers stay
+    monotonic across truncation.
+    """
+    pending: list[dict[str, Any]] = []
+    for event in events:
+        attempt_id = str(event.get("attempt_id", ""))
+        sequence = int(event.get("sequence", 0) or 0)
+        if sequence <= last_sequences.get(attempt_id, 0):
+            continue
+        last_sequences[attempt_id] = sequence
+        pending.append(event)
+    return pending
+
+
 @router.get("/api/projects/{project_id}/progress")
 async def progress_stream(project_id: str, request: Request) -> StreamingResponse:
     """Stream cached and future execution progress events."""
@@ -69,17 +90,19 @@ async def progress_stream(project_id: str, request: Request) -> StreamingRespons
     async def generate():
         with buffer.lock:
             initial_events = list(buffer.events.get(project_id, []))
-        for event in initial_events:
+        # Cursors are per attempt: the project buffer is capped, so a list
+        # index silently stops advancing once len(events) == limit.
+        last_sequences: dict[str, int] = {}
+
+        for event in _collect_new_events(initial_events, last_sequences):
             yield f"data: {json.dumps(event)}\n\n"
-        last_idx = len(initial_events)
         idle_ticks = 0
         try:
             while True:
                 await asyncio.sleep(0.5)
                 with buffer.lock:
-                    events = buffer.events.get(project_id, [])
-                    new_events = events[last_idx:]
-                    last_idx = len(events)
+                    events = list(buffer.events.get(project_id, []))
+                new_events = _collect_new_events(events, last_sequences)
                 if new_events:
                     for event in new_events:
                         yield f"data: {json.dumps(event)}\n\n"

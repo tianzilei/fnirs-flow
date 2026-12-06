@@ -134,6 +134,11 @@ class LocalOnlyWithoutAPIKeyMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+def _api_key_matches(provided: str, expected: str) -> bool:
+    """Constant-time comparison that tolerates non-ASCII header values."""
+    return hmac.compare_digest(provided.encode("utf-8", "surrogateescape"), expected.encode("utf-8"))
+
+
 class APIKeyAuthMiddleware(BaseHTTPMiddleware):
     def __init__(self, app, *, api_key: str) -> None:
         super().__init__(app)
@@ -141,9 +146,17 @@ class APIKeyAuthMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next: CallNext) -> Response:
         api_key = self.api_key
-        if not api_key or request.url.path in PUBLIC_PATHS:
+        path = request.url.path
+        if not api_key or path in PUBLIC_PATHS:
             return await call_next(request)
-        if not hmac.compare_digest(request.headers.get("x-api-key", ""), api_key):
+        # Static WebUI assets cannot attach an X-API-Key header from a browser;
+        # only the JSON API is protected. Remote access still requires the key
+        # because LocalOnlyWithoutAPIKeyMiddleware rejects non-loopback peers
+        # whenever no key is configured.
+        if not (path == "/api" or path.startswith("/api/")):
+            return await call_next(request)
+        provided = request.headers.get("x-api-key", "")
+        if not _api_key_matches(provided, api_key):
             return JSONResponse(status_code=401, content={"detail": "Invalid or missing API key"})
         return await call_next(request)
 
