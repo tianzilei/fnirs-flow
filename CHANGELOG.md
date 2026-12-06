@@ -28,7 +28,9 @@
 - Map Homer3 parameters and positional `.cfg` arguments, parse AnalyzIR
   scientific notation, bound processed-Hb alignment memory, use the real
   sampling rate for bad-channel detection, and pass `recording_index` through
-  the built-in `read_run` handler.
+  the built-in `read_run` handler. Strip Pint units when hashing Cedalion
+  recordings so strict-warning test runs do not fail with
+  `UnitStrippedWarning`.
 - Cap untrusted package size policies at local defaults with an explicit
   `--allow-large-package` opt-in, generate/validate all six scenarios, validate
   ComBat site/covariates, fail closed on missing evidence presets and method

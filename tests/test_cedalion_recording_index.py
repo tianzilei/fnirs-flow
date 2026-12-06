@@ -98,7 +98,7 @@ def test_adapter_reads_single_recording_snirf_with_explicit_index(tmp_path):
 
     adapter_module.detect_cedalion()  # sanity: real environment detection works
     time = np.arange(100) / 10.0
-    values = np.broadcast_to((100.0 + np.sin(time))[None, :, None], (time.size, 2, 2)).copy()
+    values = np.broadcast_to((100.0 + np.sin(time))[:, None, None], (time.size, 2, 2)).copy()
     signal = OpticalSignal(
         values,
         time,

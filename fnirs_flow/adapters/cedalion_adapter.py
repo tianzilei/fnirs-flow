@@ -7,6 +7,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from fnirs_flow.adapters.cedalion_capabilities import detect_cedalion
 from fnirs_flow.adapters.cedalion_steps import (
     compute_channel_distances,
@@ -37,6 +39,13 @@ from fnirs_flow.execution.artifacts import ArtifactRecord, ArtifactStore
 from fnirs_flow.execution.provenance import ProvenanceRecord
 
 
+def _plain_array(value: Any) -> np.ndarray:
+    """Return a NumPy array after stripping Pint units without emitting warnings."""
+    data = getattr(value, "data", value)
+    magnitude = getattr(data, "magnitude", data)
+    return np.asarray(magnitude)
+
+
 def _compute_recording_hash(recording: Any) -> str:
     """Compute a content hash of a Cedalion Recording."""
     try:
@@ -44,12 +53,11 @@ def _compute_recording_hash(recording: Any) -> str:
             digest = hashlib.sha256()
             for key, timeseries in recording.timeseries.items():
                 digest.update(str(key).encode())
-                digest.update(timeseries.values.tobytes())
+                digest.update(_plain_array(timeseries).tobytes())
             return digest.hexdigest()[:16]
         # Try to hash the data array
         if hasattr(recording, "values"):
-            data_bytes = recording.values.tobytes()
-            return hashlib.sha256(data_bytes).hexdigest()[:16]
+            return hashlib.sha256(_plain_array(recording.values).tobytes()).hexdigest()[:16]
         # Fallback to string representation
         return hashlib.sha256(str(recording).encode()).hexdigest()[:16]
     except (AttributeError, TypeError, ValueError):
