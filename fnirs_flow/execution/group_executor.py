@@ -20,6 +20,17 @@ from fnirs_flow.execution.dag_payload import execution_atoms
 from fnirs_flow.execution.dag_scheduler import DAGScheduler
 from fnirs_flow.execution.models import AtomExecutionResult, RunExecutionResult
 
+# Group-scope scientific atoms whose registered handlers accept explicit
+# matrices/data in their parameters.  They are dispatched once at group scope
+# instead of being rejected by the GroupExecutor whitelist.
+GROUP_SCIENTIFIC_DISPATCH_OPERATIONS = frozenset(
+    {
+        "combat_harmonization",
+        "linear_mixed_effects_glm",
+        "site_covariate_glm",
+    }
+)
+
 
 class GroupExecutionHost(Protocol):
     cancel_check: Any
@@ -50,6 +61,7 @@ class GroupExecutor:
 
     def __init__(self, host: GroupExecutionHost) -> None:
         self.host = host
+        self._fallback_registry: Any = None
 
     def _execute_group_scope_atoms(self, dag: dict[str, Any], outdir: Path) -> list[AtomExecutionResult]:
         atoms = execution_atoms(dag)
@@ -403,9 +415,35 @@ class GroupExecutor:
                     pairing = project_pairing_structure(observation_table)
                     dyad = project_dyad_structure(observation_table)
                     result.output_handles = {"pairing_structure": pairing, "dyad_structure": dyad}
+                elif operation == "participant_metadata_join":
+                    join_table: ParticipantTable | None = state.get(
+                        "participant_table"
+                    ) or load_participant_table_from_artifacts(compiled_dir)
+                    if join_table is None:
+                        raise ValueError(
+                            "GROUP_METADATA_MISSING: participant_metadata_join requires a participant table"
+                        )
+                    subjects = params.get("subjects", params.get("subject_rows"))
+                    if subjects is None:
+                        subjects = [
+                            {"subject": str(row.get(join_table.column_role_map.id_column, ""))}
+                            for row in join_table.rows
+                        ]
+                    elif not isinstance(subjects, (list, tuple)):
+                        raise TypeError("participant_metadata_join subjects must be a sequence")
+                    else:
+                        subjects = [row if isinstance(row, dict) else {"subject": str(row)} for row in subjects]
+                    join = join_participant_metadata(subjects, join_table)
+                    state["participant_join"] = join
+                    result.output_handles = {
+                        "type": "ParticipantJoinReport",
+                        "matched_subjects": join["matched_subjects"],
+                        "unmatched_results": join["unmatched_results"],
+                        "excluded_subjects": join["excluded_subjects"],
+                    }
                 elif operation == "group_design_matrix":
                     result.output_handles = {"status": "deferred_to_group_summary"}
-                elif operation == "group_level_glm":
+                elif operation in {"group_level_glm", "group_glm_nirs_spm"}:
                     result.output_handles = {
                         "status": "deferred_to_group_summary",
                         "expected_tables": ["group_glm_results.csv", "group_glm_results.json"],
@@ -416,6 +454,17 @@ class GroupExecutor:
                         "expected_tables": ["contrast_results.csv", "contrast_results.json"],
                         "expected_figures": ["contrast_effects.svg"],
                     }
+                elif operation == "group_summary":
+                    result.output_handles = {
+                        "status": "deferred_to_group_summary",
+                        "expected_tables": ["group_summary.csv", "group_summary.json"],
+                    }
+                elif operation in GROUP_SCIENTIFIC_DISPATCH_OPERATIONS:
+                    result.output_handles = self._dispatch_registered_group_operation(
+                        operation,
+                        params,
+                        state,
+                    )
                 else:
                     raise ValueError(f"Unsupported group operation: {operation}")
                 result.status = "completed"
@@ -429,6 +478,47 @@ class GroupExecutor:
                 )
             results.append(result)
         return results
+
+    def _dispatch_registered_group_operation(
+        self,
+        operation: str,
+        params: dict[str, Any],
+        state: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Dispatch a registered group scientific handler with explicit inputs."""
+        from fnirs_flow.execution.operation_contracts import OperationContext
+        from fnirs_flow.execution.operations import create_default_registry
+
+        registry = getattr(self.host, "registry", None)
+        if registry is None:
+            if self._fallback_registry is None:
+                self._fallback_registry = create_default_registry()
+            registry = self._fallback_registry
+        spec = registry.get(operation)
+        if spec is None or spec.handler_factory_for("mne_nirs") is None:
+            raise ValueError(f"Unsupported group operation: {operation}")
+        if operation == "combat_harmonization":
+            raw_input = params.get("data", params.get("haemoglobin", state.get(operation)))
+            if raw_input is None:
+                raise ValueError(f"GROUP_INPUT_MISSING: {operation} requires data")
+        else:
+            if params.get("X") is None:
+                raise ValueError(f"GROUP_INPUT_MISSING: {operation} requires X")
+            raw_input = params.get("y")
+        executed = registry.execute(
+            operation,
+            OperationContext(adapter=None, raw=raw_input, parameters=params, service=self.host),
+        )
+        state[operation] = executed
+        if isinstance(executed, np.ndarray):
+            return {
+                "type": "ndarray",
+                "shape": list(executed.shape),
+                "finite": bool(np.isfinite(executed).all()),
+            }
+        if isinstance(executed, dict):
+            return executed
+        return {"type": type(executed).__name__}
 
     def _generate_group_summary(
         self,

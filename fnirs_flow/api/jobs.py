@@ -152,7 +152,12 @@ class ExecutionJobManager:
         with self._lock:
             self._jobs[key] = job
             self._cancel_events[key] = threading.Event()
-            self._persist(job)
+            try:
+                self._persist(job)
+            except BaseException:
+                self._jobs.pop(key, None)
+                self._cancel_events.pop(key, None)
+                raise
             self._submit(key)
             return job.model_copy(deep=True)
 

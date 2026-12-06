@@ -34,7 +34,6 @@ SCIENTIFIC_OPERATIONS = frozenset(
         "bandpass_filter",
         "hpf_lpf_filter",
         "detrending",
-        "alff_falff",
         "pca_denoising",
         "ica_denoising",
         "signal_separation",
@@ -66,9 +65,6 @@ SCIENTIFIC_OPERATIONS = frozenset(
         "paired_ttest",
         "welch_ttest",
         "one_way_anova",
-        "repeated_measures_anova",
-        "mixed_anova",
-        "two_way_anova",
         "wilcoxon_signed_rank",
         "mann_whitney_u",
         "kruskal_wallis",
@@ -87,14 +83,12 @@ SCIENTIFIC_OPERATIONS = frozenset(
         "methods_report",
         "reporting_checklist",
         "risk_register",
-        "block_average",
-        "artifact_detection",
         "signal_quality_check",
         "batch_effect_diagnostics",
         "power_analysis",
         "bootstrap_confidence_interval",
-        "mara",
         "cbsi",
+        "cbsi_correction",
         "rls",
         "kalman",
         "block_rejection",
@@ -120,9 +114,6 @@ SCIENTIFIC_OPERATIONS = frozenset(
         "group_glm_nirs_spm",
         "sensitivity_analysis",
         "post_hoc_tukey",
-        "post_hoc_games_howell",
-        "cluster_permutation_test",
-        "spatiotemporal_cluster_test",
         "logistic_regression",
         "network_based_statistic",
         "tfce_enhancement",
@@ -131,26 +122,60 @@ SCIENTIFIC_OPERATIONS = frozenset(
         "hyperparameter_optimization",
         "model_interpretability",
         "domain_adaptation",
-        "cbsi_correction",
         "mutual_information",
         "dpf_calculation",
         "fisher_z_transform",
         "peak_spectral_power",
-        "logistic_regression",
-        "group_comparison",
-        "permutation_test",
-        "cluster_permutation_test",
-        "spatiotemporal_cluster_test",
-        "post_hoc_tukey",
-        "post_hoc_games_howell",
-        "reliability_analysis",
-        "resting_connectivity",
-        "bayes_factor",
         "mni_registration",
         "nirs_spm_spatial_registration_projection",
         "dcm_fnirs",
     }
 )
+
+# Operations whose previous generic implementations produced misleading
+# approximations.  They are intentionally absent from SCIENTIFIC_OPERATIONS so
+# the registry assigns no executable handler and the compile gate rejects them;
+# direct calls also fail closed with NotImplementedError.
+UNIMPLEMENTED_SCIENTIFIC_OPERATIONS: dict[str, str] = {
+    "alff_falff": (
+        "ALFF/fALFF requires a validated low-frequency band-power metric; "
+        "the previous implementation only detrended the signal. Use 'detrending' for detrending."
+    ),
+    "block_average": (
+        "Block averaging is implemented by 'block_averaging'; the generic 'block_average' "
+        "operation never averaged blocks."
+    ),
+    "artifact_detection": (
+        "Artifact detection requires a validated detector and mask/reason-code contract; "
+        "the previous implementation returned the input unchanged."
+    ),
+    "mara": (
+        "MARA requires the published component-classification model; the previous "
+        "implementation was a spline interpolation placeholder."
+    ),
+    "two_way_anova": (
+        "Two-way ANOVA requires an explicit two-factor design; the previous implementation fit a one-way model."
+    ),
+    "mixed_anova": (
+        "Mixed ANOVA requires explicit between/within-subject factors; the previous implementation fit a one-way model."
+    ),
+    "repeated_measures_anova": (
+        "Repeated-measures ANOVA requires an explicit within-subject design; the previous "
+        "implementation fit a one-way model."
+    ),
+    "cluster_permutation_test": (
+        "Cluster permutation testing requires a spatial/temporal adjacency and cluster-statistic "
+        "contract; the previous implementation only ran a global label permutation."
+    ),
+    "spatiotemporal_cluster_test": (
+        "Spatiotemporal cluster testing requires a spatial/temporal adjacency and cluster-statistic "
+        "contract; no correct implementation is registered."
+    ),
+    "post_hoc_games_howell": (
+        "Games-Howell requires studentized-range inference with Welch degrees of freedom; "
+        "the previous implementation silently ran Tukey HSD."
+    ),
+}
 
 
 def _array(value: Any) -> np.ndarray:
@@ -215,16 +240,6 @@ def _stats(op: str, raw: Any, p: dict[str, Any]) -> dict[str, Any]:
         )
     elif op == "one_way_anova":
         r = stats.f_oneway(*vals)
-    elif op in {"repeated_measures_anova", "mixed_anova", "two_way_anova"}:
-        # A formula-based implementation is more reliable for tabular input.
-        table = _read_table(raw)
-        import statsmodels.api as sm
-        import statsmodels.formula.api as smf
-
-        response = p.get("value_column", table.columns[-1])
-        factor = p.get("factor", table.columns[0])
-        model = smf.ols(f"{response} ~ C({factor})", data=table).fit()
-        return {"anova": sm.stats.anova_lm(model, typ=2).to_dict()}
     elif op == "wilcoxon_signed_rank":
         r = stats.wilcoxon(vals[0], vals[1] if len(vals) > 1 else None)
     elif op == "mann_whitney_u":
@@ -262,6 +277,9 @@ def _execute(op: str, context: OperationContext) -> Any:
     p = {k: v for k, v in context.parameters.items() if not k.startswith("_")}
     raw = context.raw
 
+    if op in UNIMPLEMENTED_SCIENTIFIC_OPERATIONS:
+        raise NotImplementedError(f"{op} is not implemented: {UNIMPLEMENTED_SCIENTIFIC_OPERATIONS[op]}")
+
     if op in {"data_import", "bids_import", "hardware_import"}:
         path = p.get("filepath") or p.get("path") or raw
         if path is None:
@@ -295,7 +313,7 @@ def _execute(op: str, context: OperationContext) -> Any:
         low, high = p.get("l_freq", p.get("low_hz", 0.01)), p.get("h_freq", p.get("high_hz", 0.2))
         sos = butter(int(p.get("order", 4)), [low / (sfreq / 2), high / (sfreq / 2)], btype="band", output="sos")
         return _replace_raw(raw, np.vstack([sosfiltfilt(sos, c) for c in _array(raw)]))
-    if op in {"detrending", "alff_falff"}:
+    if op == "detrending":
         from scipy.signal import detrend
 
         data = _array(raw)
@@ -319,7 +337,7 @@ def _execute(op: str, context: OperationContext) -> Any:
         if restored.shape != data.shape:
             raise ValueError(f"{op} reconstruction changed the data shape")
         return _replace_raw(raw, restored)
-    if op in {"mara", "cbsi", "cbsi_correction", "rls", "kalman", "block_rejection", "spline_motion_correction"}:
+    if op in {"cbsi", "cbsi_correction", "rls", "kalman", "block_rejection", "spline_motion_correction"}:
         data = _array(raw)
         if op in {"cbsi", "cbsi_correction"}:
             if data.shape[0] % 2:
@@ -335,7 +353,7 @@ def _execute(op: str, context: OperationContext) -> Any:
             threshold = float(p.get("threshold", 5.0))
             z = np.abs((data - np.nanmean(data, axis=-1, keepdims=True)) / np.nanstd(data, axis=-1, keepdims=True))
             return {"data": data, "keep_mask": np.all(z < threshold, axis=0), "threshold": threshold}
-        if op in {"mara", "spline_motion_correction"}:
+        if op == "spline_motion_correction":
             from scipy.interpolate import CubicSpline
 
             out = data.copy()
@@ -477,9 +495,6 @@ def _execute(op: str, context: OperationContext) -> Any:
         "paired_ttest",
         "welch_ttest",
         "one_way_anova",
-        "repeated_measures_anova",
-        "mixed_anova",
-        "two_way_anova",
         "wilcoxon_signed_rank",
         "mann_whitney_u",
         "kruskal_wallis",
@@ -587,7 +602,7 @@ def _execute(op: str, context: OperationContext) -> Any:
                 s == 0, 1, s
             ) * overall_std + overall_mean
         return out
-    if op in {"group_comparison", "permutation_test", "cluster_permutation_test", "spatiotemporal_cluster_test"}:
+    if op in {"group_comparison", "permutation_test"}:
         from scipy import stats
 
         groups = p.get("groups")
@@ -606,7 +621,7 @@ def _execute(op: str, context: OperationContext) -> Any:
             rng.shuffle(combined)
             count += abs(np.mean(combined[: a.size]) - np.mean(combined[a.size :])) >= abs(observed)
         return {"statistic": observed, "p_value": (count + 1) / (n + 1), "n_permutations": n}
-    if op in {"post_hoc_tukey", "post_hoc_games_howell"}:
+    if op == "post_hoc_tukey":
         from statsmodels.stats.multicomp import pairwise_tukeyhsd
 
         values = np.asarray(p.get("values", raw)).ravel()
@@ -750,7 +765,7 @@ def _execute(op: str, context: OperationContext) -> Any:
             output_path.write_text(json.dumps(payload, default=str, indent=2), encoding="utf-8")
             return output_path
         return payload
-    if op in {"block_average", "artifact_detection", "signal_quality_check", "batch_effect_diagnostics"}:
+    if op in {"signal_quality_check", "batch_effect_diagnostics"}:
         data = _array(raw)
         return {
             "data": data,

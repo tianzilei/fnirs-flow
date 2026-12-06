@@ -513,7 +513,11 @@ def cmd_verify_package(args: argparse.Namespace) -> int:
     package_path = Path(args.package_path)
     expected_profile = args.profile if hasattr(args, "profile") else None
 
-    return verify_and_print(package_path, expected_profile)
+    return verify_and_print(
+        package_path,
+        expected_profile,
+        allow_large_package=bool(getattr(args, "allow_large_package", False)),
+    )
 
 
 def cmd_import_package(args: argparse.Namespace) -> int:
@@ -526,6 +530,7 @@ def cmd_import_package(args: argparse.Namespace) -> int:
             args.outdir,
             relink_data=bool(args.data_root),
             data_root=args.data_root,
+            allow_large_package=bool(getattr(args, "allow_large_package", False)),
         )
         print(f"Package imported: {args.package_path}")
         print(f"  Output:      {result['output_dir']}")
@@ -1222,12 +1227,22 @@ def main(argv: list[str] | None = None) -> int:
         choices=["reproducibility_package", "submission_package", "reviewer_package"],
         help="Expected package profile (optional)",
     )
+    p_verify.add_argument(
+        "--allow-large-package",
+        action="store_true",
+        help="Honor a manifest-declared size policy above the local defaults (trusted packages only)",
+    )
     p_verify.set_defaults(func=cmd_verify_package)
 
     p_import_package = subparsers.add_parser("import-package", help="Import a .fnirsflow.zip package")
     p_import_package.add_argument("package_path", help="Path to .fnirsflow.zip file")
     p_import_package.add_argument("--outdir", required=True, help="Directory for imported package files")
     p_import_package.add_argument("--data-root", help="Optional local data root for immediate relinking")
+    p_import_package.add_argument(
+        "--allow-large-package",
+        action="store_true",
+        help="Honor a manifest-declared size policy above the local defaults (trusted packages only)",
+    )
     p_import_package.set_defaults(func=cmd_import_package)
 
     p_relink = subparsers.add_parser("relink-data", help="Relink an imported package to local data")

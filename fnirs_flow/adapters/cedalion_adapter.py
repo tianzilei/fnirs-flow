@@ -183,15 +183,31 @@ class CedalionAdapter:
         )
         return path
 
-    def read_run(self, filepath: str | Path) -> Any:
-        """Read a SNIRF run file."""
-        recording = read_snirf(str(filepath))
+    def read_run(self, filepath: str | Path, recording_index: int | None = None) -> Any:
+        """Read a SNIRF run file.
+
+        Args:
+            filepath: Path to the SNIRF file.
+            recording_index: Zero-based recording index for multi-recording
+                SNIRF files.  ``None`` requires the file to contain exactly one
+                recording.
+
+        Raises:
+            ValueError: If ``recording_index`` is not a non-negative integer.
+        """
+        if recording_index is not None:
+            if isinstance(recording_index, bool) or not isinstance(recording_index, int):
+                raise ValueError("recording_index must be a non-negative integer or None")
+            if recording_index < 0:
+                raise ValueError("recording_index must be a non-negative integer or None")
+        recording = read_snirf(str(filepath), recording_index=recording_index)
         source_name = Path(filepath).name
+        parameters = {"source_file": source_name, "recording_index": recording_index}
         self._provenance.log(
             step_id="read_run",
-            parameters={"source_file": source_name},
+            parameters=parameters,
         )
-        self._emit_artifact("RawIntensity", recording, "read_run", {"source_file": source_name})
+        self._emit_artifact("RawIntensity", recording, "read_run", parameters)
 
         # Write import summary
         info = get_recording_info(recording)

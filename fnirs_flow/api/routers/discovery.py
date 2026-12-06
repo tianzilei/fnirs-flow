@@ -141,7 +141,16 @@ async def discover_data_endpoint(
             data_path=data_path,
             base_revision=base_revision,
         )
-    except ValueError as exc:
+    except FileNotFoundError as exc:
+        raise api_error(
+            404,
+            "DATA_FOLDER_NOT_FOUND",
+            str(exc),
+            "discovery",
+            recoverable=True,
+            suggested_action="Select an existing data folder or register the dataset again",
+        ) from exc
+    except KeyError as exc:
         raise api_error(
             404,
             "DATASET_NOT_FOUND",
@@ -150,7 +159,26 @@ async def discover_data_endpoint(
             recoverable=True,
             suggested_action="Choose a registered dataset ID",
         ) from exc
-    except (OSError, KeyError, RuntimeError) as exc:
+    except ValueError as exc:
+        message = str(exc)
+        if "Missing frozen processed-Hb inputs" in message:
+            raise api_error(
+                404,
+                "DATA_FILES_MISSING",
+                message,
+                "discovery",
+                recoverable=True,
+                suggested_action="Restore the required frozen input files",
+            ) from exc
+        raise api_error(
+            422,
+            "INVALID_DATA_PATH",
+            message,
+            "discovery",
+            recoverable=True,
+            suggested_action="Use a project-relative path without '..' or absolute prefixes",
+        ) from exc
+    except (OSError, RuntimeError) as exc:
         raise api_error(
             500,
             "DATA_DISCOVERY_FAILED",

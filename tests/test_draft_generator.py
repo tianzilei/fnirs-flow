@@ -74,15 +74,19 @@ class TestDraftGenerator:
         report = validate_flow(flow)
         assert report.warnings == []
 
-    def test_missing_required_templates_fail_explicitly(self):
-        for scenario in ("real_world", "multi_site"):
-            with pytest.raises(ValueError, match="unavailable required MethodAtom templates"):
-                generate_draft_flow(scenario)
+    def test_all_advertised_scenarios_generate_drafts(self):
+        from fnirs_flow.registry.scenarios import ScenarioRegistry
 
-    def test_scenarios_with_external_required_inputs_fail_explicitly(self):
-        for scenario in ("machine_learning", "hyperscanning"):
-            with pytest.raises(ValueError, match="requires inputs not available"):
-                generate_draft_flow(scenario)
+        for scenario in ScenarioRegistry().list_ids():
+            flow = generate_draft_flow(scenario)
+            assert flow["flow_atoms"], scenario
+            assert flow["flow_id"].startswith(f"draft-{scenario}-")
+
+    def test_ml_draft_keeps_labels_available_for_group_metadata(self):
+        flow = generate_draft_flow("machine_learning")
+        ml_node = next(node for node in flow["flow_atoms"] if node["template_id"] == "ml_model")
+        labels_port = next(port for port in ml_node["ports"] if port["name"] == "labels")
+        assert labels_port["required"] is False
 
     def test_high_impact_atoms_marked_for_review(self):
         flow = generate_draft_flow("task")

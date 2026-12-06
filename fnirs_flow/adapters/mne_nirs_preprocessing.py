@@ -321,6 +321,8 @@ def detect_bad_channels(
     cv_threshold: float = 0.15,
     snr_threshold: float = 2.0,
     sci_threshold: float = 0.8,
+    *,
+    fs: float,
 ) -> dict[str, Any]:
     """Detect bad channels using multiple QC metrics.
 
@@ -330,6 +332,9 @@ def detect_bad_channels(
         cv_threshold: CV threshold for bad channel detection
         snr_threshold: SNR threshold for bad channel detection
         sci_threshold: SCI threshold for bad channel detection
+        fs: Actual sampling rate in Hz.  This is keyword-only and required:
+            the previous implementation always used 10 Hz internally, so the
+            SNR mask disagreed with the SNR reported at the real rate.
 
     Returns:
         Dictionary with bad channel masks and QC metrics
@@ -344,8 +349,8 @@ def detect_bad_channels(
     invalid_data = ~np.isfinite(data).all(axis=1) if data.shape[1] else np.ones(n_channels, dtype=bool)
     cv_bad = ~np.isfinite(cv_values) | (cv_values > cv_threshold)
 
-    # Compute SNR
-    snr_values = compute_snr(data)
+    # Compute SNR at the actual sampling rate (not the removed 10 Hz default).
+    snr_values = compute_snr(data, fs=fs)
     snr_bad = ~np.isfinite(snr_values) | (snr_values < snr_threshold)
 
     # SCI-based detection

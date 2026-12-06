@@ -178,3 +178,23 @@ def test_conflicting_repeated_condition_rows_fail_closed(tmp_path):
     )
     with pytest.raises(ProcessedHbParseError, match="ambiguous repeated Shimadzu voltage"):
         parse_vendor_processed_hb(path)
+
+
+@pytest.mark.parametrize("bad_value", ["nan", "inf", "-inf"])
+def test_nonfinite_hbt_fails_closed(tmp_path, bad_value):
+    path = tmp_path / "nonfinite_hbt_RE.TXT"
+    _write(path)
+    text = path.read_text(encoding="utf-8")
+    assert "\t1\t2\t3\n" in text
+    path.write_text(text.replace("\t1\t2\t3\n", f"\t1\t2\t{bad_value}\n", 1), encoding="utf-8")
+
+    with pytest.raises(ProcessedHbParseError, match="NONFINITE_UNRESOLVED"):
+        parse_vendor_processed_hb(path)
+
+
+def test_parser_status_follows_qc_warnings(tmp_path):
+    path = tmp_path / "warn_status_RE.TXT"
+    _write(path, points=99)
+    recording, qc = parse_vendor_processed_hb(path)
+    assert qc.status == "warn"
+    assert recording.provenance.parser_status == "warn"

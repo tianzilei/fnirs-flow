@@ -39,6 +39,10 @@ ALLOWED_INTERNAL_DEPENDENCIES: dict[str, set[str]] = {
         "adapters",
         "analysis",
         "data",
+        # Project-scope output atoms (package_export/project_report) run at the
+        # end of an execution attempt. The exporter imports stay function-local
+        # because exporters already consumes execution contracts.
+        "exporters",
         "infrastructure",
         "processed_hb",
         "registry",

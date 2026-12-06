@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import tempfile
 import threading
 import uuid
@@ -762,6 +763,22 @@ class ProjectStore:
                 return
             self._bundles.save(project_id, reason=reason)
 
+    def discard_project(self, project_id: str) -> None:
+        """Remove a project created by a failed bootstrap (best effort)."""
+        with self._lock:
+            self._projects.pop(project_id, None)
+            self._materialized_projects.discard(project_id)
+            self._active_transactions.pop(project_id, None)
+            self.cancel_debounce(project_id)
+            shutil.rmtree(self._bundles.workspace_path(project_id), ignore_errors=True)
+            try:
+                self._bundles.bundle_path(project_id).unlink(missing_ok=True)
+            except OSError:
+                logger.warning("Could not remove failed project bundle %s", project_id, exc_info=True)
+            version_root = self._bundles.version_root / project_id
+            if version_root.exists():
+                shutil.rmtree(version_root, ignore_errors=True)
+
     def get_package_path(self, project_id: str) -> Path:
         return self._bundles.bundle_path(project_id)
 
@@ -948,7 +965,7 @@ class ProjectStore:
 
     def initialize_design_history(self, project_id: str) -> str:
         """Initialize design history for a project. Returns root commit_id."""
-        self.ensure_project_loaded(project_id)
+        self._ensure_editable(project_id)
         flow = self._projects[project_id].get("flow", {})
         svc = self._history_service(project_id)
         commit_id = svc.initialize(flow)
@@ -1206,6 +1223,8 @@ def discover_project_data(
                 root = Path(root_value)
             else:
                 raise ValueError("Vendor processed-Hb discovery requires the project data folder or dataset folder")
+            if not root.is_dir():
+                raise FileNotFoundError(f"Data folder does not exist: {root}")
             required = (
                 "fnirs_signal_provenance.csv",
                 "analysis_population_manifest.csv",
@@ -1262,6 +1281,8 @@ def discover_project_data(
         else:
             root_value = data_root or store.get_project_data_root(project_id) or None
             effective_data_root = Path(root_value) if root_value is not None else None
+        if effective_data_root is not None and not effective_data_root.is_dir():
+            raise FileNotFoundError(f"Data folder does not exist: {effective_data_root}")
         discovered_manifest = discover_dataset(dataset_id, outdir, local_root=effective_data_root)
         if discovered_manifest.runtime_local_root:
             store.bind_dataset(discovered_manifest.dataset_id, Path(discovered_manifest.runtime_local_root))

@@ -9,6 +9,8 @@ from __future__ import annotations
 import csv
 import json
 import logging
+import multiprocessing
+import re
 import warnings
 from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
@@ -42,7 +44,12 @@ from fnirs_flow.execution.operations import (
 from fnirs_flow.execution.plan_loader import load_dag, load_plan, resolve_runs
 from fnirs_flow.execution.provenance import ProvenanceRecord
 from fnirs_flow.execution.run_executor import RunExecutor
-from fnirs_flow.execution.run_worker import RunWorkerRequest, RunWorkerResponse, execute_run_worker
+from fnirs_flow.execution.run_worker import (
+    RunWorkerRequest,
+    RunWorkerResponse,
+    execute_run_worker,
+    initialize_worker_cancellation,
+)
 from fnirs_flow.infrastructure.filesystem import remove_macos_metadata_paths
 from fnirs_flow.settings import Settings
 
@@ -140,6 +147,10 @@ class ExecutionService:
         # Set up output directories
         outdir = Path(request.outdir) if request.outdir else project_dir
         dirs = ensure_derivatives_layout(outdir)
+        # An output directory may be reused by a later attempt.  Group files
+        # are owned by one attempt, so remove the previous attempt's copies
+        # before any group atom or summary can treat them as current outputs.
+        self._reset_group_outputs(outdir)
 
         attempt_id = request.attempt_id or f"attempt-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%f')}"
         self._active_attempt_id = attempt_id
@@ -183,30 +194,12 @@ class ExecutionService:
             ]
             for run_ctx in runs:
                 self._emit_progress("run_started", run_id=run_ctx.run_id)
-            pool = ProcessPoolExecutor(max_workers=concurrency.run_workers)
-            futures = []
-            try:
-                futures = [pool.submit(execute_run_worker, payload) for payload in worker_requests]
-                pending = set(futures)
-                while pending:
-                    self._check_cancelled()
-                    _done, pending = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
-                # Index order, rather than completion order, defines aggregation.
-                worker_payloads = [future.result() for future in futures]
-                pool.shutdown(wait=True)
-            except ExecutionCancelledError:
-                for future in futures:
-                    future.cancel()
-                pool.shutdown(wait=False, cancel_futures=True)
-                raise
-            except Exception as exc:
-                pool.shutdown(wait=True, cancel_futures=True)
-                # No serial retry is attempted after workers may have written outputs.
-                raise RuntimeError("Run process pool failed; the attempt must be rolled back") from exc
-            for payload in worker_payloads:
-                response = RunWorkerResponse.model_validate(payload)
-                run_results.append(response.result)
-                self._emit_progress("run_completed", run_id=response.run_id, status=response.result.status)
+            run_results = self._execute_runs_in_process_pool(
+                runs,
+                worker_requests,
+                run_workers=concurrency.run_workers,
+                continue_on_failure=request.continue_on_failure,
+            )
         else:
             with native_thread_limit(concurrency.blas_threads):
                 stopped = False
@@ -406,6 +399,58 @@ class ExecutionService:
                             matching.append({**artifact, "atom_id": atom_result.atom_id})
                     atom_result.artifacts.extend(matching)
 
+        # Project-scope atoms run exactly once per attempt after run/group
+        # outputs exist.  They are never silently dropped: an unsupported
+        # project operation is recorded as a failed atom.
+        project_atom_results = self._execute_project_scope_atoms(
+            dag,
+            outdir,
+            compiled_dir,
+            run_results,
+            attempt_id,
+        )
+        if project_atom_results:
+            project_failed = any(item.status == "failed" for item in project_atom_results)
+            result.run_results.append(
+                RunExecutionResult(
+                    run_id="project",
+                    status="failed" if project_failed else "completed",
+                    atom_results=project_atom_results,
+                    started_at=datetime.now(timezone.utc).isoformat(),
+                    completed_at=datetime.now(timezone.utc).isoformat(),
+                )
+            )
+            if project_failed:
+                result.failed_runs += 1
+                result.failure_ids.append("project")
+            for atom_result in project_atom_results:
+                result.artifacts.extend(atom_result.artifacts)
+                for artifact in atom_result.artifacts:
+                    artifact_store.register(
+                        ArtifactRecord(
+                            artifact_id=str(artifact.get("artifact_id", "")),
+                            step_id=str(artifact.get("step_id", "")),
+                            artifact_type=str(artifact.get("type", "")),
+                            uri=str(artifact.get("uri", artifact.get("path", ""))),
+                            path=str(artifact.get("uri", artifact.get("path", ""))),
+                            sha256=str(artifact.get("checksum", "")),
+                        )
+                    )
+                provenance.log(
+                    step_id=f"project/{atom_result.atom_id}",
+                    parameters={
+                        "status": atom_result.status,
+                        "output_handles": atom_result.output_handles,
+                        "lineage": atom_result.provenance,
+                    },
+                )
+                if atom_result.status == "failed":
+                    failure_store.register(
+                        run="project",
+                        atom_id=atom_result.atom_id,
+                        message=atom_result.error or "Unknown project execution error",
+                    )
+
         # Persist after all derivatives have been generated so the returned
         # result and on-disk manifests describe the same attempt.
         for artifact in group_artifacts:
@@ -434,6 +479,7 @@ class ExecutionService:
         # Runtime artifacts record actual dependency and backend versions.
         self._write_dependency_provenance(compiled_dir, dirs["logs"], dag)
 
+        failed = result.failed_runs
         self._emit_progress(
             "execution_completed",
             successful=successful,
@@ -443,6 +489,280 @@ class ExecutionService:
         remove_macos_metadata_paths(outdir)
 
         return result
+
+    def _execute_runs_in_process_pool(
+        self,
+        runs: list[RunContext],
+        worker_requests: list[dict[str, Any]],
+        *,
+        run_workers: int,
+        continue_on_failure: bool,
+    ) -> list[RunExecutionResult]:
+        """Execute runs incrementally in worker processes.
+
+        Contract:
+
+        * At most ``run_workers`` runs are in flight at once; a new run is
+          submitted only after a worker slot frees.
+        * With ``continue_on_failure=False`` no run is submitted after the
+          first failed result. Already-running runs finish and their results
+          are retained; never-started runs are reported as ``skipped``.
+        * Cancellation sets a shared worker event, cancels queued futures, and
+          waits for in-flight workers to exit before returning. An in-flight
+          scientific computation is not interrupted mid-atom, but no worker is
+          left running after this method raises.
+        """
+        workers = max(1, int(run_workers))
+        context = multiprocessing.get_context()
+        cancel_event = context.Event()
+        completed: dict[int, RunExecutionResult] = {}
+        futures: dict[Any, int] = {}
+        next_index = 0
+        stopped = False
+        pool = ProcessPoolExecutor(
+            max_workers=workers,
+            mp_context=context,
+            initializer=initialize_worker_cancellation,
+            initargs=(cancel_event,),
+        )
+        try:
+            while True:
+                self._check_cancelled()
+                while not stopped and next_index < len(worker_requests) and len(futures) < workers:
+                    future = pool.submit(execute_run_worker, worker_requests[next_index])
+                    futures[future] = next_index
+                    next_index += 1
+                if not futures:
+                    break
+                done, _ = wait(futures, timeout=0.1, return_when=FIRST_COMPLETED)
+                for future in sorted(done, key=futures.__getitem__):
+                    index = futures.pop(future)
+                    if future.cancelled():
+                        continue
+                    response = RunWorkerResponse.model_validate(future.result())
+                    completed[index] = response.result
+                    self._emit_progress(
+                        "run_completed",
+                        run_id=response.run_id,
+                        status=response.result.status,
+                    )
+                    if not continue_on_failure and response.result.status == "failed":
+                        stopped = True
+                if stopped:
+                    # Queued futures are cancelled; running futures cannot be
+                    # interrupted and are drained by the next loop iteration.
+                    for future in futures:
+                        future.cancel()
+        except ExecutionCancelledError:
+            cancel_event.set()
+            for future in futures:
+                future.cancel()
+            raise
+        except Exception as exc:
+            cancel_event.set()
+            for future in futures:
+                future.cancel()
+            # No serial retry is attempted after workers may have written outputs.
+            raise RuntimeError("Run process pool failed; the attempt must be rolled back") from exc
+        finally:
+            # Waiting is part of the contract: the caller may release the
+            # project lock or remove staging immediately after this returns.
+            pool.shutdown(wait=True, cancel_futures=True)
+
+        results: list[RunExecutionResult] = []
+        for index, run_ctx in enumerate(runs):
+            result = completed.get(index)
+            if result is None:
+                result = RunExecutionResult(
+                    run_id=run_ctx.run_id,
+                    status="skipped",
+                    failed_error_code="NOT_EXECUTED_AFTER_FAILURE",
+                    failed_error=(
+                        "Run was not executed because a previous run failed and continue_on_failure is False"
+                    ),
+                    started_at=datetime.now(timezone.utc).isoformat(),
+                    completed_at=datetime.now(timezone.utc).isoformat(),
+                )
+                self._emit_progress("run_skipped", run_id=run_ctx.run_id, status="skipped")
+            results.append(result)
+        return results
+
+    @staticmethod
+    def _reset_group_outputs(outdir: Path) -> None:
+        """Clear group derivatives owned by a previous attempt in this outdir."""
+        import shutil
+
+        group_dir = outdir / "derivatives" / "group"
+        if group_dir.is_dir():
+            shutil.rmtree(group_dir)
+        group_dir.mkdir(parents=True, exist_ok=True)
+
+    @staticmethod
+    def _ordered_scope_atoms(dag: dict[str, Any], scope: str) -> list[dict[str, Any]]:
+        """Return atoms of one execution scope in declared DAG layer order."""
+        atoms = [
+            atom
+            for atom in execution_atoms(dag)
+            if atom.get("execution_scope") == scope and (atom.get("operation") or atom.get("atom_type"))
+        ]
+        if not atoms:
+            return []
+        atom_map: dict[str, dict[str, Any]] = {}
+        for index, atom in enumerate(atoms):
+            atom_id = str(atom.get("atom_id") or atom.get("operation") or f"{scope}-{index}")
+            atom_map.setdefault(atom_id, atom)
+        declared_layers = [
+            [str(atom_id) for atom_id in layer if str(atom_id) in atom_map] for layer in dag.get("execution_layers", [])
+        ]
+        declared_layers = [layer for layer in declared_layers if layer]
+        covered = {atom_id for layer in declared_layers for atom_id in layer}
+        missing = [atom_id for atom_id in atom_map if atom_id not in covered]
+        if missing:
+            declared_layers.append(missing)
+        scope_edges = [
+            edge
+            for edge in dag.get("edges", [])
+            if str(edge.get("source", "")) in atom_map and str(edge.get("target", "")) in atom_map
+        ]
+        ordered = [
+            atom_id for layer in DAGScheduler.normalize_layers(declared_layers, scope_edges) for atom_id in layer
+        ]
+        return [atom_map[atom_id] for atom_id in ordered]
+
+    def _execute_project_scope_atoms(
+        self,
+        dag: dict[str, Any],
+        outdir: Path,
+        compiled_dir: Path,
+        run_results: list[RunExecutionResult],
+        attempt_id: str,
+    ) -> list[AtomExecutionResult]:
+        """Execute project-scope atoms once, after run and group outputs exist."""
+        results: list[AtomExecutionResult] = []
+        for atom in self._ordered_scope_atoms(dag, "project"):
+            atom_id = str(atom.get("atom_id") or atom.get("operation") or "project_atom")
+            operation = str(atom.get("operation") or atom.get("atom_type") or "")
+            result = AtomExecutionResult(
+                atom_id=atom_id,
+                status="running",
+                evidence_refs=atom.get("evidence_refs", []),
+                provenance={"operation": operation, "execution_scope": "project"},
+            )
+            try:
+                raw_params = atom.get("parameters", {})
+                if not isinstance(raw_params, dict):
+                    raise TypeError(f"Project atom parameters must be a mapping, got {type(raw_params).__name__}")
+                params = dict(raw_params)
+                if operation == "package_export":
+                    package_path = self._export_project_package(outdir, params, attempt_id)
+                    package_artifact = self._path_artifact_summary(
+                        package_path,
+                        outdir,
+                        artifact_type="PackageArchive",
+                        artifact_id=f"{atom_id}-package",
+                        atom_id=atom_id,
+                        step_id=atom_id,
+                    )
+                    result.artifacts.append(package_artifact)
+                    result.output_handles = {
+                        "status": "completed",
+                        "package_uri": package_artifact.get("uri", ""),
+                        "package_path": package_artifact.get("relative_path", ""),
+                        "profile_id": str(
+                            params.get("profile_id") or params.get("profile") or "reproducibility_package"
+                        ),
+                    }
+                elif operation == "project_report":
+                    report_paths = self._generate_project_report(compiled_dir, outdir, run_results)
+                    for report_path in report_paths:
+                        result.artifacts.append(
+                            self._path_artifact_summary(
+                                report_path,
+                                outdir,
+                                artifact_type=(
+                                    "ProjectReportMarkdown" if report_path.suffix == ".md" else "ProjectReportJson"
+                                ),
+                                artifact_id=f"{atom_id}-{report_path.stem}",
+                                atom_id=atom_id,
+                                step_id=atom_id,
+                            )
+                        )
+                    result.output_handles = {
+                        "status": "completed",
+                        "report_paths": [path.relative_to(outdir).as_posix() for path in report_paths],
+                    }
+                else:
+                    raise ValueError(
+                        f"UNSUPPORTED_EXECUTION_SCOPE: project-scope operation {operation!r} has no project executor"
+                    )
+                result.status = "completed"
+            except Exception as exc:  # noqa: BLE001 - isolate one project atom
+                result.status = "failed"
+                result.error = str(exc)
+                if isinstance(exc, (OSError, ValueError, TypeError)):
+                    result.error_code = "PROJECT_EXECUTION_VALIDATION_ERROR"
+                else:
+                    result.error_code = "PROJECT_EXECUTION_FAILED"
+            results.append(result)
+        return results
+
+    @staticmethod
+    def _export_project_package(outdir: Path, params: dict[str, Any], attempt_id: str) -> Path:
+        """Export one project package for the current attempt."""
+        from fnirs_flow.exporters.package_exporter import export_package
+
+        safe_attempt = re.sub(r"[^A-Za-z0-9_.-]", "_", attempt_id).strip("._") or "attempt"
+        requested = params.get("package_path") or params.get("path")
+        if requested:
+            candidate = Path(str(requested))
+            if not candidate.is_absolute():
+                candidate = outdir / candidate
+        else:
+            candidate = outdir / "export" / f"{safe_attempt[:120]}_package.fnirsflow.zip"
+        resolved = candidate.resolve()
+        try:
+            resolved.relative_to(outdir.resolve())
+        except ValueError as exc:
+            raise ValueError(
+                "PACKAGE_PATH_OUTSIDE_OUTDIR: package export must stay inside the attempt output directory"
+            ) from exc
+        resolved.parent.mkdir(parents=True, exist_ok=True)
+        max_package_bytes = params.get("max_package_bytes")
+        max_member_bytes = params.get("max_member_bytes")
+        exclude_members = params.get("exclude_members") or ()
+        export_package(
+            outdir,
+            resolved,
+            profile_id=str(params.get("profile_id") or params.get("profile") or "reproducibility_package"),
+            exclude_raw_data=bool(params.get("exclude_raw_data", True)),
+            max_package_bytes=None if max_package_bytes is None else int(max_package_bytes),
+            max_member_bytes=None if max_member_bytes is None else int(max_member_bytes),
+            exclude_members=tuple(str(item) for item in exclude_members),
+        )
+        return resolved
+
+    @staticmethod
+    def _generate_project_report(
+        compiled_dir: Path,
+        outdir: Path,
+        run_results: list[RunExecutionResult],
+    ) -> list[Path]:
+        """Generate the project report artifact declared by a project atom."""
+        from fnirs_flow.exporters.reportlets import generate_project_report
+
+        risks: list[dict[str, Any]] = []
+        risk_path = compiled_dir / "risk_register.json"
+        if risk_path.is_file():
+            payload = json.loads(risk_path.read_text(encoding="utf-8"))
+            if isinstance(payload, dict) and isinstance(payload.get("risks"), list):
+                risks = [item for item in payload["risks"] if isinstance(item, dict)]
+        reports_dir = outdir / "derivatives" / "reports"
+        markdown_path = generate_project_report(
+            [result.model_dump(mode="json") for result in run_results],
+            risks,
+            reports_dir,
+        )
+        return [markdown_path, reports_dir / "project_report.json"]
 
     @staticmethod
     def _extract_group_config(plan: dict[str, Any], dag: dict[str, Any]) -> dict[str, Any]:

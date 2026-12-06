@@ -39,7 +39,14 @@ class BuiltinOperationHandler(OperationHandler):
         filepath = context.parameters.get("filepath") or context.parameters.get("path") or context.raw
         if filepath is None:
             raise ValueError("read_run requires 'filepath' or 'path'")
-        return context.adapter.read_run(filepath)
+        recording_index = context.parameters.get("recording_index")
+        if recording_index is None:
+            return context.adapter.read_run(filepath)
+        import inspect
+
+        if "recording_index" not in inspect.signature(context.adapter.read_run).parameters:
+            raise ValueError(f"{type(context.adapter).__name__}.read_run does not support recording_index")
+        return context.adapter.read_run(filepath, recording_index=recording_index)
 
     @staticmethod
     def _execute_optical_density(context: OperationContext) -> Any:

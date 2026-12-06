@@ -9,6 +9,7 @@ but are discouraged for new code.
 
 from __future__ import annotations
 
+from fnirs_flow.flow.atoms import MethodAtomOrigin
 from fnirs_flow.registry import methodatom_library
 from fnirs_flow.registry.node_library import MethodAtomLibrary, MethodAtomTemplate
 
@@ -51,6 +52,16 @@ def _merge_compatible_operation_templates(
             continue
         canonical = consolidated[canonical_index]
         if canonical.backend_binding is not None:
+            consolidated.append(template)
+            continue
+        # Local (user-created/imported) atoms are never folded into a built-in
+        # template with the same operation: the local ID, implementation and
+        # provenance must remain selectable, and one source must not silently
+        # shadow the other.
+        if template.origin in {MethodAtomOrigin.USER_CREATED, MethodAtomOrigin.IMPORTED} or canonical.origin in {
+            MethodAtomOrigin.USER_CREATED,
+            MethodAtomOrigin.IMPORTED,
+        }:
             consolidated.append(template)
             continue
         # Different port contracts or executable defaults are distinct atoms,

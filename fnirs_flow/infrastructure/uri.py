@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
+
+from fnirs_flow.infrastructure.filesystem import atomic_write_text
+
+logger = logging.getLogger(__name__)
 
 _SUPPORTED_SCHEMES = {"project", "external-data"}
 _DATASET_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -142,17 +147,30 @@ class URIBindingStore:
 
     def _load(self) -> None:
         try:
-            data = json.loads(self._bindings_file.read_text(encoding="utf-8"))
-            bindings = data.get("bindings", {})
-            self._bindings = {str(k): str(v) for k, v in bindings.items()} if isinstance(bindings, dict) else {}
-        except (FileNotFoundError, json.JSONDecodeError, OSError):
-            self._bindings = {}
+            raw = self._bindings_file.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            logger.warning("Cannot read URI bindings from %s: %s", self._bindings_file, exc)
+            return
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            logger.warning("Ignoring corrupt URI bindings file %s: %s", self._bindings_file, exc)
+            return
+        if not isinstance(data, dict):
+            logger.warning("Ignoring URI bindings file with a non-object root: %s", self._bindings_file)
+            return
+        bindings = data.get("bindings", {})
+        if not isinstance(bindings, dict):
+            logger.warning("Ignoring URI bindings file with a non-object 'bindings' value: %s", self._bindings_file)
+            return
+        self._bindings = {str(key): str(value) for key, value in bindings.items()}
 
     def _save(self) -> None:
-        self._project_dir.mkdir(parents=True, exist_ok=True)
-        self._bindings_file.write_text(
+        atomic_write_text(
+            self._bindings_file,
             json.dumps({"version": "1.0.0", "bindings": self._bindings}, indent=2),
-            encoding="utf-8",
         )
 
     def bind(self, dataset_id: str, local_path: Path) -> None:

@@ -224,3 +224,19 @@ def test_execute_api_returns_202_and_exposes_attempt(monkeypatch, tmp_path):
     listed = client.get(f"/api/projects/{project.id}/attempts")
     assert [item["attempt_id"] for item in listed.json()] == [attempt_id]
     manager.shutdown()
+
+
+def test_failed_job_persist_does_not_leave_queued_job(tmp_path, monkeypatch):
+    store = ProjectStore(tmp_path)
+    project = store.create("Job persist failure")
+    manager = ExecutionJobManager(store, runner=lambda *_args, **_kwargs: None)
+
+    def fail_persist(job):
+        raise OSError("simulated persistence failure")
+
+    monkeypatch.setattr(manager, "_persist", fail_persist)
+    with pytest.raises(OSError, match="simulated"):
+        manager.create(project.id)
+
+    assert manager.list(project.id) == []
+    manager.shutdown(wait=True)

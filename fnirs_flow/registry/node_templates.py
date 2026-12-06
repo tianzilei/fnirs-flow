@@ -643,6 +643,24 @@ EVENT_EXTRACTION = MethodAtomTemplate(
     tags=["design", "events"],
 )
 
+EVENT_RECONSTRUCTION = MethodAtomTemplate(
+    template_id="event_reconstruction",
+    name="Event Reconstruction",
+    category=MethodAtomCategory.DESIGN,
+    atom_type="event_reconstruction",
+    operation="event_reconstruction",
+    description="Reconstruct events from behavioral sensors or manual coding",
+    default_config={
+        "method": "threshold",
+        "sensors": ["accelerometer"],
+    },
+    ports=[
+        AtomPort(name="raw_data", direction="in", schema="RawData"),
+        AtomPort(name="events", direction="out", schema="EventData"),
+    ],
+    tags=["design", "events", "real_world"],
+)
+
 DESIGN_MATRIX = MethodAtomTemplate(
     template_id="design_matrix",
     name="Design Matrix",
@@ -1388,7 +1406,10 @@ ML_MODEL = MethodAtomTemplate(
     },
     ports=[
         AtomPort(name="features", direction="in", schema="FeatureMatrix"),
-        AtomPort(name="labels", direction="in", schema="LabelVector"),
+        # Labels come from group-scope participant metadata
+        # (participant_label_projection), not from the run-scope preprocessing
+        # chain, so a single-run draft can keep the input unwired.
+        AtomPort(name="labels", direction="in", schema="LabelVector", required=False),
         AtomPort(name="ml_results", direction="out", schema="MLResults"),
     ],
     tags=["analysis", "ml"],
@@ -1768,7 +1789,7 @@ COMBAT_HARMONIZATION = MethodAtomTemplate(
     template_id="combat_harmonization",
     name="ComBat Harmonization",
     category=MethodAtomCategory.PREPROCESSING,
-    atom_type="short_channel_regression",
+    atom_type="multi_site_harmonization",
     operation="combat_harmonization",
     default_execution_scope="group",
     description="ComBat harmonization to remove site effects while preserving biological signals",

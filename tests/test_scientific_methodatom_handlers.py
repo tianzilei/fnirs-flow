@@ -32,7 +32,22 @@ def test_every_methodatom_has_a_registered_handler():
     # Advanced Cedalion/DOT atoms intentionally remain unverified until
     # representative segmentation/mesh inputs are available. Their adapter
     # method binding is checked separately by the Cedalion contract suite.
-    assert all(backend == "cedalion" for _, _, backend in missing)
+    # The remaining missing handlers are operations whose previous generic
+    # implementations were misleading; they intentionally fail the compile gate
+    # until a correct implementation exists.
+    unimplemented_run_operations = {
+        "alff_falff",
+        "artifact_detection",
+        "block_average",
+        "cluster_permutation_test",
+        "mixed_anova",
+        "post_hoc_games_howell",
+        "repeated_measures_anova",
+        "spatiotemporal_cluster_test",
+        "two_way_anova",
+        "mara",
+    }
+    assert unimplemented_run_operations <= {operation for _, operation, backend in missing if backend != "cedalion"}
 
 
 @pytest.mark.parametrize(

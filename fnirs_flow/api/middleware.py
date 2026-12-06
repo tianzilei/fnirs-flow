@@ -5,7 +5,7 @@ from __future__ import annotations
 import hmac
 import ipaddress
 from collections.abc import Awaitable, Callable
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -26,16 +26,32 @@ CallNext = Callable[[Request], Awaitable[Response]]
 
 
 def is_loopback_host(host: str | None) -> bool:
-    """Return whether a client host is local, including the test client."""
+    """Return whether a host name or address is local.
+
+    ``None`` is not trusted: a UDS deployment can report ``request.client is
+    None`` even when the request came through a reverse proxy. Callers must
+    treat it as remote.
+    """
     if not host:
-        return True
+        return False
     normalized = host.strip().lower()
-    if normalized in {"localhost", "testclient"} or normalized.endswith(".localhost"):
+    if normalized in {"localhost", "testclient", "testserver"} or normalized.endswith(".localhost"):
         return True
     try:
         return ipaddress.ip_address(normalized).is_loopback
     except ValueError:
         return False
+
+
+def _host_header_name(value: str | None) -> str | None:
+    """Extract a hostname from a Host header, including bracketed IPv6."""
+    if not value:
+        return None
+    try:
+        parsed = urlsplit(f"//{value}")
+        return parsed.hostname
+    except ValueError:
+        return None
 
 
 def validate_cors_origin(origin: str) -> bool:
@@ -120,8 +136,13 @@ class LocalOnlyWithoutAPIKeyMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: CallNext) -> Response:
         if self.api_key or request.url.path in PUBLIC_PATHS:
             return await call_next(request)
-        host = request.client.host if request.client else None
-        if not is_loopback_host(host):
+        client_host = request.client.host if request.client else None
+        host_header = _host_header_name(request.headers.get("host"))
+        # Both checks are required. A loopback peer is not enough when a
+        # browser reaches 127.0.0.1 through DNS rebinding (Host: evil.com);
+        # a loopback Host is not enough when a reverse proxy forwards a remote
+        # peer with client=None.
+        if client_host is None or not is_loopback_host(host_header) or not is_loopback_host(client_host):
             return JSONResponse(
                 status_code=403,
                 content={

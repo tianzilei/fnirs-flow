@@ -107,8 +107,11 @@ class TestComBatDiagnostics:
         return {"subject_session_runs": runs}
 
     def test_preflight_passes_with_valid_data(self):
-        runs = [{"subject": f"sub-{i:02d}", "site": "site_A", "group": "control"} for i in range(10)] + [
-            {"subject": f"sub-{i + 10:02d}", "site": "site_B", "group": "patient"} for i in range(10)
+        runs = [
+            {"subject": f"sub-{i:02d}", "site": "site_A", "group": "control", "age": 30, "sex": "F"} for i in range(10)
+        ] + [
+            {"subject": f"sub-{i + 10:02d}", "site": "site_B", "group": "patient", "age": 31, "sex": "M"}
+            for i in range(10)
         ]
         manifest = self._make_manifest(runs)
         result = validate_combat_preflight(
@@ -148,10 +151,10 @@ class TestComBatDiagnostics:
 
     def test_preflight_detects_confounding(self):
         runs = [
-            {"subject": "sub-01", "site": "site_A", "group": "control"},
-            {"subject": "sub-02", "site": "site_A", "group": "control"},
-            {"subject": "sub-03", "site": "site_B", "group": "patient"},
-            {"subject": "sub-04", "site": "site_B", "group": "patient"},
+            {"subject": "sub-01", "site": "site_A", "group": "control", "age": 30},
+            {"subject": "sub-02", "site": "site_A", "group": "control", "age": 31},
+            {"subject": "sub-03", "site": "site_B", "group": "patient", "age": 32},
+            {"subject": "sub-04", "site": "site_B", "group": "patient", "age": 33},
         ]
         manifest = self._make_manifest(runs)
         result = validate_combat_preflight(
@@ -163,7 +166,7 @@ class TestComBatDiagnostics:
 
     def test_output_manifest(self):
         preflight = ComBatPreflightResult(
-            site_summary={"n_sites": 2, "total_runs": 20},
+            site_summary={"n_sites": 2, "total_runs": 20, "total_subjects": 10},
             covariate_summary={"declared_covariates": ["age", "sex"]},
         )
         manifest = generate_combat_output_manifest(
@@ -171,5 +174,6 @@ class TestComBatDiagnostics:
             harmonization_params={"method": "neuroCombat"},
         )
         assert manifest.input_site_count == 2
-        assert manifest.input_subject_count == 20
+        assert manifest.input_subject_count == 10
+        assert manifest.input_run_count == 20
         assert "age" in manifest.covariates_preserved

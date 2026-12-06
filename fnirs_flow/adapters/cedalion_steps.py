@@ -41,27 +41,37 @@ def _decomposition_matrix(value: Any) -> Any:
 def read_snirf(filepath: str, recording_index: int | None = None) -> Any:
     """Read a SNIRF file using Cedalion.
 
+    Args:
+        filepath: Path to the SNIRF file.
+        recording_index: Zero-based index of the recording to read.  Required
+            to be explicit when the file contains multiple recordings.  A
+            negative index is rejected instead of silently selecting from the
+            end of the list.
+
     Returns:
         Cedalion Recording object
     """
+    if recording_index is not None:
+        if isinstance(recording_index, bool) or not isinstance(recording_index, int):
+            raise ValueError("recording_index must be a non-negative integer or None")
+        if recording_index < 0:
+            raise ValueError("recording_index must be a non-negative integer or None")
     try:
         import cedalion.io
 
         recordings = cedalion.io.read_snirf(filepath)
-        if recording_index is None:
-            if len(recordings) != 1:
-                raise ValueError(f"SNIRF file contains {len(recordings)} recordings; set recording_index explicitly")
-            recording_index = 0
-        try:
-            return recordings[recording_index]
-        except IndexError as exc:
-            raise IndexError(
-                f"recording_index={recording_index} is out of range for {len(recordings)} recordings"
-            ) from exc
     except ImportError:
         raise ImportError("Cedalion is required. Install with: pip install cedalion") from None
     except Exception as e:
         raise RuntimeError(f"Failed to read SNIRF file: {e}") from e
+    if recording_index is None:
+        if len(recordings) != 1:
+            raise ValueError(f"SNIRF file contains {len(recordings)} recordings; set recording_index explicitly")
+        recording_index = 0
+    try:
+        return recordings[recording_index]
+    except IndexError as exc:
+        raise IndexError(f"recording_index={recording_index} is out of range for {len(recordings)} recordings") from exc
 
 
 def intensity_to_od(

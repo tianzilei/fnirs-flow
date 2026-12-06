@@ -327,8 +327,18 @@ def _verify_declared_manifest(zf: zipfile.ZipFile, names: set[str]) -> None:
             raise ValueError(f"Checksum mismatch for {member}")
 
 
-def _validate_zip_for_import(package_path: Path, zf: zipfile.ZipFile, extract_dir: Path) -> list[zipfile.ZipInfo]:
-    validate_archive_size(zf, package_path.stat().st_size)
+def _validate_zip_for_import(
+    package_path: Path,
+    zf: zipfile.ZipFile,
+    extract_dir: Path,
+    *,
+    allow_large_package: bool = False,
+) -> list[zipfile.ZipInfo]:
+    validate_archive_size(
+        zf,
+        package_path.stat().st_size,
+        allow_large_package=allow_large_package,
+    )
     infos = zf.infolist()
     names = [info.filename for info in infos]
     file_infos: list[zipfile.ZipInfo] = []
@@ -371,6 +381,7 @@ def import_package(
     data_root: str | Path | None = None,
     project_layout: bool = False,
     persist_binding: bool = True,
+    allow_large_package: bool = False,
 ) -> dict[str, Any]:
     """Import a .fnirsflow.zip package without exposing partial results.
 
@@ -378,6 +389,11 @@ def import_package(
     sibling directory. The destination is replaced atomically (or merged into
     when it already exists) only after the whole import succeeds, and the
     staging directory is removed on failure.
+
+    The package manifest is untrusted input: its self-declared ``size_policy``
+    cannot raise the local 10 MiB import limit. Pass ``allow_large_package=True``
+    only for a package whose provenance is verified (for example one exported by
+    this project with explicit larger limits).
     """
     target = Path(outdir)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -392,6 +408,7 @@ def import_package(
             data_root,
             project_layout,
             persist_binding,
+            allow_large_package=allow_large_package,
         )
         if target.exists():
             shutil.copytree(staging, target, dirs_exist_ok=True, ignore=macos_metadata_ignore)
@@ -411,6 +428,8 @@ def _import_package_into(
     data_root: str | Path | None = None,
     project_layout: bool = False,
     persist_binding: bool = True,
+    *,
+    allow_large_package: bool = False,
 ) -> dict[str, Any]:
     """Import a .fnirsflow.zip package.
 
@@ -419,6 +438,8 @@ def _import_package_into(
         outdir: Directory to extract contents to
         relink_data: Whether to relink data paths
         data_root: New data root path for relinking
+        allow_large_package: Honor a manifest-declared size policy larger than
+            the local defaults. Only enable for trusted package sources.
 
     Returns:
         Dict with import results
@@ -440,7 +461,12 @@ def _import_package_into(
     extracted_files: list[str] = []
 
     with zipfile.ZipFile(package_path, "r") as zf:
-        file_infos = _validate_zip_for_import(package_path, zf, extract_dir)
+        file_infos = _validate_zip_for_import(
+            package_path,
+            zf,
+            extract_dir,
+            allow_large_package=allow_large_package,
+        )
         extracted_files = _extract_validated_members(zf, file_infos, extract_dir)
 
     manifest_path = extract_dir / "data_manifest.json"

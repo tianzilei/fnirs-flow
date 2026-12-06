@@ -572,6 +572,7 @@ class MneNirsAdapter:
             cv_threshold=cv_threshold,
             snr_threshold=snr_threshold,
             sci_threshold=sci_threshold,
+            fs=float(raw.info["sfreq"]),
         )
 
         finite_sci = sci_values[np.isfinite(sci_values)]

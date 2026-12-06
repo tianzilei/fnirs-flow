@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -149,7 +151,12 @@ async def list_package_profiles_endpoint() -> list[dict[str, Any]]:
 
 
 @router.post("/api/projects/{project_id}/import-package")
-async def import_package_endpoint(project_id: str, package_path: str, data_root: str | None = None) -> Any:
+async def import_package_endpoint(
+    project_id: str,
+    package_path: str,
+    data_root: str | None = None,
+    allow_large_package: bool = False,
+) -> Any:
     from fnirs_flow.exporters.package_importer import import_package as do_import
 
     store = _store()
@@ -165,6 +172,7 @@ async def import_package_endpoint(project_id: str, package_path: str, data_root:
             data_root=data_root,
             project_layout=True,
             persist_binding=False,
+            allow_large_package=allow_large_package,
         )
         imported_flow = load_flow_from_compiled_package(outdir / "compiled")
         if data_root is not None:
@@ -191,22 +199,33 @@ async def fork_project_endpoint(project_id: str, fork_name: str = "") -> dict[st
     from fnirs_flow.exporters.package_importer import fork_package
 
     store = _store()
+    if store.get(project_id) is None:
+        raise HTTPException(status_code=404, detail="Project not found")
     source_dir = store.get_output_dir(project_id)
+    if not (source_dir / "compiled" / "plan.json").is_file():
+        raise HTTPException(status_code=409, detail="Compile the source project before forking")
+    proj = None
     try:
-        proj = store.create(fork_name or f"{project_id}_fork", f"Forked from {project_id}")
-        fork_dir = store.get_output_dir(proj.id)
-        result = fork_package(str(source_dir), str(fork_dir), unfork=True)
-        store.update_flow(proj.id, load_flow_from_compiled_package(fork_dir / "compiled"))
-        return {"fork_project_id": proj.id, **result}
+        with tempfile.TemporaryDirectory(prefix="fnirs-fork-") as temporary:
+            staging = Path(temporary) / "fork"
+            result = fork_package(str(source_dir), str(staging), unfork=True)
+            imported_flow = load_flow_from_compiled_package(staging / "compiled")
+            proj = store.create(fork_name or f"{project_id}_fork", f"Forked from {project_id}")
+            fork_dir = store.get_output_dir(proj.id)
+            shutil.copytree(staging, fork_dir, dirs_exist_ok=True)
+            store.update_flow(proj.id, imported_flow)
+            result["fork_dir"] = str(fork_dir)
+            return {"fork_project_id": proj.id, **result}
     except (ValueError, KeyError) as exc:
+        if proj is not None:
+            store.discard_project(proj.id)
         logger.warning("Fork validation error: %s", exc)
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except OSError as exc:
+        if proj is not None:
+            store.discard_project(proj.id)
         logger.error("Fork IO error: %s", exc)
         raise HTTPException(status_code=500, detail="File system error during fork") from exc
-    except Exception as exc:
-        logger.exception("Unexpected error during fork")
-        raise HTTPException(status_code=500, detail="Fork failed due to an internal error") from exc
 
 
 @router.post("/api/projects/{project_id}/trust-atom/{atom_id}")

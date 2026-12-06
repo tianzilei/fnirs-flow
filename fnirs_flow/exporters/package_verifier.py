@@ -35,12 +35,19 @@ class VerificationResult(BaseModel):
     schema_version: str = ""
 
 
-def verify_package(package_path: str | Path, expected_profile: str | None = None) -> VerificationResult:
+def verify_package(
+    package_path: str | Path,
+    expected_profile: str | None = None,
+    *,
+    allow_large_package: bool = False,
+) -> VerificationResult:
     """Verify a .fnirsflow.zip package.
 
     Args:
         package_path: Path to the .fnirsflow.zip file
         expected_profile: Expected package profile (optional)
+        allow_large_package: Honor a manifest-declared size policy larger than
+            the local defaults. Only enable for trusted package sources.
 
     Returns:
         VerificationResult with verification details
@@ -66,7 +73,11 @@ def verify_package(package_path: str | Path, expected_profile: str | None = None
     try:
         with zipfile.ZipFile(package_path, "r") as zf:
             try:
-                validate_archive_size(zf, package_path.stat().st_size)
+                validate_archive_size(
+                    zf,
+                    package_path.stat().st_size,
+                    allow_large_package=allow_large_package,
+                )
             except ValueError as exc:
                 result.valid = False
                 result.errors.append(str(exc))
@@ -233,9 +244,18 @@ def _compute_file_hash(zf: zipfile.ZipFile, file_path: str) -> str:
         return ""
 
 
-def verify_and_print(package_path: str | Path, expected_profile: str | None = None) -> int:
+def verify_and_print(
+    package_path: str | Path,
+    expected_profile: str | None = None,
+    *,
+    allow_large_package: bool = False,
+) -> int:
     """Verify a package and print results. Returns 0 if valid, 1 otherwise."""
-    result = verify_package(package_path, expected_profile)
+    result = verify_package(
+        package_path,
+        expected_profile,
+        allow_large_package=allow_large_package,
+    )
 
     def ascii_text(value: object) -> str:
         return str(value).encode("ascii", errors="backslashreplace").decode("ascii")

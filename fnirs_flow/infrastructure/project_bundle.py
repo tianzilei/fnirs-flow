@@ -134,6 +134,32 @@ class ProjectBundleManager:
             if portable != payload:
                 path.write_text(json.dumps(portable, indent=2), encoding="utf-8")
 
+    @staticmethod
+    def _validated_header_metadata(manifest: dict[str, Any], project_id: str) -> dict[str, Any]:
+        """Validate the bounded project list metadata loaded from a bundle header."""
+        project_metadata = manifest.get("project_metadata", {})
+        if not isinstance(project_metadata, dict):
+            raise ProjectBundleError("Bundle project.json must be a JSON object")
+        revision = manifest.get("revision", 0)
+        if type(revision) is not int or revision < 0:
+            raise ProjectBundleError("Bundle revision must be a non-negative integer")
+        metadata = {
+            "id": project_metadata.get("id", manifest.get("project_id", project_id)),
+            "name": project_metadata.get("name", project_id),
+            "description": project_metadata.get("description", ""),
+            "revision": revision,
+            "integrity_status": "unknown",
+            "last_verified_at": None,
+            "verification_scope": "header",
+        }
+        if not isinstance(metadata["id"], str) or not isinstance(metadata["name"], str):
+            raise ProjectBundleError("Bundle project id and name must be strings")
+        if not isinstance(metadata["description"], str):
+            raise ProjectBundleError("Bundle project description must be a string")
+        if metadata["id"] != project_id:
+            raise ProjectBundleError(f"Bundle name/project id mismatch: {project_id!r} contains {metadata['id']!r}")
+        return metadata
+
     def read_bundle_header(self, bundle_path: Path) -> dict[str, Any]:
         """Read bounded project-list metadata without verifying or extracting payload files."""
         try:
@@ -154,6 +180,8 @@ class ProjectBundleManager:
                 if manifest_info.file_size > MAX_BUNDLE_MANIFEST_BYTES:
                     raise ProjectBundleError("Bundle manifest exceeds the header size limit")
                 manifest: dict[str, Any] = json.loads(archive.read(manifest_info))
+                if not isinstance(manifest, dict):
+                    raise ProjectBundleError("Bundle manifest must be a JSON object")
 
                 if "project.json" in names:
                     project_info = archive.getinfo("project.json")
@@ -182,32 +210,21 @@ class ProjectBundleManager:
             try:
                 if lazy:
                     # Lazy mode: only read header, don't extract
-                    manifest = self.read_bundle_header(bundle)
-                    project_metadata = manifest.get("project_metadata", {})
-                    metadata = {
-                        "id": project_metadata.get("id", manifest.get("project_id", project_id)),
-                        "name": project_metadata.get("name", project_id),
-                        "description": project_metadata.get("description", ""),
-                        "revision": manifest.get("revision", 0),
-                        "integrity_status": "unknown",
-                        "last_verified_at": None,
-                        "verification_scope": "header",
-                    }
-                    if metadata["id"] != project_id:
-                        raise ProjectBundleError(
-                            f"Bundle name/project id mismatch: {bundle.name} contains {metadata['id']!r}"
-                        )
+                    metadata = self._validated_header_metadata(self.read_bundle_header(bundle), project_id)
                 else:
                     # Full mode: extract and verify
                     self.extract_verified(project_id)
                     metadata_path = self.workspace_path(project_id) / "project.json"
-                    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-                    if metadata.get("id") != project_id:
+                    loaded = json.loads(metadata_path.read_text(encoding="utf-8"))
+                    if not isinstance(loaded, dict):
+                        raise ProjectBundleError("Bundle project.json must be a JSON object")
+                    if loaded.get("id") != project_id:
                         raise ProjectBundleError(
-                            f"Bundle name/project id mismatch: {bundle.name} contains {metadata.get('id')!r}"
+                            f"Bundle name/project id mismatch: {bundle.name} contains {loaded.get('id')!r}"
                         )
+                    metadata = loaded
                     metadata["integrity_status"] = "verified"
-            except (ProjectBundleError, json.JSONDecodeError, OSError) as exc:
+            except (ProjectBundleError, json.JSONDecodeError, OSError, TypeError, AttributeError, ValueError) as exc:
                 logger.warning("Corrupt editable project '%s': %s", bundle.name, exc)
                 # Include corrupt projects in the list with failed integrity status
                 metadata = {
@@ -244,6 +261,14 @@ class ProjectBundleManager:
             except ProjectBundleError:
                 self._retain_corrupt(project_id, bundle)
                 previous_manifest = {"revision": self._highest_retained_revision(project_id)}
+        blockers = self._legacy_upgrade_blockers(workspace, previous_manifest)
+        if blockers:
+            sample = ", ".join(blockers[:10])
+            suffix = "" if len(blockers) <= 10 else f" (+{len(blockers) - 10} more)"
+            raise ProjectBundleError(
+                "Bundle schema 1.0.0 contains files that the 1.1.0 format cannot preserve: "
+                f"{sample}{suffix}. Export a new package or relocate these files before saving."
+            )
         revision = int(previous_manifest.get("revision", 0)) + 1
         saved_at = datetime.now(timezone.utc).isoformat()
         temp_fd, temp_name = tempfile.mkstemp(
@@ -572,6 +597,14 @@ class ProjectBundleManager:
                 self._retain_corrupt(project_id, bundle)
                 previous_manifest = {"revision": self._highest_retained_revision(project_id)}
 
+        blockers = self._legacy_upgrade_blockers(staging_dir, previous_manifest)
+        if blockers:
+            sample = ", ".join(blockers[:10])
+            suffix = "" if len(blockers) <= 10 else f" (+{len(blockers) - 10} more)"
+            raise ProjectBundleError(
+                "Bundle schema 1.0.0 contains files that the 1.1.0 format cannot preserve: "
+                f"{sample}{suffix}. Export a new package or relocate these files before saving."
+            )
         revision = int(previous_manifest.get("revision", 0)) + 1
         saved_at = datetime.now(timezone.utc).isoformat()
 
@@ -709,6 +742,21 @@ class ProjectBundleManager:
             except ValueError:
                 continue
         return max(revisions, default=0)
+
+    def _legacy_upgrade_blockers(self, root: Path, previous_manifest: dict[str, Any]) -> list[str]:
+        """Return files that a 1.0.0 bundle would silently lose on a 1.1.0 save."""
+        if previous_manifest.get("schema_version") != "1.0.0":
+            return []
+        blockers: list[str] = []
+        for path in sorted(root.rglob("*")):
+            if not path.is_file() or is_macos_metadata_path(path.relative_to(root)):
+                continue
+            relative = PurePosixPath(path.relative_to(root).as_posix())
+            if relative == PurePosixPath("project.json"):
+                continue
+            if not is_trackable_bundle_path(relative):
+                blockers.append(relative.as_posix())
+        return blockers
 
     @staticmethod
     def _iter_bundle_files(workspace: Path):

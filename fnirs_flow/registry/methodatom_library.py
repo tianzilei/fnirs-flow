@@ -186,11 +186,26 @@ def _default_config(row: dict[str, str]) -> dict[str, Any]:
 def load_literature_method_atom_templates(
     csv_path: str | Path = METHOD_ATOMS_CSV,
     evidence_links_path: str | Path = ATOM_EVIDENCE_LINKS_CSV,
+    *,
+    allow_missing: bool = False,
 ) -> list[MethodAtomTemplate]:
-    """Load synthesized MethodAtom records as built-in template definitions."""
+    """Load synthesized MethodAtom records as built-in template definitions.
+
+    The bundled CSV is a required package resource. A missing file raises
+    ``FileNotFoundError`` instead of silently returning an empty library (which
+    would make the whole literature-derived MethodAtom surface disappear).
+    Callers that deliberately use an optional external library must pass
+    ``allow_missing=True``.
+    """
     path = Path(csv_path)
     if not path.exists():
-        return []
+        if allow_missing:
+            return []
+        raise FileNotFoundError(
+            f"Required MethodAtom library not found: {path}. "
+            "Reinstall fnirs-flow or restore the packaged method_atoms.csv; "
+            "pass allow_missing=True only for an optional external library."
+        )
 
     evidence_refs_by_atom = _load_evidence_link_refs(evidence_links_path)
     templates: list[MethodAtomTemplate] = []

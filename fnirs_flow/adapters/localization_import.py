@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import math
+import os
 import re
+import tempfile
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -128,12 +131,9 @@ def import_projection_coordinate_csv(
 
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
-    safe_stem = _safe_stem(coordinate_set)
-    csv_path = output_path / f"{safe_stem}_projected_mni_channels.csv"
-    json_path = output_path / f"{safe_stem}_projected_mni_channels.json"
-    manifest_path = output_path / f"{safe_stem}_projection_import_manifest.json"
+    csv_path, json_path, manifest_path = _claim_output_paths(output_path, coordinate_set, source)
 
-    _write_rows(csv_path, normalized_rows)
+    _atomic_write_rows(csv_path, normalized_rows)
     point_type_counts = dict(Counter(str(row["point_type"]) for row in normalized_rows))
     manifest = {
         "type": "ProjectedMNIChannels",
@@ -163,11 +163,11 @@ def import_projection_coordinate_csv(
             "manifest": str(manifest_path),
         },
     }
-    json_path.write_text(
+    _atomic_write_text(
+        json_path,
         json.dumps({**manifest, "rows": normalized_rows}, indent=2, ensure_ascii=False),
-        encoding="utf-8",
     )
-    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
+    _atomic_write_text(manifest_path, json.dumps(manifest, indent=2, ensure_ascii=False))
 
     warnings = []
     if skipped_missing_mni:
@@ -388,12 +388,78 @@ def _infer_point_type(row: dict[str, str], label: str) -> str:
     return "optode"
 
 
-def _write_rows(path: Path, rows: list[dict[str, Any]]) -> None:
+def _artifact_paths(output_path: Path, stem: str) -> tuple[Path, Path, Path]:
+    return (
+        output_path / f"{stem}_projected_mni_channels.csv",
+        output_path / f"{stem}_projected_mni_channels.json",
+        output_path / f"{stem}_projection_import_manifest.json",
+    )
+
+
+def _claim_output_paths(output_path: Path, coordinate_set: str, source: Path) -> tuple[Path, Path, Path]:
+    """Return output paths that cannot silently overwrite another source.
+
+    Downstream group runs share one ``derivatives/localization`` directory and
+    often pass the same ``group_id``/``coordinate_set_id`` for every subject.
+    The first import keeps the historical names; a later import that would
+    collide is disambiguated with the source file stem and a content digest.
+    If even that name exists, the import fails instead of overwriting.
+    """
+    stem = _safe_stem(coordinate_set)
+    paths = _artifact_paths(output_path, stem)
+    if not any(path.exists() for path in paths):
+        return paths
+
+    digest = _file_digest(source)[:8]
+    stem = _safe_stem(f"{stem}_{source.stem}_{digest}")
+    paths = _artifact_paths(output_path, stem)
+    if any(path.exists() for path in paths):
+        raise FileExistsError(
+            "LOCALIZATION_OUTPUT_CONFLICT: refusing to overwrite existing projection artifacts "
+            f"for coordinate set {coordinate_set!r}: {paths[0]}. Set a unique coordinate_set_id "
+            "or remove the stale artifacts."
+        )
+    return paths
+
+
+def _file_digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Write text to a temporary file in the same directory, then replace."""
+    descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            stream.write(text)
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def _atomic_write_rows(path: Path, rows: list[dict[str, Any]]) -> None:
     fieldnames = list(dict.fromkeys(key for row in rows for key in row))
-    with path.open("w", newline="", encoding="utf-8") as stream:
-        writer = csv.DictWriter(stream, fieldnames=fieldnames)
-        writer.writeheader()
-        writer.writerows(rows)
+    descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "w", newline="", encoding="utf-8") as stream:
+            writer = csv.DictWriter(stream, fieldnames=fieldnames)
+            writer.writeheader()
+            writer.writerows(rows)
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
 
 
 def _safe_stem(value: str) -> str:

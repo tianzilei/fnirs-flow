@@ -661,7 +661,9 @@ def export_package(
 
     try:
         with zipfile.ZipFile(package_path, "r") as zf:
-            validate_archive_size(zf, package_path.stat().st_size)
+            # The exporter owns these limits: they come from explicit CLI/API
+            # arguments, not from an archive received from another source.
+            validate_archive_size(zf, package_path.stat().st_size, trusted=True)
     except ValueError:
         package_path.unlink(missing_ok=True)
         raise
