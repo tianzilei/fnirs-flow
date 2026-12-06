@@ -150,11 +150,43 @@ class CrossProcessLock:
                 return holder
             except FileExistsError:
                 if self._is_stale():
-                    try:
-                        self._lock_path.unlink()
-                    except FileNotFoundError:
-                        pass
+                    self._take_over_stale()
                 time.sleep(min(0.2, max(0, deadline - time.monotonic())))
+
+    def _take_over_stale(self) -> bool:
+        """Remove a stale lock without deleting one that was just refreshed.
+
+        The rename is atomic; re-reading the renamed file's mtime detects a
+        heartbeat that landed between the staleness check and the takeover,
+        in which case the lock is restored instead of being dropped.
+        """
+        quarantine = self._lock_path.with_name(
+            f".{self._lock_path.name}.stale-{uuid.uuid4().hex[:12]}"
+        )
+        try:
+            os.replace(self._lock_path, quarantine)
+        except (FileNotFoundError, OSError):
+            return False
+        try:
+            refreshed = (time.time() - quarantine.stat().st_mtime) <= _STALE_TIMEOUT
+        except FileNotFoundError:
+            return False
+        if refreshed:
+            try:
+                os.link(quarantine, self._lock_path)
+            except FileExistsError:
+                pass  # a new holder already claimed the path
+            except OSError:
+                if not self._lock_path.exists():
+                    try:
+                        os.replace(quarantine, self._lock_path)
+                    except OSError:
+                        pass
+            finally:
+                quarantine.unlink(missing_ok=True)
+            return False
+        quarantine.unlink(missing_ok=True)
+        return True
 
     def release(self) -> None:
         """Release the cross-process lock only if this holder still owns it.
