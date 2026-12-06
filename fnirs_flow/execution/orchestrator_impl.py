@@ -366,12 +366,32 @@ class ExecutionService:
             concurrency=concurrency.as_dict(),
         )
 
-        # Generate group summary across subjects
-        group_path = self.group_executor.generate_summary(
-            run_results,
-            outdir,
-            group_config=type(self)._extract_group_config(plan_data, dag),
-        )
+        # Generate group summary across subjects. A blocked design/GLM is a
+        # failed attempt, not a silent success with a blocked JSON sidecar.
+        try:
+            group_path = self.group_executor.generate_summary(
+                run_results,
+                outdir,
+                group_config=type(self)._extract_group_config(plan_data, dag),
+            )
+        except Exception as exc:
+            from fnirs_flow.execution.group_executor import GroupDesignBlockedError
+
+            if not isinstance(exc, GroupDesignBlockedError):
+                raise
+            result.run_results.append(
+                RunExecutionResult(
+                    run_id="group",
+                    status="failed",
+                    failed_error_code="GROUP_DESIGN_BLOCKED",
+                    failed_error=str(exc),
+                    started_at=datetime.now(timezone.utc).isoformat(),
+                    completed_at=datetime.now(timezone.utc).isoformat(),
+                )
+            )
+            result.failed_runs += 1
+            result.failure_ids.append("group_design_blocked")
+            group_path = None
         if group_path:
             result.reports.append(str(group_path))
         group_artifacts = self._collect_group_result_artifacts(outdir)

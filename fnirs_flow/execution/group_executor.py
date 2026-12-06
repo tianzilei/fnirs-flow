@@ -36,6 +36,15 @@ class GroupExecutionHost(Protocol):
     ) -> dict[str, Any]: ...
 
 
+class GroupDesignBlockedError(RuntimeError):
+    """Raised when a group design or GLM cannot be built for the attempt."""
+
+    def __init__(self, stage: str, reason: str) -> None:
+        super().__init__(f"{stage}: {reason}")
+        self.stage = stage
+        self.reason = reason
+
+
 class GroupExecutor:
     """Own group-scope operations, design, GLM, contrasts and summaries."""
 
@@ -619,7 +628,7 @@ class GroupExecutor:
                 json.dumps({"status": "blocked", "error": str(exc)}, indent=2),
                 encoding="utf-8",
             )
-            return
+            raise GroupDesignBlockedError("group_design", str(exc)) from exc
         with (group_dir / "group_design_matrix.csv").open("w", newline="", encoding="utf-8") as stream:
             writer = csv.DictWriter(stream, fieldnames=design.column_names)
             writer.writeheader()
@@ -674,7 +683,7 @@ class GroupExecutor:
                 json.dumps({"status": "blocked", "error": str(exc)}, indent=2),
                 encoding="utf-8",
             )
-            return
+            raise GroupDesignBlockedError("group_glm", str(exc)) from exc
         self._write_rows(group_dir / "group_glm_results.csv", glm.coefficients)
         self._write_json_rows(group_dir / "group_glm_results.json", glm.coefficients)
         self._write_rows(group_dir / "contrast_matrix.csv", glm.contrasts)

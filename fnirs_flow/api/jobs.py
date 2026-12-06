@@ -86,6 +86,7 @@ class ExecutionJobManager:
         self._cancel_events: dict[tuple[str, str], threading.Event] = {}
         self._futures: dict[tuple[str, str], Future[None]] = {}
         self._lock = threading.RLock()
+        self._shutdown = threading.Event()
         self._load_persisted(recover=recover)
 
     def _job_dir(self, project_id: str, attempt_id: str) -> Path:
@@ -189,6 +190,10 @@ class ExecutionJobManager:
                 )
                 if result is None:
                     raise RuntimeError("Project or compiled plan not found")
+                if self._shutdown.is_set() or cancel_event.is_set():
+                    # Never commit output that the caller has already cancelled
+                    # or that a shutting-down server no longer owns.
+                    raise ExecutionCancelledError("execution cancelled before commit")
                 tx.commit()
                 result = _canonicalize_execute_result(self.store, project_id, result)
         except ExecutionCancelledError:
@@ -207,9 +212,8 @@ class ExecutionJobManager:
 
         with self._lock:
             job = self._jobs[key]
-            if cancel_event.is_set():
-                self._mark_cancelled(job)
-                return
+            # The transaction is committed at this point; a late cancel request
+            # must not relabel committed output as cancelled.
             job.status = "completed"
             job.result = result
             job.completed_at = _now()
@@ -256,4 +260,18 @@ class ExecutionJobManager:
             return job.model_copy(deep=True)
 
     def shutdown(self, *, wait: bool = True) -> None:
-        self._executor.shutdown(wait=wait, cancel_futures=False)
+        """Stop accepting/running work and mark queued jobs cancelled."""
+        self._shutdown.set()
+        with self._lock:
+            for key, job in self._jobs.items():
+                if job.status in _TERMINAL_STATES:
+                    continue
+                job.cancel_requested = True
+                event = self._cancel_events.get(key)
+                if event is not None:
+                    event.set()
+                if job.status == "queued":
+                    job.status = "cancelled"
+                    job.completed_at = _now()
+                    self._persist(job)
+        self._executor.shutdown(wait=wait, cancel_futures=True)

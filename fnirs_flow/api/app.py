@@ -66,7 +66,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logging.getLogger(__name__).debug("Lock registry already initialized with different lock_dir")
 
     yield
-    # Shutdown (nothing to do)
+    # Stop background execution jobs; queued work is cancelled and running
+    # workers observe their cancel events before committing.
+    job_manager = globals().get("_job_manager")
+    if job_manager is not None:
+        job_manager.shutdown(wait=False)
 
 
 app = FastAPI(
