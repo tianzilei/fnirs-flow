@@ -30,10 +30,9 @@ that environment. Mixed Cedalion and MNE-NIRS Flows require separate
 environments, and edges that cross backends require portable values such as
 files or numeric arrays.
 
-**v1.3.0** | Python 3.10+
+**v1.3.1** | Python 3.10+
 
-The current public source snapshot includes the 2026-12-07 release merge.
-See the [changelog](CHANGELOG.md) for unreleased changes and validation.
+See the [changelog](CHANGELOG.md) for release changes and migration notes.
 
 ---
 

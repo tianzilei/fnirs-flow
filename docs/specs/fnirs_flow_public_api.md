@@ -1,6 +1,6 @@
 # fnirs-flow Public API Contract
 
-Version: 1.3.0
+Version: 1.3.1
 Updated: 2026-12-07
 
 This document describes the public Flow schema, HTTP API, CLI, and export

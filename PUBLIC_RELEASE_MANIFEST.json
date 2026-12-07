@@ -8,9 +8,9 @@
       "source": ".gitignore"
     },
     {
-      "bytes": 47804,
+      "bytes": 47718,
       "path": "CHANGELOG.md",
-      "sha256": "d53ad5a8343e093d8667dfa744b737ffadb4d6a8648aa46a0e2624faf24610f1",
+      "sha256": "2c33beec90f73880034ce9b7b82141716579fb8c83c54f58ae5e85ad2624ac68",
       "source": "CHANGELOG.md"
     },
     {
@@ -26,9 +26,9 @@
       "source": "PUBLIC_SYNC_SPEC.md"
     },
     {
-      "bytes": 19040,
+      "bytes": 18968,
       "path": "README.md",
-      "sha256": "4d58fd4f7981f2ed8ff6fe8d339b4b316fc608413593d6c48b3164ffaa2aca5f",
+      "sha256": "6c17daab1be82184fd146a7b06ec2fd30fc6905f9c63b2e2f228016fbf7abc2c",
       "source": "README.md"
     },
     {
@@ -172,7 +172,7 @@
     {
       "bytes": 61885,
       "path": "docs/specs/fnirs_flow_public_api.md",
-      "sha256": "7b82b376061781b8bb8d3e20fb3e702bc651f0111074942c83ca26d4b4ccc621",
+      "sha256": "eba26421cb401fc44542a112dcb2933905211ce621b55b227c6025446dcb1e50",
       "source": "docs/specs/fnirs_flow_public_api.md"
     },
     {
@@ -208,7 +208,7 @@
     {
       "bytes": 376,
       "path": "fnirs_flow/__init__.py",
-      "sha256": "7c1af89d2da264eb8753da82fddbae240ea8657fdfe2517024c94d453a648c96",
+      "sha256": "7d972a13c7186f5ab971165ed17004677ce56abd57900d7371c4a351b4bf9878",
       "source": "fnirs_flow/__init__.py"
     },
     {
@@ -2746,13 +2746,13 @@
     {
       "bytes": 327987,
       "path": "generated/openapi.json",
-      "sha256": "c1988b3d56f7e6de2b5f3439d869ad04810bef6877ecb02afbe47bba94da3f40",
+      "sha256": "cf8bf9436dcb9a917a8ed4fd63afdeaf6c48eb49454032fd3e579e7300894b7b",
       "source": "generated/openapi.json"
     },
     {
       "bytes": 4567,
       "path": "pyproject.toml",
-      "sha256": "116367e51dd818f2cb7dee661cacaba7d1979a91a7fc68d37bb6774a6864a5b1",
+      "sha256": "b474738a5dd753b78835a629343e1d95847467724ed06ea45eb7ab8dc3a08ffd",
       "source": "pyproject.toml"
     },
     {
@@ -3916,13 +3916,13 @@
     {
       "bytes": 98107,
       "path": "webui/package-lock.json",
-      "sha256": "404dd3e91ecbdc19f72e438c07992c6de539a78d741a7a32b3614de60da4872b",
+      "sha256": "d3e450126f2a29a37d4ca0e02edb19b6b471124c4832ec49928da45b7823379c",
       "source": "webui/package-lock.json"
     },
     {
       "bytes": 936,
       "path": "webui/package.json",
-      "sha256": "070133db77cd023a45c87709c7d98323ce64ce2f8054493d7800f9266689a6c4",
+      "sha256": "fc6d1d75961717f2477217410f7c7d5643c5538c9fd27b835ae49f47a0c73c21",
       "source": "webui/package.json"
     },
     {

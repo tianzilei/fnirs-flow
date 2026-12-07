@@ -1,11 +1,11 @@
 # Changelog
 
-## [Unreleased] - 2026-12-07
+## [1.3.1] - 2026-12-07
 
 ### Validation on public main
 
-The merge to public `main` kept the verified release tree and both commit
-histories. The release manifest verified 707 allowlisted files.
+The December 7 public source sync kept the verified release tree and both
+commit histories. Its manifest verified 707 allowlisted files.
 
 - The public Python suite passed 2,730 tests with 65 skips. The separate
   Cedalion environment passed 27 API and recording-index tests.
@@ -96,8 +96,7 @@ channels, 29 reached the configured autocorrelation bound.
   records when optional window processing fails, and run project-level reports
   and package exports once per attempt.
 
-The package version remains 1.3.0. Existing Flow saves continue to use the
-ETag migration described below.
+Existing Flow saves use the ETag migration described below.
 
 #### Validation for this sync
 
@@ -152,8 +151,7 @@ synthetic fixtures.
 
 - Synchronize the code-only whitelist, generated OpenAPI contract, and bundled
   WebUI while preserving repository-owned Git configuration and the policy of
-  no hosted CI/CD workflows. The package version remains 1.3.0; this sync does
-  not create a new release tag.
+  no hosted CI/CD workflows. The October sync retained package version 1.3.0.
 - Include the local Playwright runner required by the public npm test command.
 - Normalize copied text and manifest hashes to LF line endings so a fresh Git
   checkout verifies against the same public file inventory.
