@@ -2,6 +2,22 @@
 
 ## [Unreleased] - 2026-12-07
 
+### Validation on public main
+
+The merge to public `main` kept the verified release tree and both commit
+histories. The release manifest verified 707 allowlisted files.
+
+- The public Python suite passed 2,730 tests with 65 skips. The separate
+  Cedalion environment passed 27 API and recording-index tests.
+- All 41 WebUI unit tests passed. Chromium passed 17 end-to-end tests,
+  including the guided public-data workflow. Firefox and WebKit passed
+  16 tests each.
+- Five public BIDS-NIRS recordings completed explicit MNE AR(1). The JSON and
+  CSV channel exports matched for 280 channels.
+- Ruff, type checks, both WebUI builds, generated API contracts, dependency
+  license checks, and wheel and sdist contents passed verification. The
+  installed-wheel smoke test exercised evidence lineage pagination.
+
 ### Evidence pagination and MNE task GLM
 
 - Serve lineage pages from the indexed, verified event log. Support
@@ -106,8 +122,9 @@ synthetic fixtures.
   Python 3.11+ uses NumPy >=2.1. The default Conda environment now
   requires Python 3.11+.
 - Install Cedalion 26.5.1 separately with `.[api,cedalion]` on Python 3.11/3.12.
-  Its MNE 1.9.x requirement conflicts with the current MNE-NIRS profile, so
-  mixed-profile Flows are rejected during compilation and execution.
+  Its MNE 1.9.x requirement conflicts with the current MNE-NIRS profile.
+  Mixed-profile Flows require separate environments and portable values on
+  cross-backend edges.
 
 ### Public source sync - 2026-10-20
 

@@ -3,21 +3,26 @@
 Version: 1.3.0
 Updated: 2026-12-07
 
-This document defines the stable public surface of fnirs-flow. Any breaking change to these surfaces requires a schema version bump and changelog entry.
+This document describes the public Flow schema, HTTP API, CLI, and export
+artifacts. Use the [generated OpenAPI document](../../generated/openapi.json)
+for endpoint parameters and response models.
 
 ## 1. Core Models
 
 ### FlowGraph
 
-Top-level canonical flow container. Current schema version `0.3.0`.
+Write new Flow JSON with schema version `0.4.0` and a `flow_atoms` array.
+The loader accepts versions `0.1.0` through `0.4.0` and normalizes historical
+`nodes` and `type` fields. See the [JSON schema](../../schemas/fnirs_flow.schema.json)
+for the complete interchange contract.
 
 | Field | Type | Required | Notes |
 |---|---|---|---|
-| `schema_version` | `string` | yes | Currently `"0.3.0"` |
+| `schema_version` | `string` | yes | Use `"0.4.0"` for new Flows. |
 | `flow_id` | `string` | yes | Unique flow identifier |
-| `name` | `string` | yes | Human-readable name |
+| `name` | `string` | no | Human-readable name |
 | `description` | `string` | no | Free-text description |
-| `flow_atoms` | `list[FlowAtom]` | yes | Canonical atom collection |
+| `flow_atoms` | `list[FlowAtom]` | yes for new Flows | Canonical atom collection. Old payloads may use `nodes`. |
 | `edges` | `list[FlowEdge]` | yes | Directed edges between atoms |
 | `adapter_registry` | `list[AdapterDefinition]` | no | Registered adapters |
 | `metadata` | `FlowMetadata` | no | Author, tags, timestamps |
@@ -81,7 +86,9 @@ The `/api/atom-templates` endpoint returns parameter UI metadata owned by each a
 | `parameter_options` | `dict[str, list[Any]]` | Fixed candidate values for select controls. |
 | `parameter_specs` | `dict[str, dict[str, Any]]` | Per-parameter control metadata, including `type`, `control`, `description`, `placeholder`, `advanced`, `minimum`, `maximum`, and `range`. |
 
-WebUI parameter rendering must consume these fields instead of hardcoding atom-specific parameter names. See `docs/specs/method_atom_parameter_ui_contract.md` for the full contract.
+The WebUI consumes this metadata to render controls. See the
+[parameter UI contract](method_atom_parameter_ui_contract.md) for defaults,
+options, and legacy behavior.
 
 ## 2. Port Schema Types
 
@@ -89,11 +96,16 @@ These schemas define data type compatibility between connected atoms.
 
 | Schema ID | Description |
 |---|---|
-| `RawIntensity` | Raw fNIRS intensity data |
-| `OpticalDensity` | Optical density data |
+| `DataManifest` | Discovered recording inventory and data bindings |
+| `RawData` | Data loaded by a task or acquisition reader |
+| `RawIntensity` | Typed raw intensity used by acquisition atoms |
+| `OpticalDensityData` | Optical density used by task preprocessing |
+| `OpticalDensity` | Typed optical density used by acquisition atoms |
 | `HaemoglobinData` | HbO/HbR/HbT concentration data |
 | `EventsTable` | Experimental events/conditions table |
 | `DesignMatrix` | Statistical design matrix |
+| `GLMResult` | First-level model output |
+| `ContrastResult` | Estimated contrast effects and available test statistics |
 | `ContrastSpec` | Contrast definition for GLM |
 | `QCReport` | Quality control report |
 | `ChannelSummary` | Channel-level summary statistics |
@@ -124,56 +136,39 @@ These schemas define data type compatibility between connected atoms.
 
 ## 4. Package Profiles
 
-| Profile ID | Contents | Use Case |
-|---|---|---|
-| `reproducibility_package` | plan.json, execution_dag.json, data_manifest.json, all manifests, validation_report.md, analysis_plan.md | Full reproducibility |
-| `submission_package` | plan.json, analysis_plan.md, risk_register.json, validation_report.md | Journal submission |
-| `reviewer_package` | All of above + provenance_log.json, failure_manifest.json | Peer review |
+| Profile ID | Use |
+|---|---|
+| `reproducibility_package` | Compiled inputs, provenance and outputs for rerun or verified formal-run export |
+| `submission_package` | A smaller archive with the Flow, analysis plan, risk register, and validation report when present |
+| `reviewer_package` | Plan, manifests, reports, dependencies, and provenance for review |
+
+See the [package profile specification](package_profile_spec.md) for available
+files, import policy, and size limits.
 
 ## 5. Artifact Record
 
-Every adapter step must emit an artifact record:
+An adapter artifact identifies its type, producing step, and recording.
+`uri` identifies an artifact through a portable binding. A file artifact can
+also carry a SHA-256 digest. Runtime writers may fill the other fields after
+the adapter returns.
 
-```json
-{
-  "artifact_id": "string",
-  "artifact_type": "RawIntensity|OpticalDensity|HaemoglobinData|QCReport|DesignMatrix|StatsTable|ChannelSummary|ROISummary",
-  "path": "string",
-  "checksum": "string",
-  "software": {
-    "mne": "string",
-    "mne_nirs": "string",
-    "mne_bids": "string"
-  },
-  "parameters": {},
-  "subject": "string",
-  "session": "string",
-  "run": "string"
-}
-```
+| Field | Meaning |
+|---|---|
+| `artifact_id`, `artifact_type`, `step_id` | Artifact identity, type, and producing step |
+| `subject`, `session`, `task`, `run` | Recording identity when available |
+| `uri`, `path`, `sha256` | Portable URI, local path, and digest when available |
+| `created_at` | UTC timestamp when recorded |
 
 ## 6. ActionAttempt
 
-Tracks execution attempts at subject/session/run granularity.
+A project action records `attempt_id`, `snapshot_id`, `action_type`, and
+`created_at`. The saved ActionAttempt can include a design commit, readiness
+checks, risks, artifacts, failure records, and metadata.
 
-| Field | Type | Required |
-|---|---|---|
-| `attempt_id` | `string` | yes |
-| `subject` | `string` | yes |
-| `session` | `string` | yes |
-| `run` | `string` | yes |
-| `status` | `ActionAttemptStatus` | yes |
-| `started_at` | `string` | yes |
-| `completed_at` | `string \| null` | no |
-| `atom_id` | `string` | yes |
-| `error_type` | `string \| null` | no |
-| `error_message` | `string \| null` | no |
-| `recoverable` | `boolean` | no |
-| `log_path` | `string \| null` | no |
-
-### ActionAttemptStatus
-
-`planned` | `running` | `completed` | `failed` | `partial`
+The project ActionAttempt supports `pending`, `running`, `completed`,
+`failed`, and `cancelled`. A formal batch status response can also describe
+a partial outcome. Per-recording execution results identify their own runs
+and atom statuses within the batch.
 
 ### Project execution and run-specific export
 
@@ -963,39 +958,53 @@ Structured failure information.
 
 ## 9. Execution Directory Layout
 
-```
-outputs/<project_id>/
+A compiled CLI project places portable inputs in `compiled/`. The analysis
+writes recording, derivative, and provenance files under its `--outdir`.
+This example shows common paths for a task GLM. The selected operations and
+available data determine which derivative and report files are written.
+
+```text
+outputs/demo/
 ├── compiled/
+│   ├── flow.json
 │   ├── plan.json
 │   ├── execution_dag.json
-│   └── manifests/
-├── work/
+│   ├── data_manifest.json
+│   ├── method_atom_manifest.json
+│   └── risk_register.json
+├── <recording-id>/
+│   ├── <recording-id>_desc-design_matrix_summary.json
+│   └── <recording-id>_desc-glm_summary.json
 ├── derivatives/
-│   ├── sub-<label>/
-│   │   └── ses-<label>/
-│   │       └── nirs/
-│   │           ├── *_desc-preproc_hbo.tsv
-│   │           ├── *_desc-qc_channels.tsv
-│   │           └── *_desc-firstlevel_stats.tsv
+│   ├── channel/
+│   ├── roi/
 │   ├── group/
 │   └── reports/
-│       ├── sub-<label>_desc-run_report.html
-│       ├── sub-<label>_desc-session_report.html
-│       └── sub-<label>_desc-subject_report.html
 └── logs/
-    ├── run_history.jsonl
-    └── failure_manifest.json
+    ├── action_attempts.json
+    ├── artifact_manifest.json
+    ├── execution_summary.json
+    ├── failure_manifest.json
+    └── provenance_log.json
 ```
 
 ## 10. CLI Commands
 
+Run `fnirs-flow` from an installed environment. From a source checkout,
+`python cli.py` exposes the same commands.
+
+```bash
+fnirs-flow validate configs/demo_task_glm_real.json
+fnirs-flow compile configs/demo_task_glm_real.json --outdir outputs/demo
+fnirs-flow discover bids-nirs-tapping --outdir outputs/demo --data-root /path/to/bids-nirs-dataset
+fnirs-flow dry-run outputs/demo --outdir outputs/demo
+fnirs-flow run outputs/demo --outdir outputs/demo --data-root /path/to/bids-nirs-dataset
+fnirs-flow export outputs/demo --outdir outputs/demo --profile reproducibility_package
+fnirs-flow verify-package outputs/demo/demo_package.fnirsflow.zip
 ```
-fnirs-flow run <flow-or-package> --dataset <bids_dir> --out-dir <out> [--participant-label ...]
-fnirs-flow validate <flow-or-package> [--profile reproducibility_package]
-fnirs-flow dry-run <flow-or-package> --dataset <bids_dir> [--write-report]
-fnirs-flow reports-only <compiled_dir> [--subject-label ...]
-fnirs-flow export <compiled_dir> [--profile submission_package]
-```
+
+Use `fnirs-flow <command> --help` for the options supported by that command.
+For a guided project, use `fnirs-flow task actions` against its local WebUI server.
 
 ## 11. HTTP Flow Saves
 
@@ -1029,7 +1038,7 @@ case.
 
 HTTP request bodies are limited to 10 MiB of received bytes, including chunked
 requests; larger bodies return 413. Invalid `Content-Length` values return 400.
-The generated endpoint and DTO contract is shipped in `generated/openapi.json`.
+See the [generated OpenAPI contract](../../generated/openapi.json) for exact HTTP shapes.
 
 ## 12. Evidence Pagination
 
@@ -1044,8 +1053,13 @@ same verified log. Appends preserve earlier offsets. A missing lineage returns
 Evidence sources, proposals, the claim review queue, verification runs,
 quarantine, clusters, and synthesis lists accept the same `offset` and
 `limit` parameters with a default `limit` of 100. Their response includes
-`items`, `count`, `limit`, and `offset`. The `count` is the total matching the route and filters. Existing resources return an empty page for offsets at or
-beyond the count. Missing verification runs or claim syntheses return 404.
+`items`, `count`, `limit`, and `offset`. The count covers the route and all
+filters. Existing resources return an empty page for offsets at or beyond the
+count. Missing verification runs or claim syntheses return 404.
+
+For example, request the second page of a source document's lineage with
+`limit=20&offset=20`. A successful lineage response includes the total across
+pages, including when that second page is empty.
 
 ## Versioning
 

@@ -1,6 +1,6 @@
 # MethodAtom Parameter UI Contract
 
-Last updated: 2026-09-02
+Last updated: 2026-12-07
 
 This document defines how MethodAtom templates control parameter editing in the WebUI. The goal is to keep parameter behavior owned by the atom registry, so adding or changing atoms does not require React component changes.
 
@@ -13,7 +13,10 @@ This document defines how MethodAtom templates control parameter editing in the 
 | `parameter_options` | `dict[str, list[Any]]` | Fixed candidate values for parameters. The WebUI renders these as select menus. |
 | `parameter_specs` | `dict[str, dict[str, Any]]` | Per-parameter UI/control metadata such as type, control, range, grouping, placeholder, and description. |
 
-The `/api/atom-templates` endpoint returns both fields for each template. When a template is dropped onto the canvas, the WebUI stores these fields in the atom metadata so the created atom carries its own parameter UI contract.
+The [atom template endpoint](fnirs_flow_public_api.md#methodatomtemplate-parameter-ui-metadata)
+returns both fields. The canvas stores the template ID and available UI
+metadata on a new atom. The details panel resolves the template by ID and
+can fall back to the atom operation for older saves.
 
 Older template records may still expose `NodeTemplate`-era names through the
 compatibility layer, but new templates and docs should use `MethodAtomTemplate`.
@@ -33,7 +36,14 @@ MethodAtomTemplate(
 )
 ```
 
-The WebUI preserves the option value type. Numeric options remain numeric when saved.
+The WebUI preserves option types, including numeric values. Current template
+options take precedence over recorded options on older atoms. A saved value
+can appear in the editor even after the registry changes its options. The
+compiler validates scientific support when building the execution plan.
+
+The MNE `first_level_glm` template supplies `ols` and `ar1` for
+`noise_model`. The default is `ols`. See the
+[noise model contract](fnirs_flow_public_api.md#mne-task-glm-noise-model).
 
 ## Parameter Specs
 
@@ -69,7 +79,10 @@ Supported spec keys:
 
 ## Built-In Inference
 
-The handwritten template registry attaches common specs and options in `fnirs_flow.registry.node_templates.attach_common_parameter_options`. This is registry-layer behavior, not WebUI behavior. It exists to keep common atom parameters consistent while still allowing each atom to override fields explicitly.
+The registry propagates common specs and options through
+`attach_common_parameter_options`. Explicit settings on a template take
+precedence over common defaults. Atom-specific parameter specs can override
+the displayed metadata for that atom.
 
 Examples:
 
@@ -91,11 +104,8 @@ The WebUI should:
 - Use legacy fallbacks only for old flows that lack parameter metadata.
 - Avoid hardcoding atom-specific parameter names or scientific choices in React components.
 
-The WebUI should not:
-
-- Decide scientific parameter candidates.
-- Infer atom-specific dropdown contents.
-- Encode new atom behavior in component conditionals.
+New scientific options belong in the registry and the operation validator.
+The React editor presents metadata from those contracts.
 
 ## Adding A New Atom
 

@@ -1,126 +1,66 @@
-# MVP Task GLM Flow User-Journey Acceptance Checklist
+# Task GLM Acceptance Checklist
 
-Generated: 2026-07-10
-Last updated: 2026-09-02
+Last updated: 2026-12-07
 
-## 1. Acceptance Checklist
+Use this checklist with the local WebUI or the guided action catalog
+(`fnirs-flow task actions`). Start with the [quick start](../../README.md)
+and use the [guided API contract](fnirs_flow_public_api.md#guided-task-glm-actions)
+for request and receipt details.
 
-### 1.1 Create a Project
+## 1. Bind and inspect the input
 
-- [x] The user can create a new project.
-- [x] The user can select the `Task GLM` template.
-- [x] The system generates the initial coarse-grained Flow.
-- [x] The Flow displays these module nodes: Dataset, Study Design, QC,
-  Preprocessing, Analysis, Reporting, and Export.
-- [x] Each module node can expand into a Subflow. Clicking a node opens the
-  detail panel.
+- Create a project with **Analyze my data** or **Run the example**. Supply
+  the root of a BIDS-NIRS task dataset with SNIRF recordings and their
+  `events.tsv` files.
+- Confirm that discovery identifies the intended recordings and that
+  preflight reports the expected conditions and short-channel information.
+- Check the effective contrast and recording selection. Choose whether to
+  apply short-channel regression or record a reason for omitting it.
 
-### 1.2 Select the Task GLM Template
+## 2. Save, check, and confirm the task
 
-- [x] The template automatically includes these MethodAtoms: Dataset, Study
-  Design, QC, Preprocessing, Design Matrix, First-level GLM, Contrast, Channel
-  Output, ROI Output, and Report/Export.
-- [x] The template automatically includes the required evidence references.
-- [x] The template automatically includes the required preset references: QC
-  preset, preprocessing preset, and GLM preset. `default_config` contains the
-  preset values.
+- Select **Save and check task**. Review the effective model, conditions,
+  contrast weights, recording eligibility, short-channel policy, and risks.
+- Enter the approving researcher's name and select **Confirm analysis plan**.
+  The confirmation applies to the displayed plan revision and its recording
+  scope.
+- After a change to the plan, obtain a current confirmation before submitting
+  an analysis. An API client saves a Flow using the `ETag` from its latest
+  read in the `If-Match` header.
 
-### 1.3 Link the Demo Dataset
+## 3. Preview one recording and run the confirmed batch
 
-- [x] The user can link or import the MNE-NIRS finger tapping dataset.
-- [x] The system checks the dataset format (BIDS/SNIRF).
-- [x] The system checks adapter compatibility.
-- [x] The Dataset node status becomes `configured`.
+- Select **Run recording preview**. Review QC, execution status, channel
+  results, and any deviations in the preview.
+- Select **Run confirmed analysis** after the preview completes. Check the
+  formal batch scope and retain its run ID.
+- Verify the final status and successful, failed, and skipped recording
+  counts. Use the artifact and failure manifests to inspect individual
+  records. A recovered submission uses the original idempotency key.
 
-### 1.4 Confirm Conditions, Control, and Contrasts
+For an expert MNE task Flow, opt into `ar1` on the First-level GLM atom.
+Verify the summary's noise model and channel autocorrelation diagnostics.
+Check the channel contrast standard errors, t statistics, p values, and
+residual degrees of freedom. An exactly fitted channel retains its effect
+estimate and reports undefined inference as missing. OLS is the default.
 
-- [x] The system displays the conditions extracted from `study_design`.
-- [x] The user can confirm or edit task conditions.
-- [x] The user can confirm or edit the control condition.
-- [x] The user can confirm or edit contrasts.
-- [x] The Design Matrix node status becomes `configured`.
+## 4. Verify the formal export and rehearse a rerun
 
-### 1.5 Confirm QC, Motion, Filter, ROI, and Export Profile
+- Select **Export formal run package** for the completed batch. Confirm that
+  the run ID and snapshot ID match the reviewed results.
+- The reproducibility archive contains the original compiled inputs, result
+  tables, and artifact and failure manifests when available. Verify it with
+  `fnirs-flow verify-package`.
+- Import the archive for read-only inspection and relink to the recordings.
+  To edit the Flow, fork the import into an editable project. Custom
+  executable atoms require an explicit trust decision before execution.
+- Rerun using the relinked data and compatible backend environment. Review
+  the new results alongside the original recorded scope and provenance.
 
-- [x] The system displays QC preset parameters for confirmation or editing.
-- [x] The system displays motion correction preset parameters for confirmation
-  or editing.
-- [x] The system displays filter preset parameters for confirmation or editing.
-- [x] The system displays ROI strategy parameters for confirmation or editing.
-- [x] The user can select an export profile (submission, reviewer, or
-  reproducibility).
-- [x] After all confirmations are complete, Readiness Check status is `Ready`.
+## Public acceptance coverage
 
-### 1.6 Save ProjectSnapshot
-
-- [x] The user can save a ProjectSnapshot.
-- [x] The ProjectSnapshot contains the flow, compiled, data, and risk layers.
-- [x] The ProjectSnapshot is immutable.
-- [x] The system records `snapshot_id`, `created_at`, `version_state`, and
-  `version_refs`.
-
-### 1.7 dry-run
-
-- [x] The user can execute a dry-run.
-- [x] The dry-run validates schemas, graph structure, adapters, and readiness.
-- [x] The dry-run outputs a risk register that lists all warnings and errors.
-- [x] The dry-run does not perform real computation.
-
-### 1.8 execute
-
-- [x] The user can execute the analysis.
-- [x] The system creates a ProjectSnapshot first when draft changes exist. The
-  snapshot is created automatically before execution.
-- [x] The system creates an ActionAttempt that references the ProjectSnapshot.
-- [x] The execution engine follows execution order: preprocessing -> analysis ->
-  output.
-- [x] Each MethodAtom execution status is recorded in the ActionAttempt.
-- [x] After execution finishes, ActionAttempt status is `completed` or `failed`.
-- [x] Artifacts produced during execution are written to the artifact manifest.
-
-### 1.9 Inspect Artifacts and Reports
-
-- [x] The user can inspect these artifacts: design matrix, GLM results, and ROI
-  results.
-- [x] The user can inspect these reports: `run_report.md` and `project_report`.
-- [x] Each reportlet is traceable to its source MethodAtom, source artifact, and
-  parameter hash.
-- [x] The user can inspect the risk register.
-
-### 1.10 Export a Package
-
-- [x] The user can select an export profile.
-- [x] The system generates a Flow Package (`.fnirsflow.zip`) according to the
-  selected profile.
-- [x] The package contains `plan.json`, `execution_dag.json`,
-  `data_manifest.json`, and related files.
-- [x] The package excludes raw data.
-
-### 1.11 Import, Relink, and Rerun in a New Directory
-
-- [x] The user can import the package into a new directory.
-- [x] After import, the Flow is marked read-only via `import_metadata.json` and
-  the WebUI banner.
-- [x] Custom executable atoms enter the `quarantined` state. Registry checks
-  mark unknown atoms as quarantined.
-- [x] The user can relink the data root.
-- [x] The user can fork to a new branch. `fork_package` creates an editable copy.
-- [x] The user can confirm trust again. The Trust button removes quarantine.
-- [x] The user can rerun readiness check.
-- [x] The user can rerun the analysis. After fork, `read_only` is removed and
-  execution works normally.
-
-## 2. Acceptance Criteria
-
-### 2.1 Functional Acceptance
-
-- 46/46 checklist items passed.
-- No fatal error occurred.
-- All high risks were confirmed by the user.
-
-### 2.2 Reproducibility Acceptance
-
-- The package can be exported and imported.
-- All parameters, evidence references, and risk records are present in
-  `plan.json`.
-- All execution records are present in `action_attempts.json`.
+The [Chromium real-data test](../../webui/e2e/guided-task-real.spec.ts)
+exercises the guided journey through formal export. The 2026-12-07
+[validation on public main](../../CHANGELOG.md#validation-on-public-main)
+also ran explicit MNE AR(1) on five public BIDS-NIRS recordings and checked
+the JSON and CSV outputs for 280 channels.

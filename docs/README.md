@@ -8,26 +8,30 @@ platform metadata are excluded from the public release.
 
 ## Start Here
 
-| Path | Use |
+| Document | Use |
 |---|---|
-| `README.md` | Project entry point and quick start |
-| `CHANGELOG.md` | Release history and verification evidence |
-| `PUBLIC_SYNC_SPEC.md` | Public-tree sync policy and audit checklist |
-| `PUBLIC_RELEASE.md` | Generated public release scope and exclusions |
-| `PUBLIC_RELEASE_MANIFEST.json` | Public file inventory and SHA-256 hashes |
-| `ai_flow_generation_guide.md` | Prompt contract for AI-generated candidate flows |
-| `docs/specs/fnirs_flow_public_api.md` | Public API and package concepts |
-| `docs/specs/method_atom_parameter_ui_contract.md` | Parameter UI metadata contract |
-| `docs/specs/package_profile_spec.md` | Package profile definitions |
-| `docs/specs/mvp_task_glm_acceptance_checklist.md` | Task-GLM acceptance checklist |
-| `docs/specs/vendor_processed_hb_analysis.md` | Generic vendor-processed Hb branch and MethodAtom contract |
+| [Quick start](../README.md) | Installation, CLI, and WebUI workflows |
+| [Changelog](../CHANGELOG.md) | Release history and validation results |
+| [Public release](../PUBLIC_RELEASE.md) and [manifest](../PUBLIC_RELEASE_MANIFEST.json) | Release scope and file hashes |
+| [Public sync specification](../PUBLIC_SYNC_SPEC.md) | Whitelist and publication checks |
+| [Public API and CLI](specs/fnirs_flow_public_api.md) | HTTP contracts, CLI examples, evidence lineage, and MNE AR(1) |
+| [Task GLM acceptance](specs/mvp_task_glm_acceptance_checklist.md) | Guided task, run preview, confirmed batch, and verified export |
+| [MethodAtom parameters](specs/method_atom_parameter_ui_contract.md) | Registry metadata and WebUI controls |
+| [Package profiles](specs/package_profile_spec.md) | Export, inspection, relinking, and rerun |
+| [Vendor-processed Hb](specs/vendor_processed_hb_analysis.md) | Frozen inputs, first-level models, and derivatives |
+| [AI Flow guide](../ai_flow_generation_guide.md) | Current-schema candidate drafts and review |
+| [License](../LICENSE) and [third-party notices](../THIRD_PARTY_NOTICES.md) | Licensing and attribution |
+| [Test fixtures](../tests/fixtures/README.md) | Small public validation inputs |
 
 ## Public Surface
 
 - Flow/MethodAtom models, graph validation, compiler, execution, exporters, registry, security, and data helpers
 - MNE-NIRS execution path with optional Cedalion-backed adapters
-- Separate MNE and Cedalion dependency profiles with mixed-profile conflict checks
+- Isolated scientific backend workers with mixed-profile conflict checks
 - Versioned Flow saves with ETag conflict detection and project-scoped WebUI requests
+- Guided task setup, recording preflight, recoverable submission, and verified run export
+- MNE first-level OLS and opt-in Prais–Winsten AR(1)
+- Verified evidence lineage with offset pagination
 - Optical acquisition, SNIRF export, geometry, spatial registration, and anatomical labeling
 - Homer3 and AnalyzIR import/export adapters
 - Package export/import/rerun with portable URI relinking
@@ -53,7 +57,7 @@ kept outside this code-oriented release tree.
 The public repository does not ship hosted CI/CD workflows. Maintainers run
 the local commands below before publishing release artifacts.
 
-The 2026-12-07 release verification passed 2,730 Python tests with 65 skips
+Validation of the merged public release on 2026-12-07 passed 2,730 Python tests with 65 skips
 on Python 3.12.14, MNE 1.12.1, and NumPy 1.26.4. The separate Cedalion
 environment passed 27 tests covering its API and recording indices. All 41
 WebUI unit tests and 49 browser end-to-end tests passed, including guided
@@ -62,17 +66,20 @@ both WebUI builds, package-content checks, and installed-wheel smoke checks
 also passed.
 
 The skips cover optional dependencies and external data or reference fixtures.
-See the [changelog](../CHANGELOG.md) for the browser matrix and validation scope.
+See the [public main validation record](../CHANGELOG.md#validation-on-public-main)
+for the browser matrix and scientific checks.
 
-The primary local reproduction commands are:
+Reproduce the validation from a source checkout with the development extras
+installed. The available optional backends and reference data determine skips.
 
-```text
+```bash
+npm --prefix webui ci
 python -m pytest --tb=short -q -p no:cacheprovider
 python -m pytest tests/test_processed_hb_flow_gate.py tests/test_processed_hb_design_contract.py -q
 python -m ruff check cli.py fnirs_flow tests scripts tools
 npm --prefix webui run test:unit
 npm --prefix webui run build
-npm --prefix webui exec playwright install chromium firefox webkit
+npm --prefix webui exec -- playwright install chromium firefox webkit
 npm --prefix webui run test:e2e
 ```
 
@@ -84,7 +91,7 @@ npm --prefix webui run test:e2e
 | `webui/` | React + Vite WebUI source, package metadata, local test runner, and Playwright specs |
 | `configs/` | Demo and evidence-backed FlowGraph configurations |
 | `schemas/` | Public JSON schemas |
-| `scripts/` | Public runtime, benchmark, audit, and release-sync scripts |
+| `scripts/` | Public benchmarking and release synchronization |
 | `tests/` | Public test suite |
 | `config/` | Tooling configuration |
 | `generated/openapi.json` | OpenAPI contract used by generated WebUI types |
@@ -100,7 +107,10 @@ python cli.py discover bids-nirs-tapping --outdir outputs/demo --data-root /path
 python cli.py dry-run outputs/demo --outdir outputs/demo
 python cli.py run outputs/demo --outdir outputs/demo --data-root /path/to/bids-nirs-dataset
 python cli.py export outputs/demo --outdir outputs/demo --profile reproducibility_package
-python cli.py verify-package outputs/demo/package.fnirsflow.zip
+python cli.py verify-package outputs/demo/demo_package.fnirsflow.zip
+python cli.py import-package outputs/demo/demo_package.fnirsflow.zip --outdir outputs/imported
+python cli.py relink-data outputs/imported --data-root /path/to/bids-nirs-dataset
+python cli.py rerun outputs/imported --outdir outputs/rerun
 python cli.py webui
 python cli.py backends
 python cli.py validate configs/vendor_processed_hb_flow.json
