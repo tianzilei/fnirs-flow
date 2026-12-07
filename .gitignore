@@ -61,6 +61,7 @@ python-licenses.json
 *.tmp
 *.bak
 .tmp/
+/.tmp-*/
 
 # Tool-specific directories
 .mimocode/

@@ -14,7 +14,7 @@ from fnirs_flow.execution.failures import FailureStore
 from fnirs_flow.execution.group_executor import GroupExecutor, finalize_group_model_atoms
 from fnirs_flow.execution.models import ExecutionRequest, ExecutionResult, RunExecutionResult
 from fnirs_flow.execution.plan_loader import validate_dag
-from fnirs_flow.execution.project_data_export import execute_data_exports
+from fnirs_flow.execution.project_data_export import execute_data_exports, execute_project_report_atoms
 from fnirs_flow.execution.provenance import ProvenanceRecord
 from fnirs_flow.execution.run_executor import RunExecutor
 from fnirs_flow.execution.run_scheduler import execute_runs
@@ -132,6 +132,12 @@ class ExecutionOrchestrator:
         attach_group_artifacts(group_artifacts, group_atom_results, group_path)
         project_atom_results = execute_data_exports(
             dag, outdir, attempt_id, run_results, group_atom_results, self.service._check_cancelled,
+        )
+
+        project_atom_results.extend(
+            execute_project_report_atoms(
+                dag, compiled_dir, outdir, attempt_id, run_results, self.service._check_cancelled,
+            )
         )
 
         stage_runs = []

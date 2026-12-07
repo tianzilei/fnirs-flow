@@ -765,6 +765,10 @@ class ExecutionJobManager:
         )
 
     def shutdown(self, *, wait: bool = True) -> None:
+        with self._lock:
+            for key, pending_job in list(self._futures.items()):
+                if not pending_job.done():
+                    self._cancel_events[key].set()
         self._executor.shutdown(wait=wait, cancel_futures=False)
         with self._lock:
             for key in list(self._preview_leases):

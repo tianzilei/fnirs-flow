@@ -53,7 +53,7 @@ def read_package_manifest(zf: zipfile.ZipFile) -> dict[str, Any] | None:
     return manifest
 
 
-def validate_archive_size(zf: zipfile.ZipFile, package_size: int) -> None:
+def validate_archive_size(zf: zipfile.ZipFile, package_size: int, *, allow_large_package: bool = False) -> None:
     """Enforce absolute bounds before reading the manifest, then its size policy."""
     infos = zf.infolist()
     names = [info.filename for info in infos]
@@ -81,6 +81,9 @@ def validate_archive_size(zf: zipfile.ZipFile, package_size: int) -> None:
     defaults = SizePolicy().to_dict()
     policy = SizePolicy(**{key: values.get(key, value) for key, value in defaults.items()})
     label = "declared size policy" if declared else "default size policy"
+    if not allow_large_package and any(value > defaults[key] for key, value in policy.to_dict().items()):
+        policy = SizePolicy(**{key: min(value, defaults[key]) for key, value in policy.to_dict().items()})
+        label = "declared size policy capped by local limits (use --allow-large-package for a trusted package)"
     if package_size > policy.max_package_bytes:
         raise ValueError(
             f"Package exceeds the {label}: max_package_bytes={policy.max_package_bytes} "

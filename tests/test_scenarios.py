@@ -61,7 +61,7 @@ class TestScenarioDefinitions:
     def test_multi_site_required_nodes(self):
         assert "site_metadata_extraction" in MULTI_SITE_SCENARIO.required_node_types
         assert "site_level_qc" in MULTI_SITE_SCENARIO.required_node_types
-        assert "multi_site_harmonization" in MULTI_SITE_SCENARIO.required_node_types
+        assert "combat_harmonization" in MULTI_SITE_SCENARIO.required_node_types
 
     def test_multi_site_constraints(self):
         assert "combat" in MULTI_SITE_SCENARIO.constraints["harmonization_methods"]

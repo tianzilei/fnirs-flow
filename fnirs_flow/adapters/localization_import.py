@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import math
+import os
 import re
+import tempfile
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
@@ -123,18 +126,14 @@ def import_projection_coordinate_csv(
 
     if not normalized_rows:
         raise ValueError(
-            "Projection coordinate CSV did not contain usable MNI rows "
-            f"with columns {selected_coordinate_columns}"
+            f"Projection coordinate CSV did not contain usable MNI rows with columns {selected_coordinate_columns}"
         )
 
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
-    safe_stem = _safe_stem(coordinate_set)
-    csv_path = output_path / f"{safe_stem}_projected_mni_channels.csv"
-    json_path = output_path / f"{safe_stem}_projected_mni_channels.json"
-    manifest_path = output_path / f"{safe_stem}_projection_import_manifest.json"
+    csv_path, json_path, manifest_path = _claim_output_paths(output_path, coordinate_set, source)
 
-    _write_rows(csv_path, normalized_rows)
+    _atomic_write_rows(csv_path, normalized_rows)
     point_type_counts = dict(Counter(str(row["point_type"]) for row in normalized_rows))
     manifest = {
         "type": "ProjectedMNIChannels",
@@ -164,11 +163,11 @@ def import_projection_coordinate_csv(
             "manifest": str(manifest_path),
         },
     }
-    json_path.write_text(
+    _atomic_write_text(
+        json_path,
         json.dumps({**manifest, "rows": normalized_rows}, indent=2, ensure_ascii=False),
-        encoding="utf-8",
     )
-    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
+    _atomic_write_text(manifest_path, json.dumps(manifest, indent=2, ensure_ascii=False))
 
     warnings = []
     if skipped_missing_mni:
@@ -240,15 +239,20 @@ def _read_coordinate_source(source, stage, template_id, channel_mapping_path):
             raise ValueError("LOCALIZATION_JSON_STAGE_REQUIRED")
         if not document.get("template_id"):
             raise ValueError("LOCALIZATION_TEMPLATE_REQUIRED")
-        if (stage not in {"unknown", document["stage"]}
-                or template_id not in {"", document["template_id"]}):
+        if stage not in {"unknown", document["stage"]} or template_id not in {"", document["template_id"]}:
             raise ValueError("LOCALIZATION_IDENTITY_CONFLICT: configured stage/template differs from saved result")
         key = "cortex_mni_mm" if document["stage"] == "mni_cortex" else "head_mni_mm"
         rows = []
         for channel in document["channels"]:
             xyz = channel[key]
-            rows.append({**channel, "label": f"CH{channel['channel_id']:02d}", "point_type": "channel",
-                         **dict(zip(("mni_x", "mni_y", "mni_z"), xyz, strict=True))})
+            rows.append(
+                {
+                    **channel,
+                    "label": f"CH{channel['channel_id']:02d}",
+                    "point_type": "channel",
+                    **dict(zip(("mni_x", "mni_y", "mni_z"), xyz, strict=True)),
+                }
+            )
         return rows, {k: v for k, v in document.items() if k != "channels"}
     if source.suffix.lower() == ".mat":
         import numpy as np
@@ -271,22 +275,40 @@ def _read_coordinate_source(source, stage, template_id, channel_mapping_path):
         mappings = _read_csv_rows(Path(channel_mapping_path))
         indexes = [int(row["row_index"]) for row in mappings]
         ids = [int(row["channel_id"]) for row in mappings]
-        if (sorted(indexes) != list(range(1, coordinates.shape[1] + 1))
-                or len(set(ids)) != len(ids) or any(i < 1 for i in ids)):
+        if (
+            sorted(indexes) != list(range(1, coordinates.shape[1] + 1))
+            or len(set(ids)) != len(ids)
+            or any(i < 1 for i in ids)
+        ):
             raise ValueError("LOCALIZATION_MAT_MAPPING_MISMATCH")
         if "channel_id" in saved:
             saved_ids = np.asarray(saved["channel_id"], dtype=float).reshape(-1)
-            if (saved_ids.shape != (coordinates.shape[1],) or not np.isfinite(saved_ids).all()
-                    or np.any(saved_ids != np.floor(saved_ids)) or np.any(saved_ids < 1)
-                    or len(np.unique(saved_ids)) != len(saved_ids)):
+            if (
+                saved_ids.shape != (coordinates.shape[1],)
+                or not np.isfinite(saved_ids).all()
+                or np.any(saved_ids != np.floor(saved_ids))
+                or np.any(saved_ids < 1)
+                or len(np.unique(saved_ids)) != len(saved_ids)
+            ):
                 raise ValueError("LOCALIZATION_MAT_MAPPING_MISMATCH: invalid saved channel IDs")
             if any(saved_ids[index - 1] != channel_id for index, channel_id in zip(indexes, ids, strict=True)):
                 raise ValueError("LOCALIZATION_IDENTITY_CONFLICT: mapping differs from saved MAT channel IDs")
-        rows = [{"label": f"CH{int(row['channel_id']):02d}", "channel_id": int(row["channel_id"]),
-                 "point_type": "channel", **dict(zip(("mni_x", "mni_y", "mni_z"),
-                       coordinates[:3, int(row["row_index"]) - 1].tolist(), strict=True))} for row in mappings]
-        return rows, {"stage": "mni_cortex", "template_id": template_id,
-                      "registration": str(saved.get("registration", ""))}
+        rows = [
+            {
+                "label": f"CH{int(row['channel_id']):02d}",
+                "channel_id": int(row["channel_id"]),
+                "point_type": "channel",
+                **dict(
+                    zip(("mni_x", "mni_y", "mni_z"), coordinates[:3, int(row["row_index"]) - 1].tolist(), strict=True)
+                ),
+            }
+            for row in mappings
+        ]
+        return rows, {
+            "stage": "mni_cortex",
+            "template_id": template_id,
+            "registration": str(saved.get("registration", "")),
+        }
     raise ValueError("LOCALIZATION_FORMAT: expected CSV, registration JSON, or native NIRS-SPM MAT")
 
 
@@ -317,8 +339,7 @@ def _select_coordinate_columns(
         if all(column in headers for column in candidate):
             return candidate
     raise ValueError(
-        "Projection coordinate CSV is missing recognized MNI coordinate columns. "
-        f"Tried: {COORDINATE_COLUMN_CANDIDATES}"
+        f"Projection coordinate CSV is missing recognized MNI coordinate columns. Tried: {COORDINATE_COLUMN_CANDIDATES}"
     )
 
 
@@ -367,12 +388,78 @@ def _infer_point_type(row: dict[str, str], label: str) -> str:
     return "optode"
 
 
-def _write_rows(path: Path, rows: list[dict[str, Any]]) -> None:
+def _artifact_paths(output_path: Path, stem: str) -> tuple[Path, Path, Path]:
+    return (
+        output_path / f"{stem}_projected_mni_channels.csv",
+        output_path / f"{stem}_projected_mni_channels.json",
+        output_path / f"{stem}_projection_import_manifest.json",
+    )
+
+
+def _claim_output_paths(output_path: Path, coordinate_set: str, source: Path) -> tuple[Path, Path, Path]:
+    """Return output paths that cannot silently overwrite another source.
+
+    Downstream group runs share one ``derivatives/localization`` directory and
+    often pass the same ``group_id``/``coordinate_set_id`` for every subject.
+    The first import keeps the historical names; a later import that would
+    collide is disambiguated with the source file stem and a content digest.
+    If even that name exists, the import fails instead of overwriting.
+    """
+    stem = _safe_stem(coordinate_set)
+    paths = _artifact_paths(output_path, stem)
+    if not any(path.exists() for path in paths):
+        return paths
+
+    digest = _file_digest(source)[:8]
+    stem = _safe_stem(f"{stem}_{source.stem}_{digest}")
+    paths = _artifact_paths(output_path, stem)
+    if any(path.exists() for path in paths):
+        raise FileExistsError(
+            "LOCALIZATION_OUTPUT_CONFLICT: refusing to overwrite existing projection artifacts "
+            f"for coordinate set {coordinate_set!r}: {paths[0]}. Set a unique coordinate_set_id "
+            "or remove the stale artifacts."
+        )
+    return paths
+
+
+def _file_digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Write text to a temporary file in the same directory, then replace."""
+    descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            stream.write(text)
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
+
+
+def _atomic_write_rows(path: Path, rows: list[dict[str, Any]]) -> None:
     fieldnames = list(dict.fromkeys(key for row in rows for key in row))
-    with path.open("w", newline="", encoding="utf-8") as stream:
-        writer = csv.DictWriter(stream, fieldnames=fieldnames)
-        writer.writeheader()
-        writer.writerows(rows)
+    descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "w", newline="", encoding="utf-8") as stream:
+            writer = csv.DictWriter(stream, fieldnames=fieldnames)
+            writer.writeheader()
+            writer.writerows(rows)
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
 
 
 def _safe_stem(value: str) -> str:

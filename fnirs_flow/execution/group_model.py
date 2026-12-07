@@ -11,6 +11,18 @@ from typing import Any
 from fnirs_flow.data.group_analysis import build_group_design_matrix, default_group_contrasts, fit_group_glm
 
 
+def clear_group_model_outputs(group_dir: Path) -> None:
+    for name in (
+        "analysis_table.csv", "group_design_validation.json", "group_design_matrix.csv", "group_design_spec.json",
+        "group_glm_validation.json", "group_glm_results.csv", "group_glm_results.json", "contrast_matrix.csv",
+        "contrast_results.csv", "contrast_results.json", "effect_sizes.csv", "effect_sizes.json",
+        "multiple_comparison_results.csv", "multiple_comparison_results.json", "sensitivity_analysis_results.csv",
+        "sensitivity_analysis_results.json", "cluster_inference_results.csv", "group_contrasts.json",
+        "contrast_effects.svg",
+    ):
+        (group_dir / name).unlink(missing_ok=True)
+
+
 def write_group_model_outputs(
     analysis_rows: list[dict[str, Any]],
     group_column: str,
@@ -20,6 +32,7 @@ def write_group_model_outputs(
     cancel_check: Callable[[], bool] | None = None,
 ) -> None:
     group_config = group_config or {}
+    clear_group_model_outputs(group_dir)
     if not analysis_rows:
         return
     analysis_path = group_dir / "analysis_table.csv"

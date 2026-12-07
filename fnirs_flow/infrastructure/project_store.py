@@ -109,8 +109,10 @@ class ProjectStore:
         if project_id in self._active_transactions:
             return
         proj_dir = self._bundles.workspace_path(project_id)
-        proj_dir.mkdir(parents=True, exist_ok=True)
         meta_file = proj_dir / "project.json"
+        if not meta_file.is_file() and self._bundles.bundle_path(project_id).is_file():
+            self._bundles.extract_verified(project_id)
+        proj_dir.mkdir(parents=True, exist_ok=True)
         temporary = proj_dir / ".project.json.tmp"
         temporary.write_text(json.dumps(self._projects[project_id], indent=2), encoding="utf-8")
         temporary.replace(meta_file)
@@ -445,13 +447,17 @@ class ProjectStore:
         result: dict[str, Any] = proj.get("flow", {})
         return normalize_stored_flow(result)
 
-    def update_flow(self, project_id: str, flow: dict[str, Any], *, debounce: bool = False) -> bool:
-        from fnirs_flow.application.project_flow import prepare_project_flow
+    def update_flow(
+        self, project_id: str, flow: dict[str, Any], *, debounce: bool = False, allow_read_only: bool = False,
+    ) -> bool:
+        from fnirs_flow.application.project_flow import assert_project_editable, prepare_project_flow
 
         if self._find_project(project_id) is None:
             return False
         normalized_flow = prepare_project_flow(flow)
         if debounce and self.get_active_transaction(project_id) is None:
+            if not allow_read_only:
+                assert_project_editable(self, project_id)
             if not self.ensure_project_loaded(project_id):
                 return False
             with self._lock:
@@ -459,6 +465,8 @@ class ProjectStore:
                 self._schedule_flow_save(project_id)
             return True
         with self.edit_project(project_id, "flow_saved") as transaction:
+            if not allow_read_only:
+                assert_project_editable(self, project_id)
             self._replace_flow(project_id, normalized_flow)
             if transaction is not None:
                 transaction.commit()
@@ -565,7 +573,10 @@ class ProjectStore:
         """
         if self._find_project(project_id) is None:
             return False
+        from fnirs_flow.application.project_flow import assert_project_editable
+
         with self.edit_project(project_id, "draft_saved") as transaction:
+            assert_project_editable(self, project_id)
             self._projects[project_id]["pending_draft"] = draft_flow
             if transaction is not None:
                 transaction.commit()
@@ -587,7 +598,10 @@ class ProjectStore:
         """
         if self._find_project(project_id) is None:
             return None
+        from fnirs_flow.application.project_flow import assert_project_editable
+
         with self.edit_project(project_id, "draft_confirmed") as transaction:
+            assert_project_editable(self, project_id)
             draft: dict[str, Any] | None = self._projects[project_id].get("pending_draft")
             if draft is None:
                 return None
@@ -603,7 +617,10 @@ class ProjectStore:
         """Discard the pending draft without applying it."""
         if self._find_project(project_id) is None:
             return False
+        from fnirs_flow.application.project_flow import assert_project_editable
+
         with self.edit_project(project_id, "draft_discarded") as transaction:
+            assert_project_editable(self, project_id)
             if self._projects[project_id].get("pending_draft") is None:
                 return False
             self._projects[project_id]["pending_draft"] = None
@@ -686,6 +703,9 @@ class ProjectStore:
         with ProjectTransaction(
             self, project_id, reason=f"restored_revision_{revision}", restore_unreadable=True,
         ) as tx:
+            from fnirs_flow.application.project_flow import assert_project_editable
+
+            assert_project_editable(self, project_id)
             # Extract retained version to staging instead of workspace
             self.extract_retained_project(project_id, revision, tx.staging_dir)
             # Reload in-memory metadata from the extracted version
@@ -696,6 +716,12 @@ class ProjectStore:
             tx.commit()
 
         return self.get(project_id)
+
+    def migrate_legacy_bundle(self, project_id: str) -> dict[str, Any]:
+        """Upgrade an editable legacy bundle and refresh its project metadata."""
+        result = self._bundles.migrate_legacy_bundle(project_id)
+        self.ensure_project_loaded(project_id)
+        return result
 
     def get_version_history(self, project_id: str) -> list[dict[str, Any]]:
         """Get version history for a project."""
@@ -808,7 +834,10 @@ class ProjectStore:
 
     def initialize_design_history(self, project_id: str) -> str:
         """Initialize design history for a project. Returns root commit_id."""
+        from fnirs_flow.application.project_flow import assert_project_editable
+
         with self.edit_project(project_id, "design_history_initialized") as transaction:
+            assert_project_editable(self, project_id)
             flow = self._projects[project_id].get("flow", {})
             commit_id = self._history_service(project_id).initialize(flow)
             if transaction is not None:
@@ -823,7 +852,10 @@ class ProjectStore:
         reason: str = "manual_design_commit",
     ) -> str:
         """Create a new design commit from the current flow."""
+        from fnirs_flow.application.project_flow import assert_project_editable
+
         with self.edit_project(project_id, "design_commit") as transaction:
+            assert_project_editable(self, project_id)
             flow = self._projects[project_id].get("flow", {})
             commit_id = self._history_service(project_id).commit(flow, message, reason=reason)
             if transaction is not None:
@@ -832,7 +864,10 @@ class ProjectStore:
 
     def create_design_branch(self, project_id: str, name: str, from_commit_id: str | None = None) -> dict[str, Any]:
         """Create a new design branch."""
+        from fnirs_flow.application.project_flow import assert_project_editable
+
         with self.edit_project(project_id, "design_branch_created") as transaction:
+            assert_project_editable(self, project_id)
             branch = self._history_service(project_id).create_branch(name, from_commit_id)
             if transaction is not None:
                 transaction.commit()
@@ -840,7 +875,10 @@ class ProjectStore:
 
     def delete_design_branch(self, project_id: str, name: str) -> None:
         """Delete a design branch."""
+        from fnirs_flow.application.project_flow import assert_project_editable
+
         with self.edit_project(project_id, "design_branch_deleted") as transaction:
+            assert_project_editable(self, project_id)
             self._history_service(project_id).delete_branch(name)
             if transaction is not None:
                 transaction.commit()
@@ -852,7 +890,10 @@ class ProjectStore:
 
     def switch_design_branch(self, project_id: str, target: str) -> dict[str, Any]:
         """Switch to a branch or commit. Returns the target flow."""
+        from fnirs_flow.application.project_flow import assert_project_editable
+
         with self.edit_project(project_id, "design_checkout") as transaction:
+            assert_project_editable(self, project_id)
             flow = self._history_service(project_id).checkout(target)
             self._replace_flow(project_id, flow)
             if transaction is not None:
@@ -894,9 +935,11 @@ class ProjectStore:
 
     def migrate_snapshots_to_history(self, project_id: str) -> dict[str, Any]:
         """Import legacy snapshots into design history. Returns migration report."""
+        from fnirs_flow.application.project_flow import assert_project_editable
         from fnirs_flow.history.migration import migrate_snapshots_to_history
 
         with self.edit_project(project_id, "history_migration") as transaction:
+            assert_project_editable(self, project_id)
             proj = self._projects[project_id]
             snapshots = proj.get("snapshots", [])
             current_flow = proj.get("flow", {})

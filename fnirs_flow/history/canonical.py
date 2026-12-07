@@ -17,10 +17,16 @@ def compute_object_id(design_object: dict[str, Any]) -> str:
 
 
 def compute_semantic_flow_id(flow: dict[str, Any]) -> str:
-    """Compute the History-only stable identifier for a Flow revision."""
+    """Hash the canonical design while ignoring editor metadata."""
+    from fnirs_flow.flow.serialization import normalize_flow_payload
+
+    try:
+        normalized = normalize_flow_payload(flow)
+    except (TypeError, ValueError):
+        normalized = flow
     filtered = {
         key: value
-        for key, value in flow.items()
+        for key, value in normalized.items()
         if key not in {"metadata", "created_at", "updated_at", "author", "tags", "notes"}
     }
     return canonical_json_sha256(filtered)

@@ -29,6 +29,7 @@ class RunWorkerRequest(BaseModel):
     backend_python_cedalion: Path | None = None
     backend_python_mne_nirs: Path | None = None
     backend_worker_timeout: int = Field(default=600, ge=1)
+    cancellation_marker: Path | None = None
 
 
 class RunWorkerResponse(BaseModel):
@@ -50,7 +51,12 @@ def execute_run_worker(request_payload: dict[str, Any]) -> dict[str, Any]:
         backend_python_mne_nirs=request.backend_python_mne_nirs,
         backend_worker_timeout=request.backend_worker_timeout,
     )
-    service = service_type(runtime_settings=settings, preprocessing_cache_project=request.preprocessing_cache_project)
+    marker = request.cancellation_marker
+    service = service_type(
+        runtime_settings=settings,
+        preprocessing_cache_project=request.preprocessing_cache_project,
+        cancel_check=marker.is_file if marker is not None else None,
+    )
     service._active_attempt_id = request.attempt_id
     service._active_project_dir = Path(request.project_dir) if request.project_dir else None
     with native_thread_limit(request.blas_threads):

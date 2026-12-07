@@ -110,6 +110,9 @@ class TestComBatDiagnostics:
         runs = [{"subject": f"sub-{i:02d}", "site": "site_A", "group": "control"} for i in range(10)] + [
             {"subject": f"sub-{i + 10:02d}", "site": "site_B", "group": "patient"} for i in range(10)
         ]
+        for index, run in enumerate(runs):
+            run["age"] = str(25 + index)
+            run["sex"] = ("F", "M")[index % 2]
         manifest = self._make_manifest(runs)
         result = validate_combat_preflight(
             manifest,
@@ -163,7 +166,7 @@ class TestComBatDiagnostics:
 
     def test_output_manifest(self):
         preflight = ComBatPreflightResult(
-            site_summary={"n_sites": 2, "total_runs": 20},
+            site_summary={"n_sites": 2, "total_runs": 20, "total_subjects": 20},
             covariate_summary={"declared_covariates": ["age", "sex"]},
         )
         manifest = generate_combat_output_manifest(

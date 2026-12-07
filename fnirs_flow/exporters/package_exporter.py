@@ -439,7 +439,7 @@ def _write_package(
         )
 
     with zipfile.ZipFile(package_path, "r") as zf:
-        validate_archive_size(zf, package_path.stat().st_size)
+        validate_archive_size(zf, package_path.stat().st_size, allow_large_package=True)
 
 
 class _PackageMembers(Protocol):

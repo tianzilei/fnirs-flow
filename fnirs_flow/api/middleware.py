@@ -25,7 +25,7 @@ DEFAULT_CORS_ORIGINS = [
 def is_loopback_host(host: str | None) -> bool:
     """Return whether a client host is local, including the test client."""
     if not host:
-        return True
+        return False
     normalized = host.strip().lower()
     if normalized in {"localhost", "testclient"} or normalized.endswith(".localhost"):
         return True
@@ -117,8 +117,13 @@ class LocalOnlyWithoutAPIKeyMiddleware:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http" and not self.api_key:
             request = Request(scope)
-            host = request.client.host if request.client else None
-            if request.url.path not in PUBLIC_PATHS and not is_loopback_host(host):
+            peer = request.client.host if request.client else None
+            try:
+                host = urlparse(f"http://{request.headers.get('host', '')}").hostname
+            except ValueError:
+                host = None
+            local_host = is_loopback_host(host) or (host == "testserver" and peer == "testclient")
+            if request.url.path not in PUBLIC_PATHS and not (is_loopback_host(peer) and local_host):
                 await JSONResponse(
                     status_code=403,
                     content={
@@ -140,9 +145,10 @@ class APIKeyAuthMiddleware:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http" and self.api_key:
             request = Request(scope)
-            if request.url.path not in PUBLIC_PATHS and not hmac.compare_digest(
-                request.headers.get("x-api-key", ""), self.api_key,
-            ):
+            path = request.url.path
+            is_protected_api = (path == "/api" or path.startswith("/api/")) and path not in PUBLIC_PATHS
+            received_key = request.headers.get("x-api-key", "").encode("latin-1")
+            if is_protected_api and not hmac.compare_digest(received_key, self.api_key.encode("utf-8")):
                 await JSONResponse(status_code=401, content={"detail": "Invalid or missing API key"})(
                     scope, receive, send,
                 )

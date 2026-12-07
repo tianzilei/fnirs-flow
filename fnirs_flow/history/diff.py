@@ -76,4 +76,17 @@ def compute_flow_diff(from_flow: dict[str, Any], to_flow: dict[str, Any]) -> lis
                     )
                 )
 
+    # --- Top-level fields (settings, metadata, schema_version, ...) ---
+    for key in sorted((set(from_flow) | set(to_flow)) - {"flow_atoms", "edges"}):
+        fv, tv = from_flow.get(key), to_flow.get(key)
+        if fv != tv:
+            changes.append(
+                DiffChange(
+                    kind="flow_changed",
+                    path=key,
+                    before=fv,
+                    after=tv,
+                )
+            )
+
     return changes

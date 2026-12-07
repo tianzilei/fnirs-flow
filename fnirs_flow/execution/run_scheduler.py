@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from fnirs_flow.execution.concurrency import EffectiveConcurrency, native_thread_limit
@@ -37,56 +38,73 @@ def execute_runs(
     if concurrency.backend == "process":
         check_cancelled()
         settings = runtime_settings or Settings.from_env()
-        worker_requests = [
-            RunWorkerRequest(
-                run_context=run_ctx.model_dump(mode="json"),
-                plan=plan_data,
-                dag=dag,
-                outdir=str(outdir),
-                continue_on_failure=continue_on_failure,
-                blas_threads=concurrency.blas_threads,
-                attempt_id=attempt_id,
-                project_dir=project_dir,
-                preprocessing_cache_project=preprocessing_cache_project,
-                preprocessing_cache=settings.preprocessing_cache,
-                backend_python_cedalion=settings.backend_python_cedalion,
-                backend_python_mne_nirs=settings.backend_python_mne_nirs,
-                backend_worker_timeout=settings.backend_worker_timeout,
-            ).model_dump(mode="json")
-            for run_ctx in runs
-        ]
-        for run_ctx in runs:
-            emit_progress("run_started", run_id=run_ctx.run_id)
-        pool = ProcessPoolExecutor(max_workers=concurrency.run_workers)
-        futures = []
-        try:
-            futures = [pool.submit(execute_run_worker, payload) for payload in worker_requests]
-            pending = set(futures)
-            while pending:
-                check_cancelled()
-                _done, pending = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
-            # Index order, rather than completion order, defines aggregation.
-            worker_payloads = [future.result() for future in futures]
-            pool.shutdown(wait=True)
-        except ExecutionCancelledError:
-            for future in futures:
-                future.cancel()
-            pool.shutdown(wait=False, cancel_futures=True)
-            raise
-        except Exception as exc:
-            pool.shutdown(wait=True, cancel_futures=True)
-            # No serial retry is attempted after workers may have written outputs.
-            raise RuntimeError("Run process pool failed; the attempt must be rolled back") from exc
-        for payload in worker_payloads:
-            response = RunWorkerResponse.model_validate(payload)
-            run_results.append(response.result)
-            emit_progress(
-                "run_completed", run_id=response.run_id, status=response.result.status
-            )
+        with TemporaryDirectory(prefix="fnirs-worker-cancellation-") as directory:
+            cancellation_marker = Path(directory) / "cancel"
+            worker_requests = [
+                RunWorkerRequest(
+                    run_context=run_ctx.model_dump(mode="json"),
+                    plan=plan_data,
+                    dag=dag,
+                    outdir=str(outdir),
+                    continue_on_failure=continue_on_failure,
+                    blas_threads=concurrency.blas_threads,
+                    attempt_id=attempt_id,
+                    project_dir=project_dir,
+                    preprocessing_cache_project=preprocessing_cache_project,
+                    preprocessing_cache=settings.preprocessing_cache,
+                    backend_python_cedalion=settings.backend_python_cedalion,
+                    backend_python_mne_nirs=settings.backend_python_mne_nirs,
+                    backend_worker_timeout=settings.backend_worker_timeout,
+                    cancellation_marker=cancellation_marker,
+                ).model_dump(mode="json")
+                for run_ctx in runs
+            ]
+            pool = ProcessPoolExecutor(max_workers=concurrency.run_workers)
+            try:
+                pending: dict[Future[dict[str, Any]], int] = {}
+                results: dict[int, RunExecutionResult] = {}
+                next_index = 0
+                stop = False
+                try:
+                    while pending or (next_index < len(runs) and not stop):
+                        while not stop and next_index < len(runs) and len(pending) < concurrency.run_workers:
+                            payload = worker_requests[next_index]
+                            emit_progress("run_started", run_id=runs[next_index].run_id)
+                            pending[pool.submit(execute_run_worker, payload)] = next_index
+                            next_index += 1
+                        check_cancelled()
+                        done, _ = wait(pending, timeout=0.1, return_when=FIRST_COMPLETED)
+                        for future in sorted(done, key=pending.__getitem__):
+                            index = pending.pop(future)
+                            response = RunWorkerResponse.model_validate(future.result())
+                            results[index] = response.result
+                            emit_progress("run_completed", run_id=response.run_id, status=response.result.status)
+                            if response.result.status == "failed" and not continue_on_failure:
+                                stop = True
+                except ExecutionCancelledError:
+                    cancellation_marker.touch()
+                    for pending_future in pending:
+                        pending_future.cancel()
+                    raise
+                except Exception as exc:
+                    cancellation_marker.touch()
+                    for pending_future in pending:
+                        pending_future.cancel()
+                    raise RuntimeError("Run process pool failed; the attempt must be rolled back") from exc
+            finally:
+                pool.shutdown(wait=True, cancel_futures=cancellation_marker.is_file())
+            run_results = [
+                results.get(index) or RunExecutionResult(run_id=run.run_id, status="skipped")
+                for index, run in enumerate(runs)
+            ]
     else:
         with native_thread_limit(concurrency.blas_threads):
+            stop = False
             for run_ctx in runs:
                 check_cancelled()
+                if stop:
+                    run_results.append(RunExecutionResult(run_id=run_ctx.run_id, status="skipped"))
+                    continue
                 emit_progress("run_started", run_id=run_ctx.run_id)
                 run_result = run_executor.execute(
                     run_ctx,
@@ -101,4 +119,5 @@ def execute_runs(
                     run_id=run_ctx.run_id,
                     status=run_result.status,
                 )
+                stop = run_result.status == "failed" and not continue_on_failure
     return run_results

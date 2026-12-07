@@ -19,7 +19,7 @@ _ROOT = Path(__file__).resolve().parents[1]
     ("template_id", "operation", "options"),
     [
         ("short_channel_regression", "short_channel_regression", {"method": ["linear", "joint_ols"]}),
-        ("first_level_glm", "first_level_glm", {"hrf_model": ["glover", "spm"], "noise_model": ["ols"]}),
+        ("first_level_glm", "first_level_glm", {"hrf_model": ["glover", "spm"], "noise_model": ["ols", "ar1"]}),
         ("atom_cardiac_coupling_report", "cardiac_coupling_report", {}),
         ("atom_short_channel_pca_design", "short_channel_pca_design", {}),
     ],
@@ -57,7 +57,7 @@ def test_short_channel_rejects_unsupported_methods_and_bad_units():
 
 def test_glm_rejects_unsupported_scientific_options():
     for operation, parameters in (
-        ("first_level_glm", {"noise_model": "ar1"}),
+        ("first_level_glm", {"noise_model": "ar2"}),
         ("build_design_matrix", {"hrf_model": "fir"}),
         ("build_design_matrix", {"drift_model": "cosine"}),
     ):

@@ -45,6 +45,15 @@ def test_mne_profile_rejects_unverified_snirf_reader(monkeypatch):
     assert requirement.status == module.RequirementStatus.INCOMPATIBLE_VERSION
 
 
+def test_dependency_version_constraints_accept_wildcard_and_inclusive_upper_bound():
+    from fnirs_flow.dependencies.resolver import DependencyResolver
+
+    resolver = DependencyResolver()
+    assert resolver._check_version_match("1.9.2", "== 1.9.*, <= 1.9.2")
+    assert not resolver._check_version_match("1.9.3", "== 1.9.*, <= 1.9.2")
+    assert not resolver._check_version_match("1.9.2", "= 1.9.2")
+
+
 @pytest.mark.core
 class TestDependencyModels:
     """Test dependency data models (§15.1)."""

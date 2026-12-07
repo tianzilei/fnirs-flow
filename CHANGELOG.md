@@ -1,6 +1,22 @@
 # Changelog
 
-## [Unreleased] - 2026-12-06
+## [Unreleased] - 2026-12-07
+
+### Evidence pagination and MNE task GLM
+
+- Serve lineage pages from the indexed, verified event log. Support
+  URL-encoded object IDs, stable counts, and typed responses. Add bounded
+  pages for verification results, quarantine, and syntheses for a claim.
+- Stabilize MNE AR(1) fits and covariance for rescaled signals and
+  ill-conditioned designs. Export channel-level contrast standard errors,
+  t statistics, p values, and residual degrees of freedom. Perfect fits
+  retain their effect estimates with unavailable autocorrelation and
+  inference. Recordings with known discontinuities are rejected for AR(1).
+
+Validation passed for 2,730 Python tests with 65 skips. The public
+BIDS-NIRS sample completed all five AR(1) runs and produced channel
+contrast tables and per-channel autocorrelation diagnostics. Of the 280
+channels, 29 reached the configured autocorrelation bound.
 
 ### Public source sync - 2026-12-06
 
@@ -15,22 +31,52 @@
 - Exclude audit-only tests that require private scope inventories and refresh
   the OpenAPI snapshot, generated WebUI types, and bundled frontend.
 
+- Preserve design-history branch pointers during migration, validate object
+  and commit identifiers, check stored objects before reuse, and recognize
+  metadata-only edits in history status and diffs.
+- Check required archive members, quarantine imported custom atoms across
+  package indexes, and report the exact count of subjects with missing
+  inclusion fields.
+- Validate dependency environment paths, isolate invalid local atoms during
+  discovery, and strengthen sanitization of inline SVG.
+- Use second-order sections for MNE SNR filtering, cache verified evidence
+  events, and preserve schema-declared Flow capability manifest fields.
+- Return an API 404 for unknown API routes and expose design-history state
+  errors with their corresponding 404 or 409 responses.
+- Paginate evidence lineage with `limit` and `offset` and return the total
+  matching event count.
+- Support explicit MNE first-level `noise_model: ar1` with a reported
+  autocorrelation estimate. OLS remains the default, including when migrating
+  older Flows in which AR(1) was stored as a label.
+- Verify design-history hashes and compare revisions before saving. Reject
+  edits to read-only imports and preserve newer Flow edits when a draft arrives
+  from an external provider.
+- Stage package imports before publication and provide `migrate-legacy-bundle`
+  to preserve files from older project bundles. Trusted oversized archives can
+  opt in with `--allow-large-package`.
+- Restore the processed-Hb v1.3 MethodAtom templates, preserve successful GLM
+  records when optional window processing fails, and run project-level reports
+  and package exports once per attempt.
+
 The package version remains 1.3.0. Existing Flow saves continue to use the
 ETag migration described below.
 
 #### Validation for this sync
 
-- Python 3.12.14 with MNE 1.12.1 and NumPy 1.26.4 passed 2,633 tests with
-  64 skips for optional dependencies and external data or reference fixtures.
-- Ruff, the generated OpenAPI and TypeScript contract check, release-version
-  consistency, and the direct dependency license and notice check passed.
+- Python 3.12.14 with MNE 1.12.1 and NumPy 1.26.4 passed 2,721 tests with
+  65 skips for optional dependencies and external data or reference fixtures.
+  In its separate Python 3.12.16 environment, Cedalion passed 27 tests covering its API and recording indices.
+- Ruff, core, MNE and Cedalion type checks, the generated OpenAPI and
+  TypeScript contracts, release version consistency, and the direct
+  dependency license and notice check passed.
 - All 41 WebUI unit tests and the development and production builds passed.
-  Chromium passed 16 end-to-end tests with one opt-in external-data test skipped.
-- Wheel and sdist content checks and the isolated wheel CLI and API smoke
+  Chromium passed 17 end-to-end tests, including guided analysis with the
+  public BIDS-NIRS sample. Firefox and WebKit passed 16 tests each.
+- Wheel and sdist content checks and the installed-wheel CLI and API smoke
   checks passed.
-- Firefox and WebKit were unavailable in the browser versions pinned by this
-  snapshot. Other Python versions, separate optional backend environments,
-  and vulnerability audits were outside this validation run.
+
+The real-data browser test runs in Chromium. Other browser projects use
+synthetic fixtures.
 
 ### Reference compatibility updates
 

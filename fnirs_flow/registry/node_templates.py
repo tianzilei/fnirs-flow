@@ -87,5 +87,9 @@ def _load_catalog() -> tuple[dict[str, MethodAtomTemplate], list[MethodAtomTempl
 _named_templates, PROCESSED_HB_V130_TEMPLATES = _load_catalog()
 # Legacy constants share the exact instances registered in the catalog.
 globals().update(_named_templates)
-ALL_NODE_TEMPLATES = [*discover_method_atom_templates(_named_templates), *ACQUISITION_TEMPLATES]
+ALL_NODE_TEMPLATES = [
+    *discover_method_atom_templates(_named_templates),
+    *ACQUISITION_TEMPLATES,
+    *PROCESSED_HB_V130_TEMPLATES,
+]
 attach_common_parameter_options(ALL_NODE_TEMPLATES)

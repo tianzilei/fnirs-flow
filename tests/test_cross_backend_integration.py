@@ -371,14 +371,14 @@ data <- hmrR_MotionCorrectWavelet(data, iqr=2.0)
             # Verify parameters
             # AnalyzIR import stores canonical fnirs-flow names (h_freq/l_freq)
             bp_step = next(s for s in config.steps if s.name == "bandpass_filter")
-            assert bp_step.params["h_freq"] == 0.3
-            assert bp_step.params["l_freq"] == 0.02
+            assert bp_step.params["lpf"] == 0.3
+            assert bp_step.params["hpf"] == 0.02
 
             sci_step = next(s for s in config.steps if s.name == "scalp_coupling_index")
-            assert sci_step.params["sci_threshold"] == 0.7
+            assert sci_step.params["sciThresh"] == 0.7
 
             wavelet_step = next(s for s in config.steps if s.name == "wavelet_motion_correction")
-            assert wavelet_step.params["threshold"] == 2.0
+            assert wavelet_step.params["iqr"] == 2.0
 
     def test_analyzir_to_homer3_unmapped_tracked(self):
         """Verify unmapped AnalyzIR functions are tracked."""

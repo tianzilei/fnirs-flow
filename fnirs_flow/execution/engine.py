@@ -83,6 +83,10 @@ def _build_run_id(sr: dict[str, Any], _seen: set[str] | None = None) -> str:
     Appends an explicit sequence suffix if the BIDS-based ID would collide
     with a previously generated ID in the same batch.
     """
+    for entity in ("subject", "session", "task", "run"):
+        value = str(sr.get(entity) or "")
+        if value in {".", ".."} or any(token in value for token in ("/", "\\", ":", chr(0))):
+            raise ValueError(f"Unsafe {entity} value in run manifest")
     parts = []
     if sr.get("subject"):
         parts.append(f"sub-{sr['subject']}")

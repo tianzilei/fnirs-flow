@@ -6,12 +6,19 @@ import csv
 import gzip
 import json
 import math
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any, cast
 
 from fnirs_flow.infrastructure.filesystem import sha256_file
+
+
+def _safe_path_component(value: str, *, label: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", value) or value.endswith("."):
+        raise ValueError(f"{label} is not a safe path component: {value!r}")
+    return value
 
 
 def _fields(*groups: str) -> list[str]:
@@ -101,6 +108,7 @@ def write_table(path: str | Path, fields: list[str], rows: Iterable[Mapping[str,
 
 
 def write_native_timestamps(root: Path, record_id: str, timestamps: Any) -> tuple[str, str]:
+    record_id = _safe_path_component(record_id, label="record_id")
     path = root / "native_timestamps" / f"{record_id}.csv.gz"
     rows = ({"sample_index": index, "native_timestamp_s": float(value)} for index, value in enumerate(timestamps))
     write_table(path, ["sample_index", "native_timestamp_s"], rows)
@@ -108,7 +116,9 @@ def write_native_timestamps(root: Path, record_id: str, timestamps: Any) -> tupl
 
 
 def write_design_matrix(root: Path, record_id: str, bundle: Any) -> str:
-    path = root / "design_matrices" / f"{record_id}__{bundle.model_id}.csv.gz"
+    record_id = _safe_path_component(record_id, label="record_id")
+    model_id = _safe_path_component(bundle.model_id, label="model_id")
+    path = root / "design_matrices" / f"{record_id}__{model_id}.csv.gz"
     rows = (dict(zip(bundle.regressor_names, row, strict=True)) for row in bundle.matrix)
     write_table(path, list(bundle.regressor_names), rows)
     return path.relative_to(root).as_posix()

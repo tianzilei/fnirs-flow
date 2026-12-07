@@ -112,13 +112,18 @@ def sandwich_covariance(
 def _covariance(x, residuals, weights, df, method, rcond):
     sw = np.sqrt(weights)
     xw, ew = x * sw[:, None], residuals * sw
-    gram = np.einsum("ni,nj->ij", xw, xw, optimize=True)
-    bread = finite_pinv(gram, rcond=rcond or 1e-15)
     if method.casefold() in {"hc0_sandwich", "sandwich_hc0"}:
-        score = xw * ew[:, None]
-        return sandwich_covariance(bread, score, score, optimize=True)
-    residual_sum_squares = float(np.einsum("i,i->", ew, ew, optimize=True))
-    return residual_sum_squares / df * bread
+        influence = finite_pinv(xw, rcond=rcond) * ew
+    else:
+        # The singular values of R equal those of the weighted design. Working
+        # from R avoids squaring the condition number in the normal equations.
+        _, singular_values, vectors = np.linalg.svd(np.linalg.qr(xw, mode="r"), full_matrices=False)
+        cutoff = (rcond if rcond is not None else max(xw.shape) * np.finfo(float).eps) * singular_values[0]
+        inverse = np.divide(1.0, singular_values, out=np.zeros_like(singular_values),
+                            where=singular_values > cutoff)
+        residual_sd = np.linalg.norm(ew) / np.sqrt(df)
+        influence = vectors.T * (residual_sd * inverse)
+    return np.einsum("ik,jk->ij", influence, influence, optimize=False)
 
 
 def _check_covariance(covariance: np.ndarray, config: SolverConfig) -> None:
@@ -169,9 +174,17 @@ def fit_first_level(
     if rank < x.shape[1]:
         raise ValueError("design matrix is rank deficient")
 
-    beta, _ = _weighted_fit(y, x, np.ones(len(y)), config.rank_rcond)
+    if len(y) <= rank:
+        raise ValueError("INSUFFICIENT_RESIDUAL_DF")
+    beta, initial_residuals = _weighted_fit(y, x, np.ones(len(y)), config.rank_rcond)
     rho, ar_iterations, ar_converged, fit_x, fit_y = 0.0, 0, True, x, y
-    if requested.startswith("ar1"):
+    # A perfect fit leaves only round-off in the residuals. Its lag-one
+    # correlation and residual variance are not estimable from the data.
+    response_scale = float(np.max(np.abs(y)))
+    residual_floor = 32 * np.finfo(float).eps * response_scale
+    ar_requested = requested.startswith("ar1")
+    perfect_ar_fit = ar_requested and float(np.max(np.abs(initial_residuals))) <= residual_floor
+    if ar_requested and not perfect_ar_fit:
         ar_converged, previous_beta = False, beta
         for ar_iterations in range(1, config.ar_max_iterations + 1):
             new_rho = _estimate_rho(y - _matrix_vector(x, previous_beta), config.rho_bound)
@@ -179,7 +192,7 @@ def fit_first_level(
             beta, _ = _weighted_fit(fit_y, fit_x, np.ones(len(fit_y)), config.rank_rcond)
             if (
                 abs(new_rho - rho) <= config.ar_tolerance
-                and np.max(np.abs(beta - previous_beta)) <= config.ar_tolerance
+                and np.max(np.abs(_matrix_vector(x, beta - previous_beta))) <= config.ar_tolerance * response_scale
             ):
                 rho, ar_converged = new_rho, True
                 break
@@ -188,8 +201,9 @@ def fit_first_level(
             raise ValueError("AR_NOT_CONVERGED")
 
     weights = np.ones(len(fit_y))
-    irls_iterations, irls_converged, robust_scale = 0, requested != "ar1_irls", None
-    if requested == "ar1_irls":
+    run_irls = requested == "ar1_irls" and not perfect_ar_fit
+    irls_iterations, irls_converged, robust_scale = 0, not run_irls, None
+    if run_irls:
         irls_converged = False
         for irls_iterations in range(1, config.irls_max_iterations + 1):
             new_weights, robust_scale = _huber_weights(
@@ -208,7 +222,7 @@ def fit_first_level(
             raise ValueError("IRLS_NOT_CONVERGED")
 
     residuals = y - _matrix_vector(x, beta)
-    fit_residuals = fit_y - _matrix_vector(fit_x, beta)
+    fit_residuals = np.zeros_like(fit_y) if perfect_ar_fit else fit_y - _matrix_vector(fit_x, beta)
     fit_rank = int(np.linalg.matrix_rank(fit_x * np.sqrt(weights)[:, None], tol=config.rank_rcond))
     df = int(np.sum(weights >= config.minimum_effective_weight)) - fit_rank
     if df <= 0:
@@ -234,6 +248,7 @@ def fit_first_level(
         "solver_effective": requested,
         "solver_version": "processed_hb_solver_v2",
         "ar1_rho": rho,
+        "ar1_rho_estimable": ar_requested and not perfect_ar_fit,
         "ar_iterations": ar_iterations,
         "ar_converged": ar_converged,
         "irls_iterations": irls_iterations,
