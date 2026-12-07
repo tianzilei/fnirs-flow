@@ -11,14 +11,14 @@ from pathlib import Path
 from threading import get_ident
 from typing import Any, Protocol, cast
 
-from fnirs_flow.application.errors import (
+from fnirs_flow.domain.errors import (
+    ProjectBundleError,
     ProjectLockTimeoutError,
     ProjectRevisionConflictError,
     ProjectTransactionError,
 )
 from fnirs_flow.infrastructure.concurrency import CrossProcessLock, LockHolder, get_lock_registry
 from fnirs_flow.infrastructure.filesystem import macos_metadata_ignore
-from fnirs_flow.infrastructure.project_bundle import ProjectBundleError
 
 
 class ProjectStoreProtocol(Protocol):

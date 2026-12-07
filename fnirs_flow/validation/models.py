@@ -4,18 +4,9 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
+from fnirs_flow.reporting.readiness import ReadinessCheck as ReadinessCheck
+from fnirs_flow.reporting.readiness import ReadinessResult as ReadinessResult
 from fnirs_flow.reporting.readiness import RiskItem as RiskItem
-
-
-class ReadinessCheck(BaseModel):
-    name: str
-    status: str = Field(pattern="^(pass|warn|fail|skip)$")
-    message: str = ""
-
-
-class ReadinessResult(BaseModel):
-    status: str = Field(pattern="^(Ready|Needs Attention|Blocked)$")
-    checks: list[ReadinessCheck] = Field(default_factory=list)
 
 
 class ValidationReport(BaseModel):

@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from fnirs_flow.api.router_dependencies import bind_router_context, current_store
+from fnirs_flow.application.project_recommendations import read_recommendation_decision
 from fnirs_flow.recommendation import build_static_decision, confirm_decision
 from fnirs_flow.recommendation.diff import decision_diff, reevaluate_decision
 from fnirs_flow.recommendation.store import RecommendationStore
@@ -23,7 +24,7 @@ def _dump(decision: Any) -> dict[str, Any]:
 def _recommendation_store() -> RecommendationStore:
     """Resolve storage from the configured project store, never the CWD."""
     project_store = current_store()
-    return RecommendationStore(Path(project_store._base_dir) / "recommendation_decisions.jsonl")
+    return RecommendationStore(Path(project_store.base_dir) / "recommendation_decisions.jsonl")
 
 
 class StaticRecommendationRequest(BaseModel):
@@ -86,7 +87,7 @@ async def create_project_recommendation(project_id: str, request: StaticRecommen
 
 @router.get("/api/projects/{project_id}/recommendations")
 async def get_current_project_recommendation(project_id: str) -> dict[str, Any]:
-    decision = current_store().get_recommendation_decision(project_id)
+    decision = read_recommendation_decision(current_store(), project_id)
     if decision is None:
         raise HTTPException(status_code=404, detail="Recommendation decision not found")
     return _dump(decision)
@@ -97,7 +98,7 @@ async def confirm_project_recommendation(
     project_id: str, decision_id: str, request: RecommendationConfirmationRequest
 ) -> dict[str, Any]:
     store = current_store()
-    previous = store.get_recommendation_decision(project_id, decision_id)
+    previous = read_recommendation_decision(store, project_id, decision_id)
     if previous is None:
         raise HTTPException(status_code=404, detail="Recommendation decision not found")
     try:
@@ -110,7 +111,7 @@ async def confirm_project_recommendation(
 
 @router.get("/api/projects/{project_id}/recommendations/{decision_id}")
 async def get_project_recommendation(project_id: str, decision_id: str) -> dict[str, Any]:
-    decision = current_store().get_recommendation_decision(project_id, decision_id)
+    decision = read_recommendation_decision(current_store(), project_id, decision_id)
     if decision is None:
         raise HTTPException(status_code=404, detail="Recommendation decision not found")
     return _dump(decision)
@@ -119,7 +120,7 @@ async def get_project_recommendation(project_id: str, decision_id: str) -> dict[
 @router.post("/api/projects/{project_id}/recommendations/{decision_id}/reevaluate")
 async def reevaluate_project_recommendation(project_id: str, decision_id: str) -> dict[str, Any]:
     store = current_store()
-    previous = store.get_recommendation_decision(project_id, decision_id)
+    previous = read_recommendation_decision(store, project_id, decision_id)
     if previous is None:
         raise HTTPException(status_code=404, detail="Recommendation decision not found")
     decision = reevaluate_decision(previous)
@@ -130,8 +131,8 @@ async def reevaluate_project_recommendation(project_id: str, decision_id: str) -
 @router.get("/api/projects/{project_id}/recommendations/{from_id}/diff/{to_id}")
 async def diff_project_recommendations(project_id: str, from_id: str, to_id: str) -> dict[str, Any]:
     store = current_store()
-    before = store.get_recommendation_decision(project_id, from_id)
-    after = store.get_recommendation_decision(project_id, to_id)
+    before = read_recommendation_decision(store, project_id, from_id)
+    after = read_recommendation_decision(store, project_id, to_id)
     if before is None or after is None:
         raise HTTPException(status_code=404, detail="Recommendation decision not found")
     return decision_diff(before, after)

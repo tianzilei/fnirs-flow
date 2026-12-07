@@ -6,6 +6,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from fnirs_flow.domain.project_models import ProjectRead as ProjectRead
+from fnirs_flow.domain.project_models import ProjectSnapshot as ProjectSnapshot
 from fnirs_flow.validation.models import ReadinessResult
 
 
@@ -18,22 +20,6 @@ class ProjectCreate(BaseModel):
     )
     description: str = Field(default="", max_length=1024)
     data_root: str = Field(default="", max_length=4096)
-
-
-class ProjectRead(BaseModel):
-    id: str
-    name: str
-    description: str
-    data_root: str = ""
-    flow_id: str = ""
-    package_path: str = ""
-    storage_format: str = "fnirsflow_bundle"
-    revision: int = 0
-    integrity_status: str = "unknown"
-    last_verified_at: str | None = None
-    verification_scope: str | None = None
-    integrity_error: str | None = None
-    busy_operation: str | None = None
 
 
 class ProjectStatus(BaseModel):
@@ -152,14 +138,6 @@ class ParticipantTableImportResult(BaseModel):
     column_role_map: dict[str, Any] = Field(default_factory=dict)
     validation_report: dict[str, Any] = Field(default_factory=dict)
     preview_rows: list[dict[str, Any]] = Field(default_factory=list)
-
-
-class ProjectSnapshot(BaseModel):
-    snapshot_id: str
-    revision: int
-    created_at: str
-    recommendation_decision_id: str | None = None
-    recommendation_rules_version: str | None = None
 
 
 class RunExportRecordingEvidence(BaseModel):

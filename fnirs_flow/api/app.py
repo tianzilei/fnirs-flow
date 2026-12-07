@@ -58,7 +58,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from fnirs_flow.api.concurrency import get_lock_registry
 
     store = get_store()
-    lock_dir = store._base_dir / ".locks"
+    lock_dir = store.lock_dir
     try:
         get_lock_registry(lock_dir=lock_dir)
     except ValueError:
@@ -153,8 +153,8 @@ def _local_path_roots(project_id: str) -> list[Path]:
     """Roots from which API clients may ask the server to read local files."""
     store = get_store()
     roots = [
-        store._base_dir.resolve(),  # Project bundles and exported packages.
-        store._bundles.workspace_path(project_id).resolve(),
+        store.base_dir.resolve(),  # Project bundles and exported packages.
+        store.workspace_path(project_id).resolve(),
         store.get_output_dir(project_id).resolve(),
     ]
     project_data_root = store.get_project_data_root(project_id)

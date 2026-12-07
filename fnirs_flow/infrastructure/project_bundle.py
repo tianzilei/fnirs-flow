@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from fnirs_flow.application.errors import ProjectLockTimeoutError
+from fnirs_flow.domain.errors import ProjectBundleError, ProjectLockTimeoutError
 from fnirs_flow.infrastructure.concurrency import get_lock_registry
 from fnirs_flow.infrastructure.filesystem import (
     is_macos_metadata_path,
@@ -45,10 +45,6 @@ MAX_PROJECT_METADATA_BYTES = MAX_BUNDLE_MANIFEST_BYTES  # Compatibility alias fo
 MAX_MEMBER_BYTES = 8 * 1024**2  # single file must not exceed 8 MiB
 MAX_COMPRESSION_RATIO = 1000  # reject zip-bomb-like ratios
 _PROJECT_LIST_FIELDS = ("id", "name", "description")
-
-
-class ProjectBundleError(ValueError):
-    """Raised when an editable project bundle is corrupt or unsafe."""
 
 
 class ProjectBundleCapacityError(ProjectBundleError):

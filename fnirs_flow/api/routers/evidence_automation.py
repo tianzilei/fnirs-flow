@@ -36,7 +36,7 @@ router = APIRouter(prefix="/api/evidence", dependencies=[Depends(bind_router_con
 
 
 def _root() -> Path:
-    return Path(current_store()._base_dir) / "automated_evidence"
+    return Path(current_store().base_dir) / "automated_evidence"
 
 
 def _workspace() -> AutomatedEvidenceWorkspace:

@@ -34,6 +34,28 @@ BIDS-NIRS sample completed all five AR(1) runs and produced channel
 contrast tables and per-channel autocorrelation diagnostics. Of the 280
 channels, 29 reached the configured autocorrelation bound.
 
+### Architecture guardrails - 2026-12-07
+
+- Split bundle-backed project persistence into read, write, bundle, and
+  design-history modules. API and application code use public store methods
+  for runtime paths, committed jobs, workspace lookup, and locking.
+- Move shared project errors, portable paths, Flow persistence, artifact and
+  provenance records, and canonical JSON into the domain package. Preserve
+  compatibility imports at their previous locations.
+- Move the content-addressed preprocessing cache to infrastructure. Keep the
+  previous execution import available.
+- Separate processed-Hb input preflight, runtime helpers, and derivative
+  publication. Frozen-input hashes and project-relative artifact resolution
+  are checked during preflight.
+- Share the guided Task GLM contract between the API and CLI through the
+  application layer. The API routes, contract digest, and CLI behavior remain
+  compatible.
+- Keep recommendation decisions as JSON in the project store and validate
+  them against the versioned schema in the application layer. Move shared
+  readiness models and node safety checks to their owning packages.
+- Add regression coverage for dependency direction, public store methods,
+  transaction rollback, and startup recovery of stale staging directories.
+
 ### Public source sync - 2026-12-06
 
 - Add guided task setup, recording preflight, recoverable submission, and

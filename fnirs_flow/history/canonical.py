@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from fnirs_flow.infrastructure.canonical_json import canonical_json_bytes as canonical_json_bytes
-from fnirs_flow.infrastructure.canonical_json import canonical_json_sha256
+from fnirs_flow.domain.canonical_json import canonical_json_bytes as canonical_json_bytes
+from fnirs_flow.domain.canonical_json import canonical_json_sha256
 
 
 def compute_object_id(design_object: dict[str, Any]) -> str:

@@ -33,6 +33,17 @@ class RiskItem(BaseModel):
     status: str = Field(default="open", pattern="^(open|acknowledged|resolved|ignored)$")
 
 
+class ReadinessCheck(BaseModel):
+    name: str
+    status: str = Field(pattern="^(pass|warn|fail|skip)$")
+    message: str = ""
+
+
+class ReadinessResult(BaseModel):
+    status: str = Field(pattern="^(Ready|Needs Attention|Blocked)$")
+    checks: list[ReadinessCheck] = Field(default_factory=list)
+
+
 def write_risk_register(risks: list[RiskItem], outdir: Path) -> Path:
     """Write risk_register.json with atom-level affected objects."""
     data = {

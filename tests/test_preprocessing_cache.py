@@ -112,7 +112,7 @@ def test_preprocessing_reuses_exact_samples_and_invalidates_descendants(tmp_path
 
 
 def test_cache_authenticates_entries_before_deserialization(tmp_path, monkeypatch):
-    import fnirs_flow.execution.preprocessing_cache as cache
+    import fnirs_flow.infrastructure.preprocessing_cache as cache
 
     path = tmp_path / "input.snirf"
     path.write_bytes(b"recording")

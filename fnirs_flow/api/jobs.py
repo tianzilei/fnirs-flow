@@ -162,13 +162,13 @@ class ExecutionJobManager:
         return self.store.get_output_dir(project_id) / "attempts" / attempt_id
 
     def _preview_root(self, project_id: str) -> Path:
-        return self.store._base_dir / ".task_previews" / project_id
+        return self.store.runtime_dir(".task_previews", project_id)
 
     def preview_output_dir(self, project_id: str, attempt_id: str) -> Path:
         return self._preview_root(project_id) / attempt_id / "results"
 
     def _cancel_marker(self, project_id: str, attempt_id: str) -> Path:
-        return self.store._base_dir / ".execution_control" / project_id / f"{attempt_id}.cancel"
+        return self.store.runtime_dir(".execution_control", project_id, f"{attempt_id}.cancel")
 
     def _try_own_preview(self, key: tuple[str, str]) -> BinaryIO | None:
         return try_open_file_lock(self._cancel_marker(*key).with_suffix(".preview.lock"))
@@ -217,7 +217,7 @@ class ExecutionJobManager:
     def _read_project_jobs(self, project_id: str) -> list[tuple[ExecutionJobRead, TaskPreviewScope | None]]:
         formal: dict[str, ExecutionJobRead] = {}
         try:
-            committed = self.store._bundles.read_committed_execution_jobs(project_id)
+            committed = self.store.read_committed_execution_jobs(project_id)
         except ProjectBundleError as exc:
             logger.warning("Could not read committed execution jobs for %s: %s", project_id, exc)
         else:
@@ -323,7 +323,7 @@ class ExecutionJobManager:
             self._previews[key] = scope
 
     def _refresh_formal_jobs(self, project_id: str) -> None:
-        revision = self.store._bundles.read_current_revision(project_id)
+        revision = self.store.read_current_revision(project_id)
         if revision == 0 or revision == self._observed_revisions.get(project_id):
             return
         for job, scope in self._read_project_jobs(project_id):
@@ -393,7 +393,7 @@ class ExecutionJobManager:
                 # A same-key replay has already returned. A new guided submission must
                 # still match the confirmed plan if a competing write advanced the revision.
                 if (checked_confirmation_revision is not None
-                        and self.store._bundles.read_current_revision(project_id) != checked_confirmation_revision):
+                        and self.store.read_current_revision(project_id) != checked_confirmation_revision):
                     check_confirmation(self.store, project_id, confirmation_id)
                 if preview_scope is None:
                     self._write_job(job, None)
@@ -544,7 +544,7 @@ class ExecutionJobManager:
             return job
 
     def _committed_formal_job(self, project_id: str, attempt_id: str) -> ExecutionJobRead | None:
-        committed = self.store._bundles.read_committed_execution_jobs(project_id).get(attempt_id)
+        committed = self.store.read_committed_execution_jobs(project_id).get(attempt_id)
         if committed is None:
             return None
         return self._parse_job(project_id, attempt_id, committed, preview=False)[0]

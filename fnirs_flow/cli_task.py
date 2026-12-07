@@ -21,7 +21,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 from urllib.request import build_opener
 from uuid import uuid4
 
-from fnirs_flow.api.guided_actions import (
+from fnirs_flow.application.guided_contract import (
     guided_write_contract,
     guided_write_v1,
 )

@@ -11,7 +11,7 @@ platform metadata are excluded from the public release.
 | Document | Use |
 |---|---|
 | [Quick start](../README.md) | Installation, CLI, and WebUI workflows |
-| [Changelog](../CHANGELOG.md) | Release history and validation results |
+| [Changelog](../CHANGELOG.md) | Release history, architecture changes, and validation results |
 | [Public release](../PUBLIC_RELEASE.md) and [manifest](../PUBLIC_RELEASE_MANIFEST.json) | Release scope and file hashes |
 | [Public sync specification](../PUBLIC_SYNC_SPEC.md) | Whitelist and publication checks |
 | [Public API and CLI](specs/fnirs_flow_public_api.md) | HTTP contracts, CLI examples, evidence lineage, and MNE AR(1) |
