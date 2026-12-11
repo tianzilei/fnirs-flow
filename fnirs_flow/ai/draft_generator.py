@@ -10,6 +10,7 @@ from fnirs_flow.flow.atoms import Position
 from fnirs_flow.registry.node_library import create_builtin_library
 from fnirs_flow.registry.presets import create_builtin_preset_library
 from fnirs_flow.registry.scenarios import ScenarioRegistry
+from fnirs_flow.resources import load_example_flow
 
 TEMPLATE_ALIASES = {
     "filtering": "bandpass_filter",
@@ -51,12 +52,18 @@ def _scenario_template_plan(scenario_id: str, required_atom_types: list[str]) ->
     return plan
 
 
-def _default_task_contrasts(conditions: list[str]) -> list[dict[str, Any]]:
+def _default_task_contrasts(conditions: list[str], modeled: list[str]) -> list[dict[str, Any]]:
     if len(conditions) < 2:
         return []
     control = next((condition for condition in conditions if condition.lower() == "control"), conditions[-1])
     return [
-        {"name": f"{condition}_vs_{control}", "condition": condition, "baseline": control}
+        {
+            "name": f"{condition}_vs_{control}",
+            "condition": condition,
+            "baseline": control,
+            "conditions": modeled,
+            "weights": [int(name == condition) - int(name == control) for name in modeled],
+        }
         for condition in conditions
         if condition != control
     ]
@@ -120,6 +127,7 @@ def generate_draft_flow(
     study_name: str = "",
     data_format: str = "snirf",
     conditions: list[str] | None = None,
+    model_conditions: list[str] | None = None,
     model_name: str = "template_based",
     assumptions: list[str] | None = None,
     user_confirmations: list[str] | None = None,
@@ -134,7 +142,8 @@ def generate_draft_flow(
         scenario_id: One of: task, resting_state, machine_learning, etc.
         study_name: Human-readable study name.
         data_format: Data format (snirf, nirx, hitachi, etc.)
-        conditions: Experimental conditions (for task-based designs).
+        conditions: Planned comparison conditions for task-based designs.
+        model_conditions: Ordered model labels, including any additional recorded regressors.
         model_name: Identifier for the generation model.
         assumptions: List of assumptions made during generation.
         user_confirmations: Items requiring user confirmation.
@@ -142,6 +151,28 @@ def generate_draft_flow(
     Returns:
         A flow dict with AI generation metadata.
     """
+    if data_format.casefold() == "vendor_processed_hb":
+        flow = load_example_flow("vendor_processed_hb_flow.json")
+        flow["flow_id"] = f"draft-processed-hb-{uuid.uuid4().hex[:8]}"
+        flow["name"] = study_name or "Vendor-processed Hb draft"
+        flow["metadata"]["ai_generation"] = {
+            "generated_by": "generative_ai",
+            "model": model_name,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+            "input_summary": "Vendor-processed Hb from the frozen manifest",
+            "assumptions": ["Signal is vendor-processed Hb. Absolute units are unverified.", *(assumptions or [])],
+            "requires_user_confirmation": [
+                "Verify the frozen event and contrast definitions and vendor-processed Hb provenance.",
+                *(user_confirmations or []),
+            ],
+            "confirmed_parameters": [],
+            "not_used_for_execution": True,
+        }
+        return flow
+
+    if data_format.casefold() not in {"snirf", "bids-snirf"}:
+        raise ValueError("The raw-signal Flow templates require SNIRF or BIDS-SNIRF recordings.")
+
     registry = ScenarioRegistry()
     scenario = registry.get(scenario_id)
     if scenario is None:
@@ -150,8 +181,11 @@ def generate_draft_flow(
     node_lib = create_builtin_library()
     preset_lib = create_builtin_preset_library()
 
-    confirmed_conditions = conditions or []
-    contrasts = _default_task_contrasts(confirmed_conditions)
+    planned_conditions = list(dict.fromkeys(conditions or []))
+    confirmed_conditions = list(dict.fromkeys(model_conditions or planned_conditions))
+    if not set(planned_conditions).issubset(confirmed_conditions):
+        raise ValueError("Every planned comparison condition must be in the task model.")
+    contrasts = _default_task_contrasts(planned_conditions, confirmed_conditions)
 
     # Build nodes from the scenario. The task template is an executable
     # default path; broad optional branches that need unavailable external
@@ -224,7 +258,18 @@ def generate_draft_flow(
         f"Scenario: {scenario.name}",
     ]
     if conditions:
-        default_assumptions.append(f"Conditions: {', '.join(conditions)}")
+        default_assumptions.append(f"Modeled conditions: {', '.join(confirmed_conditions)}")
+        additional = [label for label in confirmed_conditions if label not in planned_conditions]
+        if additional:
+            default_assumptions.append(
+                f"Additional recorded model terms have zero contrast weights: {', '.join(additional)}."
+            )
+    elif scenario_id == "task":
+        default_assumptions.append(
+            "Task conditions and event mapping are pending. Fill them from the recorded event labels."
+        )
+    if contrasts and scenario_id == "task":
+        default_assumptions.append("Template contrasts use control, or the last specified condition, as the reference.")
     all_assumptions = default_assumptions + (assumptions or [])
 
     # Build confirmations
@@ -232,6 +277,10 @@ def generate_draft_flow(
     for atom_type in scenario.required_atom_types:
         if atom_type in ("motion_correction", "filtering", "design_matrix", "first_level_glm", "contrast"):
             default_confirmations.append(f"{atom_type}: confirm parameters match study design")
+    if scenario_id == "task":
+        default_confirmations.append(
+            "Verify condition names, event mapping, and contrast weights against the study design."
+        )
     all_confirmations = default_confirmations + (user_confirmations or [])
 
     # Build flow

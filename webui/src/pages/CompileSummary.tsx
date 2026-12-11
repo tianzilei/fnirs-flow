@@ -1,4 +1,4 @@
-import { Layers, FileCode2, GitBranch, RotateCw } from 'lucide-react';
+import { FileCode2 } from 'lucide-react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '../store';
@@ -34,32 +34,12 @@ export function CompileSummary() {
 
       {result && (
         <div className="compile-results">
-          <section className="metrics-grid">
-            <div className="metric">
-              <RotateCw size={18} />
-              <span className="metric-value">{result.flow_id || '-'}</span>
-              <span className="metric-label">Flow ID</span>
-            </div>
-            <div className="metric">
-              <GitBranch size={18} />
-              <span className="metric-value">{result.revision || '-'}</span>
-              <span className="metric-label">Flow Revision</span>
-            </div>
-            <div className="metric">
-              <Layers size={18} />
-              <span className="metric-value">{result.steps ?? '-'}</span>
-              <span className="metric-label">Steps</span>
-            </div>
-            <div className="metric">
-              <FileCode2 size={18} />
-              <span className="metric-value">{result.layers ?? '-'}</span>
-              <span className="metric-label">DAG Layers</span>
-            </div>
-          </section>
+          <dl className="compile-flow-meta">
+            <div><dt>Flow ID</dt><dd><code>{result.flow_id || '—'}</code></dd></div>
+            <div><dt>Flow revision</dt><dd>{result.revision ?? '—'}</dd></div>
+          </dl>
 
-          <section className="dag-preview-section">
-            <DagLayerPreview layers={result.dag_layers} />
-          </section>
+          <DagLayerPreview layers={result.dag_layers} layerCount={result.layers} stepCount={result.steps} />
 
           {result.output_files && result.output_files.length > 0 && (
             <section className="compiled-files-panel">

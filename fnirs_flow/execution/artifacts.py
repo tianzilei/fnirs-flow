@@ -1,48 +1,17 @@
-"""Artifact store: tracks and registers execution artifacts."""
+"""Artifact manifest helpers.
+
+The record and store contracts live in :mod:`fnirs_flow.domain.artifacts` so
+adapters can emit them without importing the execution package.
+"""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
 
-from pydantic import BaseModel, Field
-
-
-class ArtifactRecord(BaseModel):
-    artifact_id: str
-    subject: str = ""
-    session: str = ""
-    task: str = ""
-    run: str = ""
-    step_id: str = ""
-    artifact_type: str = ""
-    uri: str = ""
-    path: str = ""
-    sha256: str = ""
-    created_at: str = ""
-
-
-class ArtifactManifest(BaseModel):
-    schema_version: str = "0.1.0"
-    run_id: str = ""
-    artifacts: list[ArtifactRecord] = Field(default_factory=list)
-
-
-class ArtifactStore:
-    def __init__(self) -> None:
-        self._artifacts: list[ArtifactRecord] = []
-
-    def register(self, artifact: ArtifactRecord) -> None:
-        self._artifacts.append(artifact)
-
-    def all(self) -> list[ArtifactRecord]:
-        return list(self._artifacts)
-
-    def to_manifest(self, run_id: str = "") -> ArtifactManifest:
-        return ArtifactManifest(
-            run_id=run_id,
-            artifacts=self._artifacts,
-        )
+from fnirs_flow.domain.artifacts import ArtifactManifest as ArtifactManifest
+from fnirs_flow.domain.artifacts import ArtifactRecord as ArtifactRecord
+from fnirs_flow.domain.artifacts import ArtifactStore as ArtifactStore
 
 
 def write_artifact_manifest(manifest: ArtifactManifest, outdir: Path) -> Path:
@@ -50,3 +19,6 @@ def write_artifact_manifest(manifest: ArtifactManifest, outdir: Path) -> Path:
     path = outdir / "artifact_manifest.json"
     path.write_text(json.dumps(manifest.model_dump(), indent=2), encoding="utf-8")
     return path
+
+
+__all__ = ["ArtifactManifest", "ArtifactRecord", "ArtifactStore", "write_artifact_manifest"]

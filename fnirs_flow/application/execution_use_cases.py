@@ -21,6 +21,7 @@ from fnirs_flow.application.models import (
     RunSummary,
 )
 from fnirs_flow.application.project_flow import get_import_metadata
+from fnirs_flow.application.project_recommendations import read_recommendation_decision
 from fnirs_flow.infrastructure.project_store import ProjectStore
 
 logger = logging.getLogger(__name__)
@@ -227,7 +228,7 @@ def execute_project_runs(
         design_head = store.get_design_head(project_id)
         design_commit_id = design_head["commit_id"] if design_head else ""
         snapshot_id = snap.snapshot_id if snap else ""
-        recommendation = store.get_recommendation_decision(project_id)
+        recommendation = read_recommendation_decision(store, project_id)
         flow = store.get_flow(project_id) or {}
         guide = flow.get("metadata", {}).get("checklist", {}).get("guided_task", {})
         guided = bool(attempt_id and guide.get("mode") in {"own", "example"})

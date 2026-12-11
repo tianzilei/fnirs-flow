@@ -148,11 +148,11 @@ def _is_ignored_sidecar(path: Path) -> bool:
     return is_macos_metadata_path(path)
 
 
-def _discover_local_bids_nirs(
+def inspect_local_bids_nirs(
     entry: DatasetEntry,
-    outdir: Path,
     *,
     local_root_override: Path | None = None,
+    include_participant_metadata: bool = True,
 ) -> DataManifest:
     """Discover local BIDS-NIRS files and generate a manifest."""
     local_root = (
@@ -201,7 +201,7 @@ def _discover_local_bids_nirs(
             )
 
         participants_path = local_root / "participants.tsv"
-        if participants_path.exists() and not _is_ignored_sidecar(participants_path):
+        if include_participant_metadata and participants_path.exists() and not _is_ignored_sidecar(participants_path):
             participant_table = read_participant_table(participants_path)
             metadata_tables.append(
                 MetadataTableReference(
@@ -308,9 +308,8 @@ def discover_dataset(
     if entry.source_kind == "mne_nirs_dataset":
         manifest = _discover_mne_dataset(entry, compiled_dir)
     elif entry.source_kind == "local_bids_nirs":
-        manifest = _discover_local_bids_nirs(
+        manifest = inspect_local_bids_nirs(
             entry,
-            compiled_dir,
             local_root_override=Path(local_root) if local_root else None,
         )
     else:

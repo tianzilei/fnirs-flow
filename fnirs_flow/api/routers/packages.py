@@ -5,9 +5,11 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from starlette.concurrency import run_in_threadpool
+from starlette.responses import FileResponse
 
 from fnirs_flow.api.error_responses import api_error
 from fnirs_flow.api.models import (
@@ -17,6 +19,7 @@ from fnirs_flow.api.models import (
     ImportStatus,
     PackageProfile,
     ProjectRead,
+    RevisionLabelUpdate,
     VersionHistoryEntry,
 )
 from fnirs_flow.api.router_dependencies import bind_router_context, current_store, resolve_current_path
@@ -32,6 +35,7 @@ from fnirs_flow.application.run_exports import (
     run_export_request,
 )
 from fnirs_flow.infrastructure.project_bundle import ProjectBundleError
+from fnirs_flow.infrastructure.project_store import ProjectStore
 
 logger = logging.getLogger(__name__)
 router = APIRouter(dependencies=[Depends(bind_router_context)])
@@ -43,6 +47,17 @@ def _store() -> Any:
 
 def _resolve_package_path(value: str, project_id: str) -> Path:
     return resolve_current_path(value, project_id, "Package path")
+
+
+def _export_download_url(store: ProjectStore, project_id: str, package_path: str) -> str | None:
+    export_dir = store.get_run_package_dir(project_id)
+    try:
+        relative_file = Path(package_path).relative_to(export_dir)
+    except ValueError:
+        # Legacy lookups may still refer to archives saved in a project workspace.
+        return None
+    query = urlencode({"file": relative_file.as_posix()})
+    return f"/api/projects/{project_id}/export-package/download?{query}"
 
 
 def _run_evidence_error(exc: RunExportError, stage: str) -> HTTPException:
@@ -85,16 +100,25 @@ async def get_version_history_endpoint(project_id: str) -> Any:
     store = _store()
     if store.get(project_id) is None:
         raise HTTPException(status_code=404, detail="Project not found")
-    return store.get_version_history(project_id)
+    return await run_in_threadpool(store.get_version_history, project_id)
+
+
+@router.put("/api/projects/{project_id}/version-history/{revision}/label", response_model=VersionHistoryEntry)
+async def label_bundle_revision_endpoint(project_id: str, revision: int, body: RevisionLabelUpdate) -> Any:
+    result = await run_in_threadpool(_store().set_bundle_revision_label, project_id, revision, body.label)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Project revision not found")
+    return result
 
 
 @router.post("/api/projects/{project_id}/export-package", response_model=ExportResult)
 async def export_package_endpoint(project_id: str, data: ExportRequest | None = None) -> Any:
     request = data or ExportRequest()
+    store = _store()
     try:
         result = await run_in_threadpool(
             export_project_package,
-            _store(),
+            store,
             project_id,
             profile_id=request.profile,
             snapshot_id=request.snapshot_id,
@@ -115,20 +139,41 @@ async def export_package_endpoint(project_id: str, data: ExportRequest | None = 
         raise api_error(500, "EXPORT_FAILED", str(exc), "export", recoverable=True,
                         suggested_action="Check output permissions and server logs") from exc
     if result is None:
-        status = 404 if _store().get(project_id) is None else 409
+        status = 404 if store.get(project_id) is None else 409
         raise api_error(status, "PROJECT_NOT_FOUND" if status == 404 else "PLAN_NOT_COMPILED",
                         "Project or compiled plan not found", "export", recoverable=status == 409,
                         suggested_action="Compile the Flow first")
-    return result
+    return result.model_copy(update={"download_url": _export_download_url(store, project_id, result.package_path)})
+
+
+@router.get("/api/projects/{project_id}/export-package/download", response_class=FileResponse)
+def download_export_package_endpoint(project_id: str, file: str = Query(min_length=1, max_length=1200)) -> FileResponse:
+    store = _store()
+    if not store.project_exists(project_id):
+        raise HTTPException(status_code=404, detail="Project not found")
+    relative_file = Path(file)
+    if relative_file.is_absolute() or ".." in relative_file.parts or not relative_file.name.endswith(".fnirsflow.zip"):
+        raise HTTPException(status_code=404, detail="Package not found")
+    export_dir = store.get_run_package_dir(project_id)
+    try:
+        target = export_dir / relative_file
+        resolved = target.resolve(strict=True)
+        if (resolved != export_dir.parent.resolve() / project_id / relative_file or
+                not resolved.is_file()):
+            raise HTTPException(status_code=404, detail="Package not found")
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail="Package not found") from exc
+    return FileResponse(resolved, media_type="application/zip", filename=resolved.name)
 
 
 @router.get("/api/projects/{project_id}/export-package", response_model=RunExportLookup)
 async def read_export_package_endpoint(
     project_id: str, run_id: str = Query(min_length=1, max_length=200), include_history: bool = False,
 ) -> RunExportLookup:
+    store = _store()
     try:
         result = await run_in_threadpool(
-            read_formal_run_package, _store(), project_id, run_id, include_history=include_history,
+            read_formal_run_package, store, project_id, run_id, include_history=include_history,
         )
     except RunExportError as exc:
         status, action = {
@@ -145,7 +190,7 @@ async def read_export_package_endpoint(
     if result is None:
         raise api_error(404, "PROJECT_NOT_FOUND", "Project not found", "read_export", recoverable=True,
                         suggested_action="Use the project that owns this run")
-    return result
+    return result.model_copy(update={"download_url": _export_download_url(store, project_id, result.package_path)})
 
 
 @router.post("/api/projects/{project_id}/attempts/{attempt_id}/archive", response_model=RunArchiveResult)

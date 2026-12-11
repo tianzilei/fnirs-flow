@@ -1,357 +1,297 @@
-import { useEffect, useState } from 'react';
+import { type FormEvent, useCallback, useId, useState } from 'react';
+import { ChevronRight } from 'lucide-react';
 import {
-  BranchInfo,
+  checkoutDesignBranch,
   createDesignBranch,
   createDesignCommit,
   deleteDesignBranch,
-  checkoutDesignBranch,
-  DesignCommitLogEntry,
-  DesignHistoryStatus,
   formatApiError,
   getDesignDiff,
   getDesignHistory,
   initializeDesignHistory,
   listDesignCommits,
-  DiffResult,
+  renameDesignBranch,
+  type DiffResult,
 } from '../api/client';
+import { useAsyncResource } from '../utils/useAsyncResource';
+import type { HistoryControls } from './ProjectHistoryPanel';
 
-interface DesignHistoryPanelProps {
-  projectId: string;
-  onFlowChanged?: () => void | Promise<void>;
+type Editor = { kind: 'commit' | 'createBranch' } | { kind: 'renameBranch'; name: string };
+
+function shortHash(hash: string) {
+  return hash.slice(0, 8);
 }
 
-export function DesignHistoryPanel({ projectId, onFlowChanged }: DesignHistoryPanelProps) {
-  const [status, setStatus] = useState<DesignHistoryStatus | null>(null);
-  const [commits, setCommits] = useState<DesignCommitLogEntry[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
+export function DesignHistoryPanel({ projectId, refreshKey, busy, runChange, setNotice }: HistoryControls) {
+  const load = useCallback((signal: AbortSignal) => getDesignHistory(projectId, signal), [projectId, refreshKey]);
+  const { data: status, loading, error } = useAsyncResource(load);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [editor, setEditor] = useState<Editor | null>(null);
+  const [draft, setDraft] = useState('');
+  const [actionError, setActionError] = useState('');
+  const [diff, setDiff] = useState<DiffResult | null>(null);
+  const [comparing, setComparing] = useState(false);
+  const id = useId();
+  const branches = status?.branches ? [...status.branches].sort((a, b) =>
+    Number(b.is_current) - Number(a.is_current) || a.name.localeCompare(b.name)) : [];
 
-  // Commit dialog
-  const [showCommitDialog, setShowCommitDialog] = useState(false);
-  const [commitMessage, setCommitMessage] = useState('');
-  const [committing, setCommitting] = useState(false);
-
-  // Branch dialog
-  const [showBranchDialog, setShowBranchDialog] = useState(false);
-  const [branchName, setBranchName] = useState('');
-  const [creatingBranch, setCreatingBranch] = useState(false);
-
-  // Diff
-  const [diffResult, setDiffResult] = useState<DiffResult | null>(null);
-  const [diffFrom, setDiffFrom] = useState<string | null>(null);
-  const [diffTo, setDiffTo] = useState<string | null>(null);
-
-  useEffect(() => {
-    loadHistory();
-  }, [projectId]);
-
-  async function loadHistory() {
+  async function change(operation: () => Promise<void>, message: string) {
+    setActionError('');
+    setNotice('');
     try {
-      setLoading(true);
-      setError(null);
-      const data = await getDesignHistory(projectId);
-      setStatus(data);
-      if (data.head) {
-        const log = await listDesignCommits(projectId);
-        setCommits(log);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load design history');
+      await runChange(async () => {
+        await operation();
+        setDiff(null);
+        setNotice(message);
+      });
+    } catch (failure) {
+      setActionError(formatApiError(failure));
+    }
+  }
+
+  function openEditor(next: Editor) {
+    setEditor(next);
+    setDraft(next.kind === 'renameBranch' ? next.name : '');
+    setActionError('');
+    setNotice('');
+  }
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    const name = draft.trim();
+    if (!editor || !name) return;
+    switch (editor.kind) {
+      case 'commit':
+        await change(async () => {
+          await createDesignCommit(projectId, name);
+          setEditor(null);
+        }, 'Design committed.');
+        break;
+      case 'createBranch':
+        await change(async () => {
+          await createDesignBranch(projectId, name);
+          setExpanded((previous) => ({ ...previous, [`branch:${name}`]: true }));
+          setEditor(null);
+        }, `Branch “${name}” created.`);
+        break;
+      case 'renameBranch':
+        await change(async () => {
+          await renameDesignBranch(projectId, editor.name, name);
+          setExpanded((previous) => {
+            const next = { ...previous };
+            const oldKey = `branch:${editor.name}`;
+            if (Object.prototype.hasOwnProperty.call(next, oldKey)) {
+              next[`branch:${name}`] = next[oldKey];
+              delete next[oldKey];
+            }
+            return next;
+          });
+          setEditor(null);
+        }, `Branch renamed to “${name}”.`);
+        break;
+    }
+  }
+
+  async function compare(from: string, to: string) {
+    setActionError('');
+    setComparing(true);
+    try {
+      setDiff(await getDesignDiff(projectId, from, to));
+    } catch (failure) {
+      setActionError(formatApiError(failure));
     } finally {
-      setLoading(false);
+      setComparing(false);
     }
   }
 
-  async function handleInitialize() {
-    try {
-      setError(null);
-      await initializeDesignHistory(projectId);
-      setSuccess('Design history initialized');
-      await loadHistory();
-    } catch (err) {
-      setError(formatApiError(err));
-    }
-  }
-
-  async function handleCommit() {
-    if (!commitMessage.trim()) return;
-    try {
-      setCommitting(true);
-      setError(null);
-      setSuccess(null);
-      await createDesignCommit(projectId, commitMessage);
-      setShowCommitDialog(false);
-      setCommitMessage('');
-      setSuccess('Design committed');
-      await loadHistory();
-    } catch (err) {
-      setError(formatApiError(err));
-    } finally {
-      setCommitting(false);
-    }
-  }
-
-  async function handleCreateBranch() {
-    if (!branchName.trim()) return;
-    try {
-      setCreatingBranch(true);
-      setError(null);
-      setSuccess(null);
-      await createDesignBranch(projectId, branchName);
-      setShowBranchDialog(false);
-      setBranchName('');
-      setSuccess(`Branch "${branchName}" created`);
-      await loadHistory();
-    } catch (err) {
-      setError(formatApiError(err));
-    } finally {
-      setCreatingBranch(false);
-    }
-  }
-
-  async function handleCheckout(target: string) {
-    try {
-      setError(null);
-      setSuccess(null);
-      await checkoutDesignBranch(projectId, target);
-      setSuccess(`Switched to ${target}`);
-      await loadHistory();
-      await onFlowChanged?.();
-    } catch (err) {
-      setError(formatApiError(err));
-    }
-  }
-
-  async function handleDeleteBranch(name: string) {
-    try {
-      setError(null);
-      setSuccess(null);
-      await deleteDesignBranch(projectId, name);
-      setSuccess(`Branch "${name}" deleted`);
-      await loadHistory();
-    } catch (err) {
-      setError(formatApiError(err));
-    }
-  }
-
-  async function handleDiff(fromId: string, toId: string) {
-    try {
-      setError(null);
-      const result = await getDesignDiff(projectId, fromId, toId);
-      setDiffResult(result);
-      setDiffFrom(fromId);
-      setDiffTo(toId);
-    } catch (err) {
-      setError(formatApiError(err));
-    }
-  }
-
-  function shortHash(hash: string) {
-    return hash.slice(0, 8);
-  }
-
-  if (loading) {
+  function renderEditor() {
+    if (!editor) return null;
+    const committing = editor.kind === 'commit';
+    const renaming = editor.kind === 'renameBranch';
     return (
-      <div className="version-history-panel">
-        <h3>Design History</h3>
-        <div className="loading">Loading...</div>
-      </div>
+      <form className="history-editor" onSubmit={submit}>
+        <label>
+          {committing ? 'Commit message' : renaming ? 'New branch name' : 'Branch name'}
+          <input autoFocus value={draft} maxLength={committing ? undefined : 128}
+            onChange={(event) => setDraft(event.target.value)} disabled={busy} />
+        </label>
+        <div className="history-actions">
+          <button type="submit" className="ghost-button compact"
+            disabled={busy || !draft.trim() || (renaming && draft.trim() === editor.name)}>
+            {busy ? 'Saving...' : committing ? 'Save commit' : renaming ? 'Save name' : 'Create branch'}
+          </button>
+          <button type="button" className="ghost-button compact" disabled={busy} onClick={() => setEditor(null)}>Cancel</button>
+        </div>
+      </form>
     );
   }
 
-  // Not initialized yet
-  if (!status?.head) {
+  function renderBranch(head: string, name?: string, current = false) {
+    const branchKey = name === undefined ? 'detached' : `branch:${name}`;
+    const open = Object.prototype.hasOwnProperty.call(expanded, branchKey) ? expanded[branchKey] : current;
+    const contentId = `${id}-${branchKey}`;
     return (
-      <div className="version-history-panel">
-        <h3>Design History</h3>
-        <div className="empty">
-          <p>Design history not initialized</p>
-          <button className="ghost-button small" onClick={handleInitialize}>
-            Initialize
+      <li className="history-node" key={branchKey}>
+        <div className={`history-row ${current ? 'history-current' : ''}`}>
+          <button type="button" className="history-disclosure history-branch-toggle" aria-expanded={open}
+            aria-controls={contentId} onClick={() => setExpanded((previous) => ({ ...previous, [branchKey]: !open }))}>
+            <ChevronRight size={15} aria-hidden="true" />
+            <strong>{name ?? 'Detached HEAD'}</strong>
+            <code className="history-node-meta">{shortHash(head)}</code>
+            {current && <span className="history-current-badge">Current</span>}
           </button>
+          {name !== undefined && (
+            <div className="history-actions">
+              {!current && (
+                <button type="button" className="ghost-button compact" aria-label={`Switch to branch ${name}`}
+                  disabled={busy || comparing || editor !== null} onClick={() => change(async () => {
+                    await checkoutDesignBranch(projectId, name);
+                    setExpanded((previous) => ({ ...previous, [branchKey]: true }));
+                  }, `Switched to “${name}”.`)}>Switch</button>
+              )}
+              <button type="button" className="ghost-button compact" aria-label={`Rename branch ${name}`}
+                disabled={busy || comparing} onClick={() => openEditor({ kind: 'renameBranch', name })}>Rename</button>
+              {!current && (
+                <button type="button" className="ghost-button compact danger" aria-label={`Delete branch ${name}`}
+                  disabled={busy || comparing || editor !== null} onClick={() => change(async () => {
+                    await deleteDesignBranch(projectId, name);
+                    setExpanded((previous) => {
+                      const next = { ...previous };
+                      delete next[branchKey];
+                      return next;
+                    });
+                  }, `Branch “${name}” deleted.`)}>Delete</button>
+              )}
+            </div>
+          )}
         </div>
-      </div>
+        {editor?.kind === 'renameBranch' && editor.name === name && renderEditor()}
+        <div id={contentId} hidden={!open}>
+          {open && <DesignCommitList projectId={projectId} refreshKey={refreshKey} branch={name}
+            head={current ? status?.head?.commit_id : undefined} busy={busy || comparing} onCompare={compare} />}
+        </div>
+      </li>
     );
   }
 
   return (
-    <div className="version-history-panel">
-      <div className="version-history-heading">
-        <h3>Design History</h3>
-        <div style={{ display: 'flex', gap: '0.5rem' }}>
-          <button className="ghost-button small" onClick={loadHistory}>Refresh</button>
-          <button className="ghost-button small" onClick={() => setShowCommitDialog(true)}>
-            Commit
-          </button>
-          <button className="ghost-button small" onClick={() => setShowBranchDialog(true)}>
-            Branch
-          </button>
-        </div>
-      </div>
-
-      {success && <div className="version-success" role="status">{success}</div>}
-      {error && <div className="error" role="alert">{error}</div>}
-
-      {/* HEAD & Branch info */}
-      <div style={{ marginBottom: '0.75rem', fontSize: '0.85rem' }}>
-        <div>
-          <strong>Branch:</strong>{' '}
-          {status.branches.find((b: BranchInfo) => b.is_current)?.name || '(detached)'}
-          {status.dirty && <span className="badge" style={{ marginLeft: '0.5rem' }}>dirty</span>}
-        </div>
-        <div>
-          <strong>HEAD:</strong> {shortHash(status.head.commit_id)}
-          {status.head.message && ` — ${status.head.message}`}
-        </div>
-      </div>
-
-      {/* Branches */}
-      {status.branches.length > 1 && (
-        <div style={{ marginBottom: '0.75rem' }}>
-          <strong>Branches:</strong>{' '}
-          {status.branches.map((b: BranchInfo) => (
-            <span key={b.name} style={{ marginRight: '0.5rem' }}>
-              <button
-                className={`ghost-button small ${b.is_current ? '' : ''}`}
-                onClick={() => !b.is_current && handleCheckout(b.name)}
-                disabled={b.is_current}
-                style={{ fontWeight: b.is_current ? 'bold' : 'normal' }}
-              >
-                {b.name}
-              </button>
-              {!b.is_current && (
-                <button
-                  className="ghost-button small"
-                  onClick={() => handleDeleteBranch(b.name)}
-                  title={`Delete branch ${b.name}`}
-                  style={{ padding: '0 0.25rem', fontSize: '0.75rem' }}
-                >
-                  x
-                </button>
-              )}
-            </span>
-          ))}
+    <>
+      {(error || actionError) && <p className="history-error" role="alert">{error || actionError}</p>}
+      {loading && <p className="history-empty">Loading design history...</p>}
+      {status && !status.head && (
+        <div className="history-toolbar">
+          <span className="history-empty">Design history not initialized</span>
+          <button type="button" className="ghost-button compact" disabled={busy} onClick={() => change(async () => {
+            await initializeDesignHistory(projectId);
+          }, 'Design history initialized.')}>Initialize</button>
         </div>
       )}
-
-      {/* Commit list */}
-      {commits.length === 0 ? (
-        <div className="empty">No commits yet</div>
-      ) : (
-        <div className="version-list">
-          {commits.map((commit: DesignCommitLogEntry, idx: number) => (
-            <div key={commit.commit_id} className="version-entry">
-              <div className="version-header">
-                <span className="revision">{shortHash(commit.commit_id)}</span>
-                {idx === 0 && <span className="badge">HEAD</span>}
-              </div>
-              <div className="version-details">
-                <div className="reason">{commit.message || '(no message)'}</div>
-                <div className="timestamp">
-                  {commit.author.display_name} &middot;{' '}
-                  {new Date(commit.created_at).toLocaleString()}
-                </div>
-                {commit.parents.length > 0 && (
-                  <div style={{ fontSize: '0.75rem', opacity: 0.7 }}>
-                    parent: {shortHash(commit.parents[0])}
-                  </div>
-                )}
-              </div>
-              {/* Diff with previous commit */}
-              {idx < commits.length - 1 && (
-                <button
-                  className="ghost-button small"
-                  onClick={() => handleDiff(commits[idx + 1].commit_id, commit.commit_id)}
-                  style={{ marginTop: '0.25rem' }}
-                >
-                  Diff
-                </button>
-              )}
+      {status?.head && (
+        <>
+          <div className="history-toolbar">
+            <div className="history-actions">
+              <button type="button" className="ghost-button compact" disabled={busy || comparing}
+                onClick={() => openEditor({ kind: 'commit' })}>Commit</button>
+              <button type="button" className="ghost-button compact" disabled={busy || comparing}
+                onClick={() => openEditor({ kind: 'createBranch' })}>New branch</button>
             </div>
-          ))}
-        </div>
-      )}
-
-      {/* Diff panel */}
-      {diffResult && diffFrom && diffTo && (
-        <div style={{ marginTop: '1rem', padding: '0.75rem', background: 'var(--surface-1, #f5f5f5)', borderRadius: '0.5rem' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.5rem' }}>
-            <strong>Diff: {shortHash(diffFrom)}..{shortHash(diffTo)}</strong>
-            <button className="ghost-button small" onClick={() => setDiffResult(null)}>Close</button>
+            {status.dirty && <span className="history-node-meta">Uncommitted changes</span>}
           </div>
-          {diffResult.changes.length === 0 ? (
-            <div className="empty">No changes</div>
-          ) : (
-            <div style={{ fontSize: '0.8rem' }}>
-              {diffResult.changes.map((ch, i) => (
-                <div key={i} style={{ padding: '0.25rem 0', borderBottom: '1px solid var(--border, #ddd)' }}>
-                  <span style={{ fontWeight: 'bold' }}>{ch.kind}</span>
-                  {ch.node_id && <span> node:{ch.node_id}</span>}
-                  {ch.edge_id && <span> edge:{ch.edge_id}</span>}
-                  {ch.path && <span> .{ch.path}</span>}
-                  {ch.before !== undefined && (
-                    <span style={{ color: 'var(--error, #d32f2f)' }}> {JSON.stringify(ch.before)}</span>
-                  )}
-                  {ch.after !== undefined && (
-                    <span style={{ color: 'var(--success, #388e3c)' }}> {JSON.stringify(ch.after)}</span>
-                  )}
+          {editor?.kind !== 'renameBranch' && renderEditor()}
+          <ul className="history-tree" aria-label="Design branches">
+            {!branches.some((branch) => branch.is_current) && renderBranch(status.head.commit_id, undefined, true)}
+            {branches.map((branch) => renderBranch(branch.commit_id, branch.name, branch.is_current))}
+          </ul>
+          {diff && <DesignDiff result={diff} onClose={() => setDiff(null)} />}
+        </>
+      )}
+    </>
+  );
+}
+
+interface DesignCommitListProps {
+  projectId: string;
+  refreshKey: number;
+  branch?: string;
+  head?: string;
+  busy: boolean;
+  onCompare: (from: string, to: string) => void;
+}
+
+const COMMIT_PAGE_SIZE = 50;
+
+function DesignCommitList({ projectId, refreshKey, branch, head, busy, onCompare }: DesignCommitListProps) {
+  const [limit, setLimit] = useState(COMMIT_PAGE_SIZE);
+  const load = useCallback((signal: AbortSignal) => listDesignCommits(projectId, branch, limit + 1, 0, signal),
+    [projectId, refreshKey, branch, limit]);
+  const { data, loading, error } = useAsyncResource(load);
+  if (loading) return <p className="history-empty history-descendants">Loading commits...</p>;
+  if (error) return <p className="history-error history-descendants" role="alert">{error}</p>;
+  if (!data?.length) return <p className="history-empty history-descendants">No commits yet</p>;
+
+  return (
+    <ul className="history-tree history-descendants" aria-label={branch ? `Commits on ${branch}` : 'Detached commits'}>
+      {data.slice(0, limit).map((commit) => (
+        <li key={commit.commit_id} className="history-node">
+          <div className="history-row">
+            <div className="history-row-main">
+              <span className="history-node-dot" aria-hidden="true" />
+              <div className="history-node-copy">
+                <div className="history-node-title">
+                  <strong>{commit.message || 'Untitled commit'}</strong>
+                  <code className="history-node-meta">{shortHash(commit.commit_id)}</code>
+                  {commit.commit_id === head && <span className="history-current-badge">HEAD</span>}
                 </div>
+                <div className="history-node-meta">
+                  <span>{commit.author.display_name}</span>
+                  <time dateTime={commit.created_at}>{new Date(commit.created_at).toLocaleString()}</time>
+                </div>
+              </div>
+            </div>
+            <div className="history-actions">
+              {commit.parents.map((parent, index) => (
+                <button type="button" key={parent} className="ghost-button compact" disabled={busy}
+                  aria-label={`Diff ${shortHash(commit.commit_id)} against ${shortHash(parent)}`}
+                  onClick={() => onCompare(parent, commit.commit_id)}>
+                  {commit.parents.length > 1 ? `Diff parent ${index + 1}` : 'Diff'}
+                </button>
               ))}
             </div>
-          )}
-          {diffResult.from_flow_hash !== diffResult.to_flow_hash && (
-            <div style={{ marginTop: '0.5rem', fontSize: '0.75rem', opacity: 0.7 }}>
-              flow_hash: {shortHash(diffResult.from_flow_hash)} → {shortHash(diffResult.to_flow_hash)}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Commit dialog */}
-      {showCommitDialog && (
-        <div style={{ marginTop: '1rem', padding: '0.75rem', background: 'var(--surface-1, #f5f5f5)', borderRadius: '0.5rem' }}>
-          <strong>Save Design Version</strong>
-          <input
-            type="text"
-            value={commitMessage}
-            onChange={(e) => setCommitMessage(e.target.value)}
-            placeholder="Commit message"
-            style={{ width: '100%', margin: '0.5rem 0', padding: '0.5rem' }}
-            onKeyDown={(e) => e.key === 'Enter' && handleCommit()}
-          />
-          <div style={{ display: 'flex', gap: '0.5rem' }}>
-            <button className="ghost-button small" onClick={handleCommit} disabled={committing || !commitMessage.trim()}>
-              {committing ? 'Committing...' : 'Commit'}
-            </button>
-            <button className="ghost-button small" onClick={() => { setShowCommitDialog(false); setCommitMessage(''); }} disabled={committing}>
-              Cancel
-            </button>
           </div>
-        </div>
+        </li>
+      ))}
+      {data.length > limit && (
+        <li><button type="button" className="ghost-button compact" onClick={() => setLimit(limit + COMMIT_PAGE_SIZE)}>
+          Load earlier commits
+        </button></li>
       )}
+    </ul>
+  );
+}
 
-      {/* Branch dialog */}
-      {showBranchDialog && (
-        <div style={{ marginTop: '1rem', padding: '0.75rem', background: 'var(--surface-1, #f5f5f5)', borderRadius: '0.5rem' }}>
-          <strong>Create Branch</strong>
-          <input
-            type="text"
-            value={branchName}
-            onChange={(e) => setBranchName(e.target.value)}
-            placeholder="Branch name (e.g. feature/short-channel)"
-            style={{ width: '100%', margin: '0.5rem 0', padding: '0.5rem' }}
-            onKeyDown={(e) => e.key === 'Enter' && handleCreateBranch()}
-          />
-          <div style={{ display: 'flex', gap: '0.5rem' }}>
-            <button className="ghost-button small" onClick={handleCreateBranch} disabled={creatingBranch || !branchName.trim()}>
-              {creatingBranch ? 'Creating...' : 'Create'}
-            </button>
-            <button className="ghost-button small" onClick={() => { setShowBranchDialog(false); setBranchName(''); }} disabled={creatingBranch}>
-              Cancel
-            </button>
-          </div>
-        </div>
+function DesignDiff({ result, onClose }: { result: DiffResult; onClose: () => void }) {
+  return (
+    <div className="history-editor">
+      <div className="history-toolbar">
+        <strong>Diff {shortHash(result.from_commit)} → {shortHash(result.to_commit)}</strong>
+        <button type="button" className="ghost-button compact" onClick={onClose}>Close diff</button>
+      </div>
+      {result.changes.length === 0 ? <p className="history-empty">No changes</p> : (
+        <ul className="history-diff">
+          {result.changes.map((change, index) => (
+            <li key={index}>
+              <strong>{change.kind.replace(/_/g, ' ')}</strong>
+              {change.node_id && <span> node {change.node_id}</span>}
+              {change.edge_id && <span> edge {change.edge_id}</span>}
+              {change.path && <span> {change.path}</span>}
+              {change.before !== undefined && <del>{JSON.stringify(change.before)}</del>}
+              {change.after !== undefined && <ins>{JSON.stringify(change.after)}</ins>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {result.from_flow_hash !== result.to_flow_hash && (
+        <p className="history-node-meta">Flow hash {shortHash(result.from_flow_hash)} → {shortHash(result.to_flow_hash)}</p>
       )}
     </div>
   );

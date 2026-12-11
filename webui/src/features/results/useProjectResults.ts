@@ -3,12 +3,12 @@ import { getProjectResults, type ProjectResults } from '../../api/client';
 import { useAsyncResource } from '../../utils/useAsyncResource';
 
 export function useProjectResults(
-  projectId: string | undefined, kind: ProjectResults['kind'] | null, refresh?: unknown,
+  projectId: string | undefined, kind: ProjectResults['kind'] | null, refresh?: unknown, runId?: string,
 ) {
   const load = useMemo(() => {
     if (!projectId || !kind) return null;
-    return (signal: AbortSignal) => getProjectResults(projectId, kind, signal);
-  }, [projectId, kind, refresh]);
+    return (signal: AbortSignal) => getProjectResults(projectId, kind, signal, runId);
+  }, [projectId, kind, refresh, runId]);
   return useAsyncResource(load);
 }
 

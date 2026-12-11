@@ -5,6 +5,7 @@ import {
   Package, ShieldCheck, Upload
 } from 'lucide-react';
 import { useStore } from '../store';
+import '../styles/packages.css';
 
 export function ImportPackage() {
   const navigate = useNavigate();
@@ -45,19 +46,17 @@ export function ImportPackage() {
     <div className="page import-package work-page">
       <section className="page-header">
         <div>
-          <span className="page-kicker">Reproducibility</span>
           <h2>Import Package</h2>
+          <p>Open an exported project and reconnect it to your local dataset.</p>
         </div>
       </section>
 
       <div className="import-content">
-        <section className="import-form workflow-panel">
-          <div className="section-heading">
-            <div>
-              <h3>Import .fnirsflow.zip Package</h3>
-              <p className="muted">Load a reproducibility package, then review trust and data relinking steps.</p>
-            </div>
-          </div>
+        <section className="import-form workflow-panel package-panel" aria-labelledby="import-file-title">
+          <header>
+            <h3 id="import-file-title">Package file</h3>
+            <p>Enter the path to a <code>.fnirsflow.zip</code> file on the computer running fnirs-flow.</p>
+          </header>
           <div className="form-group">
             <label htmlFor="package-path">Package Path</label>
             <div className="input-with-button">
@@ -78,7 +77,7 @@ export function ImportPackage() {
                   <>Importing...</>
                 ) : (
                   <>
-                    <Upload size={16} />
+                    <Upload size={16} aria-hidden="true" />
                     Import
                   </>
                 )}
@@ -86,8 +85,8 @@ export function ImportPackage() {
             </div>
           </div>
           {error && (
-            <div className="error-message">
-              <AlertTriangle size={16} />
+            <div className="error-message package-error" role="alert">
+              <AlertTriangle size={16} aria-hidden="true" />
               <span>{error}</span>
             </div>
           )}
@@ -95,22 +94,22 @@ export function ImportPackage() {
 
         {importStatus?.imported && (
           <>
-            <section className="import-status">
+            <section className="import-status workflow-panel package-panel">
               <div className={`status-banner ${importStatus.read_only ? 'read-only' : 'editable'}`}>
                 {importStatus.read_only ? (
                   <>
-                    <AlertTriangle size={18} />
+                    <AlertTriangle size={18} aria-hidden="true" />
                     <div>
                       <strong>Read-Only Package</strong>
-                      <span>This package is imported as read-only. Fork to make edits.</span>
+                      <p>Create an editable copy if you want to change the workflow.</p>
                     </div>
                   </>
                 ) : (
                   <>
-                    <CheckCircle2 size={18} />
+                    <CheckCircle2 size={18} aria-hidden="true" />
                     <div>
                       <strong>Editable Package</strong>
-                      <span>This package is imported and can be edited directly.</span>
+                      <p>You can edit the workflow in this project.</p>
                     </div>
                   </>
                 )}
@@ -119,18 +118,18 @@ export function ImportPackage() {
               {importStatus.read_only && (
                 <div className="fork-action">
                   <button className="ghost-button" onClick={handleFork} disabled={loading}>
-                    <GitFork size={16} />
+                    <GitFork size={16} aria-hidden="true" />
                     <span>Fork to Editable Copy</span>
                   </button>
-                  <p className="help-text">
-                    Forking creates a new editable project based on this imported package.
-                  </p>
                 </div>
               )}
             </section>
 
-            <section className="import-form">
-              <h3>Relink Local Data</h3>
+            <section className="import-form workflow-panel package-panel" aria-labelledby="relink-data-title">
+              <header>
+                <h3 id="relink-data-title">Relink local data</h3>
+                <p>Choose the folder that contains the recordings for this project.</p>
+              </header>
               <div className="form-group">
                 <label htmlFor="data-root">Data Root</label>
                 <div className="input-with-button">
@@ -151,34 +150,30 @@ export function ImportPackage() {
                   </button>
                 </div>
                 {importStatus.relinked && (
-                  <p className="help-text">Linked to {importStatus.data_root || dataRoot.trim()}</p>
+                  <p className="help-text" role="status">Linked to {importStatus.data_root || dataRoot.trim()}</p>
                 )}
               </div>
             </section>
 
             {importStatus.quarantined_atoms.length > 0 && (
-              <section className="quarantine-section">
-                <h3>
-                  <ShieldCheck size={18} />
-                  Quarantined Atoms
-                </h3>
-                <p className="help-text">
-                  The following atoms are quarantined because they are custom or untrusted.
-                  Review and trust each atom individually before execution.
-                </p>
+              <section className="quarantine-section workflow-panel package-panel" aria-labelledby="quarantined-atoms-title">
+                <header>
+                  <h3 id="quarantined-atoms-title">Quarantined Atoms</h3>
+                  <p>Review each custom or untrusted atom before allowing it to run.</p>
+                </header>
                 <div className="quarantine-list">
                   {importStatus.quarantined_atoms.map((atomId) => (
                     <div key={atomId} className="quarantine-item">
                       <div className="quarantine-info">
-                        <Package size={16} />
+                        <Package size={16} aria-hidden="true" />
                         <code>{atomId}</code>
                       </div>
                       <button
-                        className="ghost-button small"
+                        className="ghost-button compact"
                         onClick={() => trustAtom(atomId)}
                         disabled={loading}
                       >
-                        <ShieldCheck size={14} />
+                        <ShieldCheck size={14} aria-hidden="true" />
                         Trust
                       </button>
                     </div>
@@ -190,14 +185,12 @@ export function ImportPackage() {
         )}
 
         {!importStatus?.imported && !importSuccess && (
-          <section className="import-help workflow-panel">
-            <h3>How to Import</h3>
-            <ol>
-              <li>Obtain a <code>.fnirsflow.zip</code> package from another user or your own export</li>
-              <li>Enter the full path to the package file above</li>
-              <li>Click "Import" to load the package</li>
-              <li>Review any quarantined atoms and trust them if safe</li>
-              <li>Fork the project if you need to make edits</li>
+          <section className="import-help workflow-panel package-panel" aria-labelledby="import-help-title">
+            <h3 id="import-help-title">How to Import</h3>
+            <ol className="text-list package-steps">
+              <li><strong>Load the package</strong><p>Paste its full path into Package Path and select Import.</p></li>
+              <li><strong>Reconnect your data</strong><p>Use Relink local data to select the folder with your recordings.</p></li>
+              <li><strong>Review before running</strong><p>Check any quarantined atoms. Fork the project if you need to edit a read-only package.</p></li>
             </ol>
           </section>
         )}

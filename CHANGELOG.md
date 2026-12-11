@@ -1,6 +1,33 @@
 # Changelog
 
-## [Unreleased] - 2026-12-07
+## [1.3.1] - 2026-12-07
+
+### WebUI usability updates (2026-12-11)
+
+- Use consistent desktop layouts, button groups, status feedback, and keyboard
+  navigation. Show a width notice below 900 CSS pixels.
+- Keep result categories and table headers visible while scrolling. Make run
+  details and outputs reachable, and show compile steps in expandable layers.
+- Clarify the guided task, quality checks, directory selection, project history,
+  and export confirmations. Provide a ZIP download and the exported file list.
+- Add provider settings and AI assistance for Flow drafts, participant metadata,
+  and Atom parameters, with review before applying suggestions.
+
+### Validation on public main
+
+The December 7 public source sync kept the verified release tree and both
+commit histories. Its manifest verified 707 allowlisted files.
+
+- The public Python suite passed 2,730 tests with 65 skips. The separate
+  Cedalion environment passed 27 API and recording-index tests.
+- All 41 WebUI unit tests passed. Chromium passed 17 end-to-end tests,
+  including the guided public-data workflow. Firefox and WebKit passed
+  16 tests each.
+- Five public BIDS-NIRS recordings completed explicit MNE AR(1). The JSON and
+  CSV channel exports matched for 280 channels.
+- Ruff, type checks, both WebUI builds, generated API contracts, dependency
+  license checks, and wheel and sdist contents passed verification. The
+  installed-wheel smoke test exercised evidence lineage pagination.
 
 ### Evidence pagination and MNE task GLM
 
@@ -17,6 +44,28 @@ Validation passed for 2,730 Python tests with 65 skips. The public
 BIDS-NIRS sample completed all five AR(1) runs and produced channel
 contrast tables and per-channel autocorrelation diagnostics. Of the 280
 channels, 29 reached the configured autocorrelation bound.
+
+### Architecture guardrails - 2026-12-07
+
+- Split bundle-backed project persistence into read, write, bundle, and
+  design-history modules. API and application code use public store methods
+  for runtime paths, committed jobs, workspace lookup, and locking.
+- Move shared project errors, portable paths, Flow persistence, artifact and
+  provenance records, and canonical JSON into the domain package. Preserve
+  compatibility imports at their previous locations.
+- Move the content-addressed preprocessing cache to infrastructure. Keep the
+  previous execution import available.
+- Separate processed-Hb input preflight, runtime helpers, and derivative
+  publication. Frozen-input hashes and project-relative artifact resolution
+  are checked during preflight.
+- Share the guided Task GLM contract between the API and CLI through the
+  application layer. The API routes, contract digest, and CLI behavior remain
+  compatible.
+- Keep recommendation decisions as JSON in the project store and validate
+  them against the versioned schema in the application layer. Move shared
+  readiness models and node safety checks to their owning packages.
+- Add regression coverage for dependency direction, public store methods,
+  transaction rollback, and startup recovery of stale staging directories.
 
 ### Public source sync - 2026-12-06
 
@@ -58,8 +107,7 @@ channels, 29 reached the configured autocorrelation bound.
   records when optional window processing fails, and run project-level reports
   and package exports once per attempt.
 
-The package version remains 1.3.0. Existing Flow saves continue to use the
-ETag migration described below.
+Existing Flow saves use the ETag migration described below.
 
 #### Validation for this sync
 
@@ -106,15 +154,15 @@ synthetic fixtures.
   Python 3.11+ uses NumPy >=2.1. The default Conda environment now
   requires Python 3.11+.
 - Install Cedalion 26.5.1 separately with `.[api,cedalion]` on Python 3.11/3.12.
-  Its MNE 1.9.x requirement conflicts with the current MNE-NIRS profile, so
-  mixed-profile Flows are rejected during compilation and execution.
+  Its MNE 1.9.x requirement conflicts with the current MNE-NIRS profile.
+  Mixed-profile Flows require separate environments and portable values on
+  cross-backend edges.
 
 ### Public source sync - 2026-10-20
 
 - Synchronize the code-only whitelist, generated OpenAPI contract, and bundled
   WebUI while preserving repository-owned Git configuration and the policy of
-  no hosted CI/CD workflows. The package version remains 1.3.0; this sync does
-  not create a new release tag.
+  no hosted CI/CD workflows. The October sync retained package version 1.3.0.
 - Include the local Playwright runner required by the public npm test command.
 - Normalize copied text and manifest hashes to LF line endings so a fresh Git
   checkout verifies against the same public file inventory.

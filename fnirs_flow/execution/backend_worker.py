@@ -20,7 +20,7 @@ from fnirs_flow.execution.backend_worker_router import (
 from fnirs_flow.execution.concurrency import native_thread_limit
 from fnirs_flow.execution.operation_contracts import OperationContext
 from fnirs_flow.execution.orchestrator_impl import ExecutionService
-from fnirs_flow.execution.preprocessing_cache import CacheStep, SourceFingerprint
+from fnirs_flow.infrastructure.preprocessing_cache import CacheStep, SourceFingerprint
 
 
 def serve(directory: Path) -> None:

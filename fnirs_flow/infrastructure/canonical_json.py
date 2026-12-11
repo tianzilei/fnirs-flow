@@ -1,21 +1,8 @@
-"""Deterministic JSON encoding and content digests."""
+"""Compatibility re-exports; canonical JSON lives in :mod:`fnirs_flow.domain.canonical_json`."""
 
 from __future__ import annotations
 
-import json
-from hashlib import sha256
-from typing import Any
+from fnirs_flow.domain.canonical_json import canonical_json_bytes as canonical_json_bytes
+from fnirs_flow.domain.canonical_json import canonical_json_sha256 as canonical_json_sha256
 
-
-def canonical_json_bytes(value: Any) -> bytes:
-    return json.dumps(
-        value,
-        ensure_ascii=False,
-        allow_nan=False,
-        sort_keys=True,
-        separators=(",", ":"),
-    ).encode("utf-8")
-
-
-def canonical_json_sha256(value: Any) -> str:
-    return sha256(canonical_json_bytes(value)).hexdigest()
+__all__ = ["canonical_json_bytes", "canonical_json_sha256"]

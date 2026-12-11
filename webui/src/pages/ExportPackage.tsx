@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
-import { CheckCircle2, Package } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { CheckCircle2, Download, FileText, Package } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '../store';
 import {
@@ -7,6 +8,10 @@ import {
   type ExecutionJob, type PackageProfile, type RunArchiveResult,
 } from '../api/client';
 import { selectProjectStatus } from '../features/project/projectStatus';
+import { isSuccessfulRun } from '../features/execution/store';
+import { SelectMenu } from '../components/SelectMenu';
+import { CopyPathButton } from '../components/CopyPathButton';
+import '../styles/packages.css';
 
 const FALLBACK_PROFILES: PackageProfile[] = [
   {
@@ -29,8 +34,16 @@ const FALLBACK_PROFILES: PackageProfile[] = [
   },
 ];
 const REPRODUCIBILITY_PROFILE = 'reproducibility_package';
+const VISIBLE_FILE_COUNT = 8;
+const PROFILE_DESCRIPTIONS: Record<string, string> = {
+  reproducibility_package: 'Keep the workflow, plan, and records needed to reproduce the analysis.',
+  submission_package: 'Share the analysis plan, methods, and validation reports with a journal.',
+  reviewer_package: 'Share detailed methods, run reports, and provenance for peer review.',
+};
 
 export function ExportPackage() {
+  const [params] = useSearchParams();
+  const requestedRun = params.get('run_id');
   const exportResult = useStore((s) => s.exportResult);
   const loading = useStore((s) => s.loading);
   const exportPackage = useStore((s) => s.exportPackage);
@@ -38,13 +51,18 @@ export function ExportPackage() {
   const refreshStatus = useStore((s) => s.refreshStatus);
   const projectStatus = useStore(useShallow(selectProjectStatus));
   const [exported, setExported] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [lastExportResult, setLastExportResult] = useState<typeof exportResult>(null);
   const [selectedProfile, setSelectedProfile] = useState(REPRODUCIBILITY_PROFILE);
   const [selectedRun, setSelectedRun] = useState('');
   const [completedRuns, setCompletedRuns] = useState<ExecutionJob[]>([]);
+  const [loadingRuns, setLoadingRuns] = useState(true);
+  const [scopeError, setScopeError] = useState('');
   const [profiles, setProfiles] = useState<PackageProfile[]>(FALLBACK_PROFILES);
   const [confirmArchive, setConfirmArchive] = useState(false);
+  const archiveTriggerRef = useRef<HTMLButtonElement>(null);
+  const archiveCancelRef = useRef<HTMLButtonElement>(null);
   const [archiving, setArchiving] = useState(false);
   const [archiveReceipt, setArchiveReceipt] = useState<RunArchiveResult | null>(null);
   const [archiveError, setArchiveError] = useState<string | null>(null);
@@ -54,11 +72,17 @@ export function ExportPackage() {
   }, []);
 
   useEffect(() => {
+    if (confirmArchive) archiveCancelRef.current?.focus();
+  }, [confirmArchive]);
+
+  useEffect(() => {
     let current = true;
     setExported(false);
     setLastExportResult(null);
     setSelectedRun('');
     setCompletedRuns([]);
+    setLoadingRuns(Boolean(project));
+    setScopeError('');
     setConfirmArchive(false);
     setArchiveReceipt(null);
     setArchiveError(null);
@@ -66,27 +90,37 @@ export function ExportPackage() {
       void refreshStatus();
       listExecutionAttempts(project.id).then((attempts) => {
         if (!current) return;
-        setCompletedRuns(attempts.filter(({ status, result }) => status === 'completed'
-          && result && result.total_runs > 0 && result.successful === result.total_runs && result.failed === 0));
-      }).catch(() => undefined);
+        const completed = attempts.filter(isSuccessfulRun);
+        setCompletedRuns(completed);
+        if (requestedRun) {
+          if (completed.some((attempt) => attempt.attempt_id === requestedRun)) setSelectedRun(requestedRun);
+          else setScopeError('The requested run is unavailable for export. Choose an export scope.');
+        }
+      }).catch(() => {
+        if (current && requestedRun) setScopeError('Could not load the requested run. Choose an export scope or reload this page.');
+      }).finally(() => { if (current) setLoadingRuns(false); });
     }
     return () => { current = false; };
-  }, [project?.id, refreshStatus]);
+  }, [project?.id, requestedRun, refreshStatus]);
 
   const profileId = selectedRun ? REPRODUCIBILITY_PROFILE : selectedProfile;
   const currentProfile = profiles.find((p) => p.profile_id === profileId);
   const candidateResult = lastExportResult || exportResult;
-  const visibleExportResult = candidateResult?.profile === profileId
+  const visibleExportResult = !loadingRuns && candidateResult?.profile === profileId
     && (candidateResult.run_id || '') === selectedRun ? candidateResult : null;
+  const packageFiles = visibleExportResult?.contents ?? currentProfile?.include_patterns ?? [];
+  const additionalFileCount = packageFiles.length - VISIBLE_FILE_COUNT;
   const visibleArchiveReceipt = archiveReceipt?.run_id === selectedRun ? archiveReceipt : null;
   const selectedArchiveDigest = completedRuns.find((run) => run.attempt_id === selectedRun)?.result?.run_archive_sha256;
-  const canExport = Boolean(selectedRun || projectStatus.compiled) && !loading && !archiving && !exported;
+  const canExport = Boolean(selectedRun || projectStatus.compiled) && !loading && !archiving && !exported && !exporting
+    && !loadingRuns && !scopeError;
 
   const selectScope = (runId: string) => {
     setSelectedRun(runId);
     setExported(false);
     setLastExportResult(null);
     setError(null);
+    setScopeError('');
     setConfirmArchive(false);
     setArchiveError(null);
   };
@@ -99,6 +133,7 @@ export function ExportPackage() {
 
   const handleExport = async () => {
     if (!canExport) return;
+    setExporting(true);
     setError(null);
     try {
       const result = await exportPackage({ profile: profileId, run_id: selectedRun || undefined });
@@ -109,6 +144,8 @@ export function ExportPackage() {
       setExported(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Export failed');
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -139,117 +176,159 @@ export function ExportPackage() {
         <div>
           <span className="page-kicker">Reproducibility</span>
           <h2>Export Package</h2>
+          <p>Save the current project plan or package a completed run with its results.</p>
         </div>
         <div className="page-actions">
-          <button className="primary-button" onClick={handleExport} disabled={!canExport}>
-            {loading ? 'Exporting...' : exported ? 'Exported' : 'Export Package'}
+          <button type="button" className="primary-button" onClick={handleExport} disabled={!canExport}>
+            {exporting ? 'Creating ZIP…' : exported ? 'ZIP ready' : 'Create ZIP'}
           </button>
         </div>
       </section>
 
-      {completedRuns.length > 0 && (
-        <section className="workflow-panel">
-          <label>
-            Export scope
-            <select value={selectedRun} disabled={loading || archiving} onChange={(event) => selectScope(event.target.value)}>
-              <option value="">Current project plan</option>
-              {completedRuns.map((run) => <option key={run.attempt_id} value={run.attempt_id}>{run.attempt_id}</option>)}
-            </select>
-          </label>
-          {selectedRun && (visibleArchiveReceipt ? (
-            <p role="status">Run archive saved to <code>{visibleArchiveReceipt.archive_path}</code></p>
-          ) : selectedArchiveDigest ? (
-            <p>Run archive <code>{selectedArchiveDigest}.fnirsflow</code></p>
-          ) : confirmArchive ? (
-            <div>
-              <p>Move this run's evidence to a separate local archive. Keep that file with the project to export the run later.</p>
-              <button className="secondary-button" disabled={archiving || loading} onClick={handleArchive}>
-                {archiving ? 'Archiving...' : 'Confirm run archive'}
+      <section className="workflow-panel package-panel" aria-labelledby="export-scope-title">
+        <h3 id="export-scope-title">What to export</h3>
+        {loadingRuns ? <p role="status">Checking available runs…</p> : (completedRuns.length > 0 || selectedRun) ? (
+          <div className="package-run-scope">
+            <SelectMenu
+              aria-label="Export scope"
+              value={selectedRun}
+              disabled={loading || archiving}
+              onChange={selectScope}
+              options={[
+                { value: '', label: 'Current project plan' },
+                ...completedRuns.map((run) => ({ value: run.attempt_id, label: run.attempt_id })),
+              ]}
+            />
+          </div>
+        ) : <p className="package-scope-value">Current project plan</p>}
+        <p>{selectedRun ? 'Includes the selected run’s analysis results and original plan.'
+          : 'Includes the current configuration. Completed runs can be exported separately with their results.'}</p>
+        {scopeError && (
+          <div className="package-archive">
+            <p role="alert">{scopeError}</p>
+            <button type="button" className="ghost-button" onClick={() => selectScope('')}>Use current project plan</button>
+          </div>
+        )}
+        {selectedRun && (
+          <div className="package-archive">
+            {visibleArchiveReceipt ? (
+              <p role="status">Run archive saved to <code>{visibleArchiveReceipt.archive_path}</code></p>
+            ) : selectedArchiveDigest ? (
+              <p>Run archive <code>{selectedArchiveDigest}.fnirsflow</code></p>
+            ) : confirmArchive ? (
+              <div aria-labelledby="archive-confirm-title" role="group">
+                <h4 id="archive-confirm-title">Archive run evidence</h4>
+                <p>The run stays in project history. Its files move to a separate local archive that you need to keep with the project for later exports.</p>
+                <div className="page-actions">
+                  <button className="ghost-button danger" type="button" disabled={archiving || loading} onClick={handleArchive}>
+                    {archiving ? 'Archiving…' : 'Confirm run archive'}
+                  </button>
+                  <button className="ghost-button" type="button" ref={archiveCancelRef} disabled={archiving} onClick={() => {
+                    setConfirmArchive(false);
+                    requestAnimationFrame(() => archiveTriggerRef.current?.focus());
+                  }}>Cancel</button>
+                </div>
+              </div>
+            ) : (
+              <button className="ghost-button" type="button" ref={archiveTriggerRef} disabled={loading} onClick={() => setConfirmArchive(true)}>
+                Archive run evidence
               </button>
-              <button className="ghost-button" disabled={archiving} onClick={() => setConfirmArchive(false)}>Cancel</button>
-            </div>
-          ) : (
-            <button className="secondary-button" disabled={loading} onClick={() => setConfirmArchive(true)}>
-              Archive run evidence
-            </button>
-          ))}
-          {archiveError && <p role="alert">{archiveError}</p>}
-        </section>
-      )}
+            )}
+            {archiveError && <p role="alert">{archiveError}</p>}
+          </div>
+        )}
+      </section>
 
-      {!selectedRun && !projectStatus.compiled && (
+      {!loadingRuns && !selectedRun && !projectStatus.compiled && (
         <section className="notice-panel warning">
           <div>
             <strong>Compile required</strong>
-            <span>Export is enabled after the current flow has a compiled plan.</span>
+            <span>Compile the current flow to export its plan.</span>
           </div>
         </section>
       )}
 
-      {exported && (
-        <div className="export-success" role="status" aria-live="polite">
-          <div className="export-success-header">
-            <CheckCircle2 size={20} />
+      {visibleExportResult && (
+        <section className="workflow-panel package-panel export-success" aria-label="Exported package">
+          <div className="export-success-header" role="status">
+            <CheckCircle2 size={20} aria-hidden="true" />
             <p>Package exported successfully!</p>
           </div>
           {visibleExportResult && (
-            <div className="export-result-details">
-              <dl>
-                <div><dt>Package Path</dt><dd><code>{visibleExportResult.package_path}</code></dd></div>
-                <div><dt>Size</dt><dd>{formatBytes(visibleExportResult.size_bytes)}</dd></div>
-                <div><dt>Profile</dt><dd>{currentProfile?.name || profileId}</dd></div>
-                {visibleExportResult.run_id && <div><dt>Formal run</dt><dd>{visibleExportResult.run_id}</dd></div>}
-              </dl>
+            <dl className="export-result-details">
+              <div className="export-result-path"><dt>Package path on the server</dt><dd>
+                <code>{visibleExportResult.package_path}</code>
+                <CopyPathButton path={visibleExportResult.package_path} label="Copy package path" />
+              </dd></div>
+              <div><dt>Size</dt><dd>{formatBytes(visibleExportResult.size_bytes)}</dd></div>
+              <div><dt>Profile</dt><dd>{currentProfile?.name || profileId}</dd></div>
+              {visibleExportResult.run_id && <div><dt>Formal run</dt><dd><code>{visibleExportResult.run_id}</code></dd></div>}
+            </dl>
+          )}
+          {visibleExportResult?.download_url && (
+            <div>
+              <a className="primary-button" href={visibleExportResult.download_url} download>
+                <Download size={16} aria-hidden="true" /> Download ZIP
+              </a>
             </div>
           )}
-        </div>
+        </section>
+      )}
+
+      {error && <p className="error-message" role="alert">Export failed. {error}</p>}
+
+      {!selectedRun && (
+        <section className="workflow-panel package-panel" aria-labelledby="export-profile-title">
+          <h3 id="export-profile-title">Export profile</h3>
+          <div className="profile-cards">
+            {profiles.map((profile) => (
+              <button
+                key={profile.profile_id}
+                type="button"
+                aria-label={profile.name}
+                aria-pressed={selectedProfile === profile.profile_id}
+                aria-describedby={`profile-${profile.profile_id}`}
+                className="profile-card"
+                disabled={loading || archiving}
+                onClick={() => selectProfile(profile.profile_id)}
+              >
+                <span className="profile-card-header">
+                  <Package size={17} aria-hidden="true" />
+                  <strong>{profile.name}</strong>
+                  {selectedProfile === profile.profile_id && <CheckCircle2 size={16} aria-hidden="true" />}
+                </span>
+                <span id={`profile-${profile.profile_id}`} className="profile-description">
+                  {PROFILE_DESCRIPTIONS[profile.profile_id] || profile.description}
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
       )}
 
       <div className="export-content">
-        {!selectedRun && <section className="profile-selector">
-          <h3>Export Profile</h3>
-          <div className="profile-cards">
-            {profiles.map((profile) => (
-              <div
-                key={profile.profile_id}
-                role="button"
-                tabIndex={0}
-                className={`profile-card ${selectedProfile === profile.profile_id ? 'selected' : ''}`}
-                onClick={() => selectProfile(profile.profile_id)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    selectProfile(profile.profile_id);
-                  }
-                }}
-              >
-                <div className="profile-card-header">
-                  <Package size={18} />
-                  <h4>{profile.name}</h4>
-                </div>
-                <p>{profile.description}</p>
-              </div>
-            ))}
-          </div>
-        </section>}
-
         {currentProfile && (
-          <section className="package-contents">
-            <h3>{visibleExportResult ? 'Exported Package Contents' : `Expected Package Contents: ${currentProfile.name}`}</h3>
-            <ul>
-              {(visibleExportResult?.contents || currentProfile.include_patterns).map((item) => (
-                <li key={item}>
-                  <CheckCircle2 size={14} />
-                  <code>{item}</code>
-                </li>
-              ))}
-            </ul>
+          <section className="workflow-panel package-panel" aria-labelledby="package-contents-title">
+            <header>
+              <h3 id="package-contents-title">{visibleExportResult ? 'Exported files' : 'File patterns'}</h3>
+              <p>{visibleExportResult ? `${packageFiles.length} ${packageFiles.length === 1 ? 'file' : 'files'} in the exported package.`
+                : `${packageFiles.length} inclusion patterns for the ${currentProfile.name}. The exact file list appears after export.`}</p>
+            </header>
+            {packageFiles.length > 0 && <PackageFiles files={packageFiles.slice(0, VISIBLE_FILE_COUNT)} />}
+            {additionalFileCount > 0 && (
+              <details className="package-more-files">
+                <summary>Show {additionalFileCount} more {visibleExportResult
+                  ? additionalFileCount === 1 ? 'file' : 'files'
+                  : additionalFileCount === 1 ? 'pattern' : 'patterns'}</summary>
+                <PackageFiles files={packageFiles.slice(VISIBLE_FILE_COUNT)} />
+              </details>
+            )}
           </section>
         )}
 
-        <section className="exclusion-notice">
-          <h3>What's NOT Included</h3>
-          <ul>
+        <section className="workflow-panel package-panel exclusion-notice" aria-labelledby="excluded-files-title">
+          <h3 id="excluded-files-title">Excluded files</h3>
+          <ul className="text-list">
             <li>Raw data files</li>
             <li>Large intermediate files</li>
             <li>Temporary cache files</li>
@@ -257,25 +336,30 @@ export function ExportPackage() {
         </section>
       </div>
 
-      {error && (
-        <div className="error-message">
-          <p>Export failed: {error}</p>
-        </div>
-      )}
-
       {exported && (
-        <div className="export-success">
-          <div className="export-instructions">
-            <h4>Reproducibility Instructions</h4>
-            <ol>
-              <li>Import the package on another fnirs-flow instance</li>
-              <li>Relink data to your local data directory</li>
-              <li>Run the analysis</li>
-            </ol>
-          </div>
-        </div>
+        <section className="workflow-panel package-panel" aria-labelledby="reproduce-run-title">
+          <h3 id="reproduce-run-title">Reproduce the analysis</h3>
+          <ol className="text-list package-steps">
+            <li>Import the saved package in fnirs-flow.</li>
+            <li>Relink it to the original dataset on that computer.</li>
+            <li>Review the plan and run the analysis.</li>
+          </ol>
+        </section>
       )}
     </div>
+  );
+}
+
+function PackageFiles({ files }: { files: string[] }) {
+  return (
+    <ul className="package-file-list" role="list">
+      {files.map((file) => (
+        <li key={file}>
+          <FileText size={16} aria-hidden="true" />
+          <code>{file}</code>
+        </li>
+      ))}
+    </ul>
   );
 }
 

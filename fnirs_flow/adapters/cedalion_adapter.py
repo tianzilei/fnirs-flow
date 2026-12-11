@@ -36,8 +36,7 @@ from fnirs_flow.adapters.cedalion_steps import (
     split_long_short_channels,
     spoc_decomposition,
 )
-from fnirs_flow.execution.artifacts import ArtifactRecord, ArtifactStore
-from fnirs_flow.execution.provenance import ProvenanceRecord
+from fnirs_flow.domain.artifacts import ArtifactRecord, ArtifactStore, ProvenanceRecord
 
 
 def _compute_recording_hash(recording: Any) -> str:

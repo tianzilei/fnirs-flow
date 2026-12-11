@@ -5,7 +5,7 @@ public `fnirs-flow` release.
 
 ## Project License
 
-`fnirs-flow` is released under the MIT License. See `LICENSE`.
+`fnirs-flow` is released under the [MIT License](LICENSE).
 
 Copyright holder:
 
@@ -13,9 +13,9 @@ Copyright holder:
 
 ## Runtime and Development Dependencies
 
-The public release depends on third-party packages listed in `pyproject.toml`,
-`environment.yml`, and `webui/package.json`. Those packages remain governed by
-their own licenses.
+Direct dependencies are declared in [pyproject.toml](pyproject.toml),
+[environment.yml](environment.yml), and [webui/package.json](webui/package.json).
+Those packages remain governed by their own licenses.
 
 Dependency license checks were generated from the 2026-07-14 release-candidate
 environment. The direct runtime and optional dependencies declared by
@@ -56,8 +56,10 @@ release environments. The WebUI inventory reports the private root package as
 `UNLICENSED`; this is the project itself, not a third-party dependency. The
 public release remains governed by the repository `LICENSE`.
 
-The public release tag and archived source DOI should be added to this notice
-after publication.
+The 2026-12-07 public merge rechecked direct Python dependency licenses and
+the locked WebUI license declarations. See the
+[validation record](CHANGELOG.md#validation-on-public-main) for the checks run
+on that snapshot.
 
 ## Referenced External Toolboxes and Repositories
 

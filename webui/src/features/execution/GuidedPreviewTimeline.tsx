@@ -23,6 +23,8 @@ const REASONS: Record<string, string> = {
 };
 
 const numberLabel = new Intl.NumberFormat('en', { maximumSignificantDigits: 4 });
+const signalLabel = new Intl.NumberFormat('en', { notation: 'scientific', maximumSignificantDigits: 3 });
+const ordinarySignalLabel = new Intl.NumberFormat('en', { maximumSignificantDigits: 3 });
 const intervalLabel = (start: number | null, end: number | null) => (
   start == null || end == null ? 'Time unavailable' : start === end ? `${start} s` : `${start}–${end} s`
 );
@@ -124,7 +126,8 @@ function TimelineChart({ page, selected, onSelect }: {
         ctx.fillStyle = COLOR.ink;
         ctx.textAlign = 'right';
         for (const value of [min, (min + max) / 2, max]) {
-          ctx.fillText(numberLabel.format(value), left - 8, y(value));
+          const label = Math.abs(value) < 0.01 && value !== 0 ? signalLabel : ordinarySignalLabel;
+          ctx.fillText(label.format(value), left - 8, y(value));
         }
       } else {
         ctx.restore();
@@ -210,18 +213,18 @@ export function GuidedPreviewTimeline({ projectId, attemptId, recordId }: {
       <div className="preview-timeline-header">
         <h3 id={heading}>Recording timeline</h3>
         {page && <div className="preview-timeline-controls" aria-label="Timeline view controls">
-          <button type="button" onClick={() => setWindow(1, -0.7)} disabled={loading || page.start_s === 0}>Earlier</button>
-          <button type="button" onClick={() => setWindow(0.5)}
+          <button type="button" className="ghost-button compact" onClick={() => setWindow(1, -0.7)} disabled={loading || page.start_s === 0}>Pan earlier</button>
+          <button type="button" className="ghost-button compact" onClick={() => setWindow(0.5)}
             disabled={loading || page.end_s - page.start_s <= 2 / page.metadata.sfreq}>Zoom in</button>
-          <button type="button" onClick={() => setWindow(2)}
+          <button type="button" className="ghost-button compact" onClick={() => setWindow(2)}
             disabled={loading || page.end_s - page.start_s >= page.metadata.duration_s}>Zoom out</button>
-          <button type="button" onClick={() => setWindow(1, 0.7)}
-            disabled={loading || page.end_s >= page.metadata.duration_s}>Later</button>
-          <button type="button" onClick={() => setRequest({ ...OVERVIEW })} disabled={loading}>Reset view</button>
+          <button type="button" className="ghost-button compact" onClick={() => setWindow(1, 0.7)}
+            disabled={loading || page.end_s >= page.metadata.duration_s}>Pan later</button>
+          <button type="button" className="ghost-button compact" onClick={() => setRequest({ ...OVERVIEW })} disabled={loading}>Reset view</button>
         </div>}
       </div>
       {loading && <p role="status">Loading timeline…</p>}
-      {error && <p role="alert">{error} <button type="button" onClick={() => setRequest({ ...request })}>Retry</button></p>}
+      {error && <p role="alert">{error} <button type="button" className="ghost-button compact" onClick={() => setRequest({ ...request })}>Retry</button></p>}
       {page && <>
         <p className="preview-timeline-meta">
           {page.metadata.channel ? `${page.metadata.channel} · GLM input · ${page.metadata.signal_unit}` : 'Representative HbO/HbR pair unavailable'}
@@ -246,9 +249,9 @@ export function GuidedPreviewTimeline({ projectId, attemptId, recordId }: {
           }}>
           {selected ? <>
             <div className="preview-timeline-controls">
-              <button type="button" disabled={selection === 0} onClick={() => stepItem(-1)}>Previous item</button>
+              <button type="button" className="ghost-button compact" disabled={selection === 0} onClick={() => stepItem(-1)}>Previous item</button>
               <span>{displayedOffset + selection + 1} of {displayedOffset + page.items.length}{page.next_offset != null ? '+' : ''}</span>
-              <button type="button" disabled={selection >= page.items.length - 1} onClick={() => stepItem(1)}>Next item</button>
+              <button type="button" className="ghost-button compact" disabled={selection >= page.items.length - 1} onClick={() => stepItem(1)}>Next item</button>
             </div>
             <div aria-live="polite">
               <strong>{selected.condition || (selected.kind === 'missing' ? 'Missing signal' : selected.kind === 'bad' ? 'Bad segment' : 'Unlabeled event')}</strong>
@@ -262,9 +265,9 @@ export function GuidedPreviewTimeline({ projectId, attemptId, recordId }: {
             </div>
           </> : <p>No events or signal intervals in this time window.</p>}
           {(page.previous_offset != null || page.next_offset != null) && <div className="preview-timeline-controls">
-            <button type="button" disabled={loading || page.previous_offset == null}
+            <button type="button" className="ghost-button compact" disabled={loading || page.previous_offset == null}
               onClick={() => page.previous_offset != null && goToPage(page.previous_offset)}>Previous page</button>
-            <button type="button" disabled={loading || page.next_offset == null}
+            <button type="button" className="ghost-button compact" disabled={loading || page.next_offset == null}
               onClick={() => page.next_offset != null && goToPage(page.next_offset)}>Next page</button>
           </div>}
         </div>

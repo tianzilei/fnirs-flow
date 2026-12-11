@@ -39,6 +39,7 @@ from fnirs_flow.infrastructure.portability import (
     portable_csv_field_limit,
     portable_json_value,
 )
+from fnirs_flow.infrastructure.qc_artifacts import iter_recording_qc_files
 from fnirs_flow.infrastructure.uri import ProjectURI, create_external_data_uri, create_project_uri
 
 
@@ -635,6 +636,8 @@ def _write_package_members(
         # Reproducibility and reviewer packages carry realized tabular results,
         # while raw input data remain excluded.
         if profile_id in {"reproducibility_package", "reviewer_package"}:
+            for report in sorted(iter_recording_qc_files(outdir, include_channels=True)):
+                add_portable_file(zf, report, report.relative_to(outdir).as_posix())
             derivatives = outdir / "derivatives"
             if derivatives.exists():
                 for result_file in sorted(derivatives.rglob("*")):

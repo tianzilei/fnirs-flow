@@ -42,13 +42,13 @@ export function RecommendationDecisionPanel({ projectId }: Props) {
         <div><span className="page-kicker">Backend decision</span><h3>Recommendation status</h3></div>
         {needsReview ? <AlertCircle size={18} aria-label="Needs review" /> : <CheckCircle2 size={18} aria-label="Eligible" />}
       </div>
-      <div className="recommendation-status-grid">
-        <span>Status <strong>{decision.decision_status}</strong></span>
-        <span>Tier <strong>{decision.tier || '—'}</strong></span>
-        <span>Execution <strong>{decision.execution_status}</strong></span>
-        <span>Mode <strong>{decision.source_mode}</strong></span>
-      </div>
-      {reasons.length > 0 && <ul className="recommendation-reasons">{reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>}
+      <dl className="recommendation-status-grid">
+        <div><dt>Status</dt><dd>{decision.decision_status}</dd></div>
+        <div><dt>Tier</dt><dd>{decision.tier || '—'}</dd></div>
+        <div><dt>Execution</dt><dd>{decision.execution_status}</dd></div>
+        <div><dt>Mode</dt><dd>{decision.source_mode}</dd></div>
+      </dl>
+      {reasons.length > 0 && <ul className="text-list recommendation-reasons">{reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>}
       <p className="recommendation-evidence-note"><Info size={14} /> {evidenceCount} evidence synthesis record(s); user confirmation is required before adoption.</p>
       {needsReview ? <button type="button" className="ghost-button compact" disabled>Review required</button> : (
         <div className="recommendation-confirmation">

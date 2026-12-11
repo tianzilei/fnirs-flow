@@ -109,6 +109,52 @@ test('editing the draft invalidates a pending validation', async () => {
   assert.equal(store.get().loading, false);
 });
 
+test('editing a Flow keeps the completed attempt available as project history', async () => {
+  const store = setup();
+  const runs = [{ run_id: 'recording-01', status: 'completed', atom_results: [], artifacts: [] }];
+  const attempt = { attempt_id: 'previous-run', status: 'completed', result: { runs } } as StoreState['currentAttempt'];
+  const executeInfo = { attempt_id: 'previous-run', successful: 1, failed: 0, failure_ids: [] };
+  store.set({ currentAttempt: attempt, runs, executeInfo });
+  store.get().setFlow({ name: 'Edited plan', flow_atoms: [] });
+
+  assert.equal(store.get().currentAttempt, attempt);
+  assert.equal(store.get().runs, runs);
+  assert.equal(store.get().executeInfo, executeInfo);
+  assert.equal(store.get().compileResult, null);
+});
+
+test('canvas layout changes leave a pending validation active', async () => {
+  const store = setup();
+  const pending = deferred<any>();
+  const entered = deferred<void>();
+  api.validateFlow = () => { entered.resolve(); return pending.promise; };
+  const validation = store.get().validate();
+  await entered.promise;
+  const flow = { ...store.get().flow, flow_atoms: [{ id: 'atom', position: { x: 24, y: 36 } }] };
+  store.get().setFlow(flow, true);
+  pending.resolve({ is_valid: true, errors: [], warnings: [] });
+  await validation;
+  assert.equal(store.get().validation?.is_valid, true);
+  assert.deepEqual(store.get().flow.flow_atoms, flow.flow_atoms);
+});
+
+test('an early draft edit does not interrupt loading saved runs', async () => {
+  const store = setup();
+  const entered = deferred<void>();
+  const savedStatus = deferred<Record<string, unknown>>();
+  api.getProjectStatus = () => { entered.resolve(); return savedStatus.promise; };
+  api.listExecutionAttempts = async () => [{ attempt_id: 'saved-run', status: 'completed' }];
+  const opened = store.select('B');
+  await entered.promise;
+  store.get().setFlow({ name: 'Edited while opening', flow_atoms: [] });
+  assert.equal(store.get().loadingProjectHistory, true);
+  savedStatus.resolve({ project_id: 'B' });
+  await opened;
+  assert.equal(store.get().flow.name, 'Edited while opening');
+  assert.equal(store.get().currentAttempt?.attempt_id, 'saved-run');
+  assert.equal(store.get().loadingProjectHistory, false);
+});
+
 test('save conflicts preserve the draft and its base until explicit reload', async () => {
   const store = setup();
   api.updateFlow = async () => { throw { code: 'FLOW_VERSION_CONFLICT' }; };

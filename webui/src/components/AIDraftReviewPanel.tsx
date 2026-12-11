@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, ArrowLeft, CheckCircle2, ChevronDown, ChevronRight, Loader2, ShieldCheck, Sparkles, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, CheckCircle2, Loader2, ShieldCheck, Sparkles, Trash2, X } from 'lucide-react';
 import {
   AIDraftFlow,
   AIDraftScenario,
@@ -8,16 +8,24 @@ import {
   discardProjectAIDraft,
   formatApiError,
   generateProjectAIDraft,
+  getAITaskEvents,
   getFlowState,
   getProjectAIDraft,
   validateProjectAIDraft,
 } from '../api/client';
+import { useAISettings } from '../features/ai/settings';
 import { useModalDialog } from '../utils/useModalDialog';
+import { useAsyncResource } from '../utils/useAsyncResource';
+import { SelectMenu } from './SelectMenu';
 
 interface AIDraftReviewPanelProps {
   projectId: string;
   projectName: string;
   currentFlow: Record<string, unknown>;
+  processedHb?: boolean;
+  readOnly?: boolean;
+  previewing: boolean;
+  onPreview: (draft: AIDraftFlow | null) => void;
   onApplied: (flow: Record<string, unknown>, version: string) => void;
   onClose: () => void;
 }
@@ -27,11 +35,6 @@ const SCENARIOS: Array<{ value: AIDraftScenario; label: string }> = [
   { value: 'resting_state', label: 'Resting state' },
 ];
 
-const DEFAULT_AI_BASE_URL = 'https://api.openai.com/v1';
-const DEFAULT_AI_MODEL = 'gpt-5-mini';
-const DEFAULT_AI_TEMPERATURE = 0.1;
-const DEFAULT_AI_MAX_TOKENS = 12000;
-const DEFAULT_AI_TIMEOUT_SECONDS = 120;
 const DRAFT_STEPS = [
   { id: 'generate', label: 'Generate' },
   { id: 'validate', label: 'Validate' },
@@ -73,6 +76,10 @@ export function AIDraftReviewPanel({
   projectId,
   projectName,
   currentFlow,
+  processedHb = false,
+  readOnly = false,
+  previewing,
+  onPreview,
   onApplied,
   onClose,
 }: AIDraftReviewPanelProps) {
@@ -81,25 +88,31 @@ export function AIDraftReviewPanel({
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
-  const [scenario, setScenario] = useState<AIDraftScenario>('task');
+  const currentAtoms = flowItems(currentFlow, 'flow_atoms');
+  const design = currentAtoms.find((atom) => atom.atom_type === 'study_design');
+  const designConfig = design?.config as Record<string, unknown> | undefined;
+  const [scenario, setScenario] = useState<AIDraftScenario>(() => {
+    const metadata = currentFlow.metadata as { tags?: string[] } | undefined;
+    return metadata?.tags?.includes('resting_state') || (!design && currentAtoms.some((atom) => atom.operation === 'pearson'))
+      ? 'resting_state' : 'task';
+  });
   const [studyName, setStudyName] = useState(projectName);
   const [dataFormat, setDataFormat] = useState('snirf');
-  const [conditions, setConditions] = useState('');
-  const [aiSettingsOpen, setAiSettingsOpen] = useState(false);
-  const [aiMode, setAiMode] = useState<'template' | 'openai-compatible'>('template');
-  const [aiProvider, setAiProvider] = useState('OpenAI compatible');
-  const [aiBaseUrl, setAiBaseUrl] = useState(DEFAULT_AI_BASE_URL);
-  const [aiModel, setAiModel] = useState(DEFAULT_AI_MODEL);
-  const [aiOrganization, setAiOrganization] = useState('');
-  const [aiProject, setAiProject] = useState('');
-  const [aiTemperature, setAiTemperature] = useState(DEFAULT_AI_TEMPERATURE);
-  const [aiMaxTokens, setAiMaxTokens] = useState(DEFAULT_AI_MAX_TOKENS);
-  const [aiTimeoutSeconds, setAiTimeoutSeconds] = useState(DEFAULT_AI_TIMEOUT_SECONDS);
+  const [conditions, setConditions] = useState(() =>
+    Array.isArray(designConfig?.conditions) ? designConfig.conditions.filter((item) => typeof item === 'string').join(', ') : '',
+  );
+  const [researchIntent, setResearchIntent] = useState('');
+  const aiSettings = useAISettings((state) => state.settings);
   const [draft, setDraft] = useState<AIDraftFlow | null>(null);
   const [validation, setValidation] = useState<AIDraftValidation | null>(null);
   const [confirmedItems, setConfirmedItems] = useState<Set<string>>(new Set());
   const [reviewer, setReviewer] = useState('');
   const [draftStep, setDraftStep] = useState<DraftStep>('generate');
+  const [showConfirmations, setShowConfirmations] = useState(false);
+  const reviewContentRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    reviewContentRef.current?.scrollTo({ top: 0 });
+  }, [draftStep, showConfirmations]);
   const [loading, setLoading] = useState(true);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -107,6 +120,7 @@ export function AIDraftReviewPanel({
   const [confirmAction, setConfirmAction] = useState<'apply' | 'discard' | null>(null);
   const applyTriggerRef = useRef<HTMLButtonElement>(null);
   const discardTriggerRef = useRef<HTMLButtonElement>(null);
+  const confirmationsHeadingRef = useRef<HTMLHeadingElement>(null);
   const closeConfirmation = useCallback(() => {
     const trigger = confirmAction === 'apply' ? applyTriggerRef.current : discardTriggerRef.current;
     setConfirmAction(null);
@@ -132,9 +146,28 @@ export function AIDraftReviewPanel({
 
   const ai = draft?.metadata.ai_generation;
   const required = ai?.requires_user_confirmation ?? [];
+  const confirmedCount = required.filter((item) => confirmedItems.has(item)).length;
   const allConfirmed = required.every((item) => confirmedItems.has(item));
-  const canApply = !!draft && allConfirmed && reviewer.trim().length > 0 && !working;
+  const canApply = !!draft && validation?.valid === true && validation.flow_id === draft.flow_id && allConfirmed && reviewer.trim().length > 0 && !working && !readOnly;
+  const reviewRequired = validation?.valid === true && validation.risks.some((risk) => risk.code === 'AI_CONFIRMATION_REQUIRED')
+    && validation.risks.every((risk) => risk.severity !== 'fatal' || risk.code === 'AI_CONFIRMATION_REQUIRED');
+  const validationStatus = reviewRequired ? 'Review required' : validation?.readiness.status;
   const diff = useMemo(() => (draft ? computeDiff(currentFlow, draft) : null), [currentFlow, draft]);
+  const loadTaskEvents = useMemo(() => {
+    if (scenario !== 'task' || processedHb) return null;
+    return (signal: AbortSignal) => getAITaskEvents(projectId, signal);
+  }, [scenario, processedHb, projectId]);
+  const { data: eventCoverage, loading: checkingEvents, error: eventCheckError } = useAsyncResource(loadTaskEvents);
+  const plannedConditions = [...new Set(conditions.split(',').map((item) => item.trim()).filter(Boolean))];
+  const observedLabels = eventCoverage?.labels ?? [];
+  const additionalLabels = observedLabels.filter((label) => !plannedConditions.includes(label.name));
+  const unknownLabels = plannedConditions.filter((name) => !observedLabels.some((label) => label.name === name));
+  const hasRecordedEvents = Boolean(eventCoverage?.recordings);
+  const incompleteEvents = hasRecordedEvents && (Boolean(eventCoverage?.unreadable_recordings)
+    || observedLabels.some((label) => label.recordings !== eventCoverage?.recordings));
+  const eventCheckBlocksDraft = hasRecordedEvents && (
+    incompleteEvents || unknownLabels.length > 0 || plannedConditions.length < 2 || observedLabels.length > 64
+  );
 
   async function handleGenerate() {
     try {
@@ -144,31 +177,17 @@ export function AIDraftReviewPanel({
       const generated = await generateProjectAIDraft(projectId, {
         scenario,
         study_name: studyName.trim(),
-        data_format: dataFormat.trim() || 'snirf',
-        conditions: conditions.split(',').map((item) => item.trim()).filter(Boolean),
-        ai_settings: {
-          mode: aiMode,
-          provider: aiProvider.trim() || 'OpenAI compatible',
-          base_url: aiBaseUrl.trim() || DEFAULT_AI_BASE_URL,
-          model: aiModel.trim() || DEFAULT_AI_MODEL,
-          organization: aiOrganization.trim() || undefined,
-          project: aiProject.trim() || undefined,
-          temperature: aiTemperature,
-          max_tokens: aiMaxTokens,
-          timeout_seconds: aiTimeoutSeconds,
-        },
+        data_format: processedHb ? 'vendor_processed_hb' : dataFormat,
+        conditions: scenario === 'task' && !processedHb ? plannedConditions : [],
+        research_intent: researchIntent.trim(),
+        ai_settings: aiSettings,
       });
+      onPreview(null);
       setDraft(generated);
       setValidation(null);
       setConfirmedItems(new Set(generated.metadata.ai_generation.confirmed_parameters ?? []));
       setDraftStep('validate');
-      if (generated.metadata.ai_generation.settings?.direct_import) {
-        const applied = await getFlowState(projectId);
-        if (mounted.current) onApplied(applied.flow, applied.version);
-        setNotice('External API generated a FlowGraph and imported it into the current flow. Confirm its AI status before execution.');
-      } else {
-        setNotice('Draft generated in isolation. The current flow is unchanged.');
-      }
+      setNotice('Candidate saved for review.');
     } catch (generateError) {
       setError(formatApiError(generateError));
     } finally {
@@ -203,14 +222,17 @@ export function AIDraftReviewPanel({
     try {
       setWorking(true);
       setError(null);
-      await confirmProjectAIDraft(projectId, [...confirmedItems], reviewer.trim());
+      await confirmProjectAIDraft(projectId, [...confirmedItems], reviewer.trim(), draft.flow_id);
       const applied = await getFlowState(projectId);
-      if (mounted.current) onApplied(applied.flow, applied.version);
+      if (mounted.current) {
+        onPreview(null);
+        onApplied(applied.flow, applied.version);
+      }
       setDraft(null);
       setValidation(null);
       setConfirmAction(null);
       setDraftStep('generate');
-      setNotice('Reviewed draft applied to the current flow. Validate before compiling.');
+      setNotice(null);
     } catch (applyError) {
       setError(formatApiError(applyError));
     } finally {
@@ -223,6 +245,7 @@ export function AIDraftReviewPanel({
       setWorking(true);
       setError(null);
       await discardProjectAIDraft(projectId);
+      onPreview(null);
       setDraft(null);
       setValidation(null);
       setConfirmedItems(new Set());
@@ -238,31 +261,30 @@ export function AIDraftReviewPanel({
 
   return (
     <aside className="ai-draft-panel" aria-label="AI Draft Review">
-      <div className="ai-draft-heading">
-        <button className="icon-button" onClick={onClose} aria-label="Back to validation"><ArrowLeft size={16} /></button>
-        <div><span className="panel-kicker">Candidate only</span><h3>AI Draft Review</h3></div>
-        <Sparkles size={18} aria-hidden="true" />
-      </div>
-
-      {loading ? <div className="panel-state"><Loader2 size={18} className="spin" /> Loading draft…</div> : null}
-      {error ? <div className="ai-review-message error" role="alert"><AlertTriangle size={16} />{error}</div> : null}
-      {notice ? <div className="ai-review-message success" role="status"><CheckCircle2 size={16} />{notice}</div> : null}
-
-      {!loading && (
-        <div className="ai-draft-content">
+      <header className="ai-draft-toolbar">
+        <div className="ai-draft-heading">
+          <h3>AI Draft Review</h3>
+          <Sparkles size={18} aria-hidden="true" />
+          <button className="icon-button" type="button" onClick={onClose} aria-label="Close AI Draft Review" title="Close AI Draft Review"><X size={16} aria-hidden="true" /></button>
+        </div>
+        {!loading && (
           <div className="workflow-stepper ai-stepper">
             {DRAFT_STEPS.map((step, index) => {
               const done = (
                 (step.id === 'generate' && !!draft)
-                || (step.id === 'validate' && !!validation)
-                || (step.id === 'review' && allConfirmed)
-                || (step.id === 'apply' && canApply)
+                || (step.id === 'validate' && !!validation?.valid)
+                || (step.id === 'review' && !!draft && allConfirmed)
               );
               return (
                 <button
                   key={step.id}
                   className={`${draftStep === step.id ? 'active' : ''} ${done ? 'done' : ''}`}
-                  onClick={() => setDraftStep(step.id)}
+                  aria-label={`${index + 1} ${step.label}`}
+                  aria-current={draftStep === step.id ? 'step' : undefined}
+                  onClick={() => {
+                    setShowConfirmations(false);
+                    setDraftStep(step.id);
+                  }}
                   disabled={step.id !== 'generate' && !draft}
                 >
                   {done ? <CheckCircle2 size={14} /> : <span>{index + 1}</span>}
@@ -271,91 +293,82 @@ export function AIDraftReviewPanel({
               );
             })}
           </div>
+        )}
+        {(draftStep === 'review' || draftStep === 'apply') && required.length > 0 && (
+          <p className="muted" role="status">{confirmedCount} of {required.length} confirmed</p>
+        )}
+      </header>
 
+      {loading ? <div className="panel-state"><Loader2 size={18} className="spin" /> Loading draft…</div> : null}
+      {error ? <div className="ai-review-message error" role="alert"><AlertTriangle size={16} /><span>{error}</span></div> : null}
+      {notice ? <div className="ai-review-message success" role="status"><CheckCircle2 size={16} /><span>{notice}</span></div> : null}
+
+      {!loading && (
+        <div className="ai-draft-content" ref={reviewContentRef}>
           {draftStep === 'generate' && (
           <section className="ai-review-section">
             <h4>Generate candidate</h4>
-            <label>Scenario
-              <select value={scenario} onChange={(event) => setScenario(event.target.value as AIDraftScenario)}>
-                {SCENARIOS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
-              </select>
-            </label>
-            <label>Study name<input value={studyName} onChange={(event) => setStudyName(event.target.value)} /></label>
-            <label>Data format<input value={dataFormat} onChange={(event) => setDataFormat(event.target.value)} /></label>
-            <label>Conditions (comma-separated)
-              <input value={conditions} onChange={(event) => setConditions(event.target.value)} placeholder="left, right" />
-            </label>
-            <div className="ai-settings-subpanel">
-              <button
-                type="button"
-                className="ai-settings-toggle"
-                onClick={() => setAiSettingsOpen((open) => !open)}
-                aria-expanded={aiSettingsOpen}
-              >
-                <span>{aiSettingsOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}</span>
-                <strong>AI API settings</strong>
-                <em>{aiMode === 'template' ? 'Template mode' : aiModel || 'OpenAI-compatible'}</em>
-              </button>
-              {aiSettingsOpen && (
-                <div className="ai-settings-grid">
-                  <label>Mode
-                    <select value={aiMode} onChange={(event) => setAiMode(event.target.value as 'template' | 'openai-compatible')}>
-                      <option value="template">Template mode</option>
-                      <option value="openai-compatible">OpenAI-compatible</option>
-                    </select>
-                  </label>
-                  <label>Provider
-                    <input value={aiProvider} onChange={(event) => setAiProvider(event.target.value)} placeholder="OpenAI compatible" />
-                  </label>
-                  <label className="span-2">Base URL
-                    <input value={aiBaseUrl} onChange={(event) => setAiBaseUrl(event.target.value)} placeholder="https://api.openai.com/v1" />
-                  </label>
-                  <label>Model
-                    <input value={aiModel} onChange={(event) => setAiModel(event.target.value)} placeholder={DEFAULT_AI_MODEL} />
-                  </label>
-                  <label>Temperature
-                    <input
-                      value={aiTemperature}
-                      onChange={(event) => setAiTemperature(Number(event.target.value))}
-                      type="number"
-                      min="0"
-                      max="2"
-                      step="0.1"
-                    />
-                  </label>
-                  <label>Max tokens
-                    <input
-                      value={aiMaxTokens}
-                      onChange={(event) => setAiMaxTokens(Number(event.target.value))}
-                      type="number"
-                      min="1"
-                      step="1"
-                    />
-                  </label>
-                  <label>Timeout seconds
-                    <input
-                      value={aiTimeoutSeconds}
-                      onChange={(event) => setAiTimeoutSeconds(Number(event.target.value))}
-                      type="number"
-                      min="1"
-                      step="1"
-                    />
-                  </label>
-                  <label>Organization
-                    <input value={aiOrganization} onChange={(event) => setAiOrganization(event.target.value)} placeholder="optional" />
-                  </label>
-                  <label>Project
-                    <input value={aiProject} onChange={(event) => setAiProject(event.target.value)} placeholder="optional" />
-                  </label>
-                  <p className="ai-safety-note span-2">OpenAI-compatible mode uses server-side environment variables for credentials. The browser never accepts or stores the API key.</p>
-                </div>
-              )}
-            </div>
-            <button className="primary-button full-width" onClick={handleGenerate} disabled={working}>
+            {processedHb ? <p>Using the vendor-processed Hb template and its frozen input contract.</p> : (
+              <>
+                <label>Scenario
+                  <SelectMenu aria-label="Scenario" value={scenario}
+                    onChange={(value) => setScenario(value as AIDraftScenario)} options={SCENARIOS} />
+                </label>
+                <label>Recording format
+                  <SelectMenu aria-label="Recording format" value={dataFormat} onChange={setDataFormat}
+                    options={[{ value: 'snirf', label: 'SNIRF' }, { value: 'bids-snirf', label: 'BIDS-SNIRF' }]} />
+                </label>
+                {scenario === 'task' && (
+                  <>
+                    <label>Planned conditions
+                      <input value={conditions} aria-describedby="ai-task-event-hint"
+                        onChange={(event) => setConditions(event.target.value)} placeholder="Condition of interest, comparison condition" />
+                    </label>
+                    <p id="ai-task-event-hint">Enter the labels you want to compare. The template uses Control as the reference when present, or the last label otherwise.</p>
+                    {checkingEvents && <p role="status">Checking recorded event labels…</p>}
+                    {eventCheckError && <p role="status">Recorded event check unavailable. Generation will check the project data again.</p>}
+                    {hasRecordedEvents && (
+                      <div className="guided-plan-details">
+                        <p><strong>Recorded labels in {eventCoverage?.recordings} recordings</strong></p>
+                        <div className="quick-entry-buttons" aria-label="Recorded labels">
+                          {observedLabels.map(({ name, recordings }) => (
+                            <button key={name} className="ghost-button" type="button"
+                              disabled={working || plannedConditions.includes(name) || name.includes(',')}
+                              onClick={() => setConditions([...plannedConditions, name].join(', '))}>
+                              Add {name} ({recordings}/{eventCoverage?.recordings})
+                            </button>
+                          ))}
+                        </div>
+                        {incompleteEvents && <p role="alert">Some recordings have a missing or unreadable events table, or different labels. Review the files before generating this task draft.</p>}
+                        {plannedConditions.length < 2 && <p>Choose at least two recorded labels to compare.</p>}
+                        {unknownLabels.length > 0 && <p role="alert">Check the spelling of these unobserved labels: {unknownLabels.join(', ')}.</p>}
+                        {observedLabels.length > 64 && <p role="alert">This draft supports up to 64 modeled labels. Review the event tables.</p>}
+                        {additionalLabels.length > 0 && <p>Additional model terms get zero contrast weight: {additionalLabels.map((label) => label.name).join(', ')}.</p>}
+                      </div>
+                    )}
+                  </>
+                )}
+              </>
+            )}
+            <label>Study name<input maxLength={256} value={studyName} onChange={(event) => setStudyName(event.target.value)} /></label>
+            {aiSettings.mode === 'openai-compatible' && (
+              <label>Analysis intent (optional)
+                <textarea rows={3} maxLength={1600} value={researchIntent} aria-label="Analysis intent (optional)"
+                  onChange={(event) => setResearchIntent(event.target.value)}
+                  placeholder="Describe the design, planned comparison, or preprocessing preference." />
+                <small>The selected model uses this intent to suggest settings within the chosen analysis template. Check the generated graph and assumptions before applying.</small>
+              </label>
+            )}
+            <p>
+              {aiSettings.mode === 'template' ? 'Using the local template.'
+                : <>Model <strong>{aiSettings.model}</strong> · Provider <code>{aiSettings.provider_id}</code></>}
+            </p>
+            <button className="primary-button full-width" onClick={handleGenerate}
+              disabled={working || readOnly || checkingEvents || eventCheckBlocksDraft}>
               {working ? <Loader2 size={15} className="spin" /> : <Sparkles size={15} />}
               {draft ? 'Replace pending draft' : 'Generate draft'}
             </button>
-            <p className="ai-safety-note">Generation stores a pending FlowGraph only. It never runs code or overwrites the current flow.</p>
+            <p className="ai-safety-note">Review and confirm the candidate before execution.</p>
           </section>
           )}
 
@@ -363,20 +376,31 @@ export function AIDraftReviewPanel({
             <>
               {draftStep === 'validate' && (
               <section className="ai-review-section draft-summary">
-                <div className="section-title-row"><h4>Candidate summary</h4><code>{draft.flow_id}</code></div>
-                <strong>{draft.name}</strong>
-                <p>{draft.description}</p>
-                <div className="draft-metrics">
-                  <span><strong>{draft.flow_atoms.length}</strong> atoms</span>
-                  <span><strong>{draft.edges.length}</strong> links</span>
-                  <span><strong>{ai.model}</strong> model</span>
+                <h4>Candidate summary</h4>
+                <div className="draft-identity">
+                  <strong>{draft.name}</strong>
+                  <code>{draft.flow_id}</code>
                 </div>
+                <p>{draft.description}</p>
+                <dl className="draft-metrics">
+                  <div><dt>Candidate Atoms</dt><dd>{draft.flow_atoms.length}</dd></div>
+                  <div><dt>Candidate links</dt><dd>{draft.edges.length}</dd></div>
+                  <div><dt>Model</dt><dd>{ai.model}</dd></div>
+                </dl>
               </section>
               )}
 
-              {draftStep === 'review' && (
+              {draftStep === 'review' && !showConfirmations && (
               <section className="ai-review-section">
-                <h4>Diff from current flow</h4>
+                <div className="section-title-row">
+                  <h4>Diff from current flow</h4>
+                  <button type="button" className="ghost-button compact" onClick={() => {
+                    setShowConfirmations(true);
+                    requestAnimationFrame(() => confirmationsHeadingRef.current?.focus({ preventScroll: true }));
+                  }}>
+                    Go to confirmations
+                  </button>
+                </div>
                 <div className="diff-grid">
                   <span className="added">+{diff.added.length} added</span>
                   <span className="changed">~{diff.changed.length} changed</span>
@@ -389,7 +413,7 @@ export function AIDraftReviewPanel({
               </section>
               )}
 
-              {draftStep === 'review' && (
+              {draftStep === 'review' && !showConfirmations && (
               <section className="ai-review-section">
                 <h4>Assumptions</h4>
                 <ul>{ai.assumptions.map((item) => <li key={item}>{item}</li>)}</ul>
@@ -403,8 +427,13 @@ export function AIDraftReviewPanel({
                 </div>
                 {!validation ? <p>Run validation to inspect schema, graph, readiness, and risk rules.</p> : (
                   <div className="draft-validation">
-                    <div className={`readiness ${validation.readiness.status.toLowerCase().replace(' ', '-')}`}>
-                      {validation.readiness.status} · {validation.errors.length} errors · {validation.risks.length} risks
+                    <div className={`readiness ${validationStatus?.toLowerCase().replace(' ', '-')}`} role="status">
+                      {validationStatus} · {validation.errors.length} errors · {validation.risks.length} risks
+                    </div>
+                    {reviewRequired && <p>Review the draft and confirm the required items before applying. Other risks are listed below.</p>}
+                    <div className="page-actions">
+                      {validation.valid && <button type="button" className="primary-button compact" onClick={() => setDraftStep('review')}>Review draft</button>}
+                      <button type="button" className="ghost-button compact" onClick={() => setDraftStep('generate')}>Edit draft inputs</button>
                     </div>
                     {validation.errors.map((item) => <div className="validation-item error" key={item}>{item}</div>)}
                     {validation.warnings.map((item) => <div className="validation-item warning" key={item}>{item}</div>)}
@@ -421,7 +450,13 @@ export function AIDraftReviewPanel({
 
               {draftStep === 'review' && (
               <section className="ai-review-section confirmations">
-                <h4>Human confirmations</h4>
+                <div className="section-title-row">
+                  <h4 ref={confirmationsHeadingRef} tabIndex={-1}>Human confirmations</h4>
+                  {required.length > 0 && !allConfirmed && <button type="button" className="ghost-button compact"
+                    onClick={() => reviewContentRef.current?.querySelector<HTMLInputElement>('.confirmation-item input:not(:checked)')?.focus()}>
+                    Next unchecked
+                  </button>}
+                </div>
                 {required.length === 0 ? <p>No explicit high-impact confirmations were generated.</p> : required.map((item) => (
                   <label className="confirmation-item" key={item}>
                     <input type="checkbox" checked={confirmedItems.has(item)} onChange={() => toggleConfirmation(item)} />
@@ -432,31 +467,44 @@ export function AIDraftReviewPanel({
                   <input value={reviewer} onChange={(event) => setReviewer(event.target.value)} placeholder="Name or email" />
                 </label>
                 <p className="ai-safety-note">Applying records the reviewer, timestamp, and exact confirmations. Remaining validation risks still block compile or execution.</p>
+                {showConfirmations && <button type="button" className="ghost-button compact"
+                  onClick={() => setShowConfirmations(false)}>Show changes and assumptions</button>}
               </section>
               )}
 
               {draftStep === 'apply' && (
               <section className="ai-review-section">
                 <h4>Apply reviewed draft</h4>
-                <p>{canApply ? 'All required confirmations are complete.' : 'Complete every confirmation and reviewer field before applying.'}</p>
-                <div className="draft-metrics">
-                  <span><strong>{draft.flow_atoms.length}</strong> atoms</span>
-                  <span><strong>{draft.edges.length}</strong> links</span>
-                  <span><strong>{confirmedItems.size}/{required.length}</strong> confirmations</span>
-                </div>
+                <p>{canApply ? 'All required confirmations are complete.' : 'Complete validation and the required reviewer fields before applying.'}</p>
+                {!canApply && (
+                  <button type="button" className="ghost-button compact" onClick={() => setDraftStep(validation?.valid ? 'review' : 'validate')}>
+                    {validation?.valid ? 'Return to review' : 'Open validation'}
+                  </button>
+                )}
+                <dl className="draft-metrics">
+                  <div><dt>Candidate Atoms</dt><dd>{draft.flow_atoms.length}</dd></div>
+                  <div><dt>Candidate links</dt><dd>{draft.edges.length}</dd></div>
+                </dl>
               </section>
               )}
 
-              <div className="ai-draft-actions">
-                <button ref={discardTriggerRef} className="ghost-button danger" onClick={() => setConfirmAction('discard')} disabled={working}>
-                  <Trash2 size={15} />Discard
-                </button>
-                <button ref={applyTriggerRef} className="primary-button" onClick={() => setConfirmAction('apply')} disabled={!canApply}>
-                  <ShieldCheck size={15} />Apply reviewed draft
-                </button>
-              </div>
+              <button type="button" className="ghost-button compact"
+                onClick={() => onPreview(previewing ? null : draft)} aria-pressed={previewing}>
+                {previewing ? 'Show current Flow' : 'Preview draft graph'}
+              </button>
             </>
           ) : null}
+        </div>
+      )}
+
+      {draft && !loading && (
+        <div className="ai-draft-actions" role="group" aria-label="Draft actions">
+          <button ref={discardTriggerRef} className="ghost-button danger" type="button" onClick={() => setConfirmAction('discard')} disabled={working || readOnly}>
+            <Trash2 size={15} aria-hidden="true" />Discard
+          </button>
+          <button ref={applyTriggerRef} className="primary-button" type="button" onClick={() => setConfirmAction('apply')} disabled={!canApply}>
+            <ShieldCheck size={15} aria-hidden="true" />Apply reviewed draft
+          </button>
         </div>
       )}
 

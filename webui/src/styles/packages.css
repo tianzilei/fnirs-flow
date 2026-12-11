@@ -1,0 +1,266 @@
+.import-content,
+.export-content {
+  display: grid;
+  align-items: start;
+  gap: 18px;
+}
+
+@media (min-width: 1050px) {
+  .import-content:has(> .import-help) {
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  }
+
+  .export-content:has(> :nth-child(2)) {
+    grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr);
+  }
+}
+
+.package-panel {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+}
+
+.package-panel h3 {
+  font-size: var(--type-section);
+}
+
+.package-panel p,
+.package-panel .text-list {
+  color: var(--text-secondary);
+}
+
+.package-panel header p {
+  margin-block-start: 4px;
+}
+
+.import-help,
+.exclusion-notice {
+  background: var(--surface-subtle);
+}
+
+.package-steps > li + li {
+  margin-block-start: 10px;
+}
+
+.package-steps strong {
+  display: block;
+  color: var(--text);
+}
+
+.package-steps p {
+  margin-block-start: 2px;
+}
+
+.status-banner,
+.package-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.status-banner svg,
+.package-error svg {
+  flex-shrink: 0;
+  margin-block-start: 3px;
+}
+
+.status-banner strong {
+  display: block;
+  margin-block-end: 3px;
+}
+
+.status-banner.read-only svg {
+  color: var(--warning);
+}
+
+.status-banner.editable svg {
+  color: var(--success);
+}
+
+.import-package .help-text {
+  margin-block-start: 8px;
+  overflow-wrap: anywhere;
+}
+
+.quarantine-list {
+  display: grid;
+  gap: 6px;
+}
+
+.quarantine-item,
+.quarantine-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.quarantine-item {
+  justify-content: space-between;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-subtle);
+}
+
+.quarantine-info svg {
+  flex-shrink: 0;
+}
+
+.package-run-scope {
+  inline-size: min(100%, 28rem);
+}
+
+.package-panel .package-scope-value {
+  font-weight: 650;
+  color: var(--text);
+}
+
+.package-archive {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  margin-block-start: 3px;
+  padding-block-start: 12px;
+  border-block-start: 1px solid var(--border);
+}
+
+.package-archive [role='group'] {
+  display: grid;
+  gap: 8px;
+}
+
+.profile-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 10px;
+}
+
+.profile-card {
+  display: grid;
+  align-content: start;
+  justify-items: stretch;
+  gap: 7px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  text-align: start;
+  cursor: pointer;
+}
+
+.profile-card:hover:not(:disabled),
+.profile-card[aria-pressed='true'] {
+  border-color: var(--primary);
+}
+
+.profile-card[aria-pressed='true'] {
+  background: #eff6ff;
+}
+
+.profile-card:disabled {
+  cursor: not-allowed;
+}
+
+.profile-card-header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) 16px;
+  align-items: start;
+  gap: 7px;
+  line-height: var(--line-heading);
+}
+
+.profile-card-header svg {
+  color: var(--primary-dark);
+}
+
+.profile-card strong {
+  overflow-wrap: anywhere;
+}
+
+.profile-description {
+  color: var(--text-secondary);
+  font-size: var(--type-control);
+}
+
+.package-file-list {
+  display: grid;
+  gap: 4px;
+  list-style: none;
+}
+
+.package-file-list li {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 4px;
+  background: var(--surface-subtle);
+}
+
+.package-file-list svg {
+  margin-block-start: 2px;
+  color: var(--text-secondary);
+}
+
+.package-more-files summary {
+  inline-size: fit-content;
+  padding: 4px 7px;
+  color: var(--primary-dark);
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.package-more-files[open] summary {
+  margin-block-end: 8px;
+}
+
+.package-panel.export-success {
+  border-color: #86c89b;
+  background: #f0fdf4;
+}
+
+.export-success-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--success);
+  font-weight: 700;
+}
+
+.export-success-header p {
+  color: inherit;
+}
+
+.export-result-details {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 10px 14px;
+}
+
+.export-result-path {
+  grid-column: 1 / -1;
+}
+
+.export-result-details dt {
+  color: var(--text-secondary);
+  font-size: var(--type-control);
+}
+
+.export-result-details dd {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.export-result-path dd {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.export-result-path code {
+  overflow-wrap: anywhere;
+}

@@ -18,7 +18,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, OpenerDirector, ProxyHandler, Request, build_opener
 
-from fnirs_flow.api.guided_actions import GUIDED_READ_VERSION_HEADER, GUIDED_WRITE_CONTRACT_HEADER
+from fnirs_flow.application.guided_contract import GUIDED_READ_VERSION_HEADER, GUIDED_WRITE_CONTRACT_HEADER
 
 
 class _GuidedReadUnavailable(Exception):

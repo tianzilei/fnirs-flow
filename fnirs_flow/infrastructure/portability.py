@@ -14,6 +14,9 @@ from pathlib import Path, PurePosixPath
 from threading import Lock
 from typing import Any, TextIO
 
+from fnirs_flow.domain.paths import is_absolute_local_path
+from fnirs_flow.domain.paths import normalize_project_relative_path as normalize_project_relative_path
+
 TEXT_EXTENSIONS = {
     ".cfg",
     ".csv",
@@ -58,20 +61,10 @@ SIGNAL_OR_WORK_EXTENSIONS = {
 TABULAR_EXTENSIONS = {".csv", ".tsv"}
 _CSV_LIMIT_LOCK = Lock()
 
-_WINDOWS_ABSOLUTE = re.compile(r"^[A-Za-z]:[\\/]")
 _EMBEDDED_LOCAL_PATH = re.compile(
     r"(?:file://|(?<![A-Za-z0-9])(?:/Users/|/home/|/Volumes/|/private/|/tmp/|/var/tmp/)"
     r"|(?<![A-Za-z0-9])[A-Za-z]:[\\/]|\\\\[^\\\s]+\\[^\s]+)"
 )
-
-
-def is_absolute_local_path(value: str) -> bool:
-    """Return whether *value* is a machine-local absolute path."""
-    stripped = value.strip()
-    return bool(
-        stripped.startswith(("/", "~/", "file://", "\\\\"))
-        or _WINDOWS_ABSOLUTE.match(stripped)
-    )
 
 
 def contains_absolute_local_path(value: str) -> bool:
@@ -263,25 +256,3 @@ def is_trackable_bundle_path(relative: PurePosixPath) -> bool:
 def is_checksummed_atom_output(path: str) -> bool:
     """Identify portable Atom receipts and exports published with exact-byte checksums."""
     return path.startswith(("derivatives/scientific/", "derivatives/exports/"))
-
-
-def normalize_project_relative_path(value: str, *, label: str = "Project data path", allow_empty: bool = False) -> str:
-    """Normalize a project-data-root relative path, rejecting absolute or escaping paths."""
-    raw = str(value or "").strip()
-    if not raw:
-        if allow_empty:
-            return ""
-        raise ValueError(f"{label} must be a non-empty project-relative path")
-    normalized = raw.replace("\\", "/").strip("/")
-    if is_absolute_local_path(raw) or raw.startswith("~") or "://" in raw:
-        raise ValueError(f"{label} must be project-relative; absolute paths are not allowed")
-    if not normalized:
-        if allow_empty:
-            return ""
-        raise ValueError(f"{label} must be a non-empty project-relative path")
-    parts = normalized.split("/")
-    if any(part in {"", ".", ".."} for part in parts):
-        raise ValueError(f"{label} contains an unsafe path segment")
-    if any(":" in part for part in parts):
-        raise ValueError(f"{label} cannot contain ':'")
-    return PurePosixPath(*parts).as_posix()

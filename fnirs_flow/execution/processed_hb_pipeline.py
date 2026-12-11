@@ -3,26 +3,21 @@
 from __future__ import annotations
 
 import hashlib
-import json
-import platform
-import subprocess
-import sys
-from collections import Counter, defaultdict
+from collections import defaultdict
 from datetime import datetime, timezone
-from pathlib import Path, PurePosixPath
-from typing import Any, cast
+from pathlib import Path
+from typing import Any
 
 import numpy as np
 
 import fnirs_flow
 from fnirs_flow.adapters.processed_hb_mne_bridge import regularize_processed_hb_time
-from fnirs_flow.adapters.vendor_processed_hb import PARSER_VERSION, parse_vendor_processed_hb
+from fnirs_flow.adapters.vendor_processed_hb import parse_vendor_processed_hb
 from fnirs_flow.analysis.contrasts import estimate_contrast
-from fnirs_flow.analysis.design_models import DESIGN_IMPLEMENTATION_VERSION, bind_design_contrasts
+from fnirs_flow.analysis.design_models import bind_design_contrasts
 from fnirs_flow.analysis.first_level_solvers import SolverConfig, fit_first_level, least_squares
 from fnirs_flow.analysis.numerics import lag_one_correlation
 from fnirs_flow.data.frozen_events import ingest_frozen_events
-from fnirs_flow.data.processed_hb_models import DataManifest
 from fnirs_flow.execution.processed_hb_designs import (
     PROCESSED_HB_MODEL_IDS as PROCESSED_HB_MODEL_IDS,
 )
@@ -36,15 +31,21 @@ from fnirs_flow.execution.processed_hb_outputs import (
     object_dict,
     write_design_matrix,
     write_native_timestamps,
-    write_processed_hb_derivatives,
 )
+from fnirs_flow.execution.processed_hb_preflight import (
+    _load_manifest,
+    _load_preset,
+    _resolve,
+    _resolve_manifest_artifact,
+    load_run_context,
+)
+from fnirs_flow.execution.processed_hb_publish import PublishContext, publish_run
+from fnirs_flow.execution.processed_hb_runtime import _failure_stage, _git_commit, _task_mark_observation
 from fnirs_flow.infrastructure.filesystem import sha256_file
-from fnirs_flow.infrastructure.portability import is_absolute_local_path
 from fnirs_flow.processed_hb import (
     aggregate_window_modality_availability,
     evaluate_processed_hb_window_qc,
     extract_processed_hb_channel_window_features,
-    freeze_processed_hb_feature_artifacts,
     ingest_frozen_window_set,
     join_channel_annotation_table,
     processed_hb_feature_dictionary,
@@ -55,105 +56,6 @@ from fnirs_flow.processed_hb import (
 
 class _SkipWindowBranch(Exception):
     """Skip a reported window or QC failure while retaining main-model eligibility."""
-
-
-def _load_manifest(compiled_dir: str | Path) -> DataManifest:
-    path = Path(compiled_dir) / "data_manifest.json"
-    return DataManifest.model_validate_json(path.read_text(encoding="utf-8"))
-
-
-def _resolve_within(root: Path, relative: str, *, allow_basename: bool = False) -> Path | None:
-    path = Path(relative)
-    if path.is_absolute() or ".." in path.parts or "\\" in relative:
-        return None
-    base = root.resolve()
-    candidate = (base / path).resolve()
-    if not candidate.is_relative_to(base):
-        return None
-    if candidate.is_file():
-        return candidate
-    if allow_basename and path.name != relative:
-        fallback = (base / path.name).resolve()
-        if fallback.is_relative_to(base) and fallback.is_file():
-            return fallback
-    return None
-
-
-def _resolve(value: str, data_root: str | Path | None) -> Path:
-    if value.startswith("external-data://"):
-        _, separator, relative = value.removeprefix("external-data://").partition("/")
-        if data_root and separator and relative:
-            candidate = _resolve_within(Path(data_root), relative, allow_basename=True)
-            if candidate is not None:
-                return candidate
-    else:
-        path = Path(value)
-        if path.is_absolute() and path.is_file():
-            return path
-        if data_root:
-            candidate = _resolve_within(Path(data_root), value, allow_basename=True)
-            if candidate is not None:
-                return candidate
-    raise FileNotFoundError(value)
-
-
-def _resolve_manifest_artifact(value: str, compiled_dir: Path, data_root: str | Path | None) -> Path:
-    path = Path(value)
-    if value.startswith("external-data://"):
-        return _resolve(value, data_root)
-    if path.is_absolute():
-        if path.is_file():
-            return path
-    else:
-        for root in (compiled_dir, compiled_dir.parent):
-            candidate = _resolve_within(root, value)
-            if candidate is not None:
-                return candidate
-        if data_root:
-            candidate = _resolve_within(Path(data_root), value, allow_basename=True)
-            if candidate is not None:
-                return candidate
-    raise FileNotFoundError(value)
-
-
-def _load_preset(compiled_dir: Path) -> tuple[dict[str, Any], Path]:
-    from importlib.resources import files
-
-    candidates = [
-        compiled_dir / "processed_hb_preset.json",
-        compiled_dir.parent / "configs" / "presets" / "vendor_processed_hb_v1.json",
-        Path(__file__).resolve().parents[2] / "configs" / "presets" / "vendor_processed_hb_v1.json",
-    ]
-    for path in candidates:
-        if path.exists():
-            return cast(dict[str, Any], json.loads(path.read_text(encoding="utf-8"))), path
-    resource = files("fnirs_flow.resources.presets").joinpath("vendor_processed_hb_v1.json")
-    return cast(dict[str, Any], json.loads(resource.read_text(encoding="utf-8"))), Path(str(resource))
-
-
-def _unfrozen_preset_values(preset: dict[str, Any]) -> list[str]:
-    required = {
-        "time_regularization": preset.get("time_regularization", {}),
-        "design_gates": preset.get("design_gates", {}),
-        "solver_config": preset.get("solver_config", {}),
-        "covariance_config": preset.get("covariance_config", {}),
-        "qc_gates": preset.get("qc_gates", {}),
-    }
-    missing = []
-    for section, values in required.items():
-        if not isinstance(values, dict) or not values:
-            missing.append(section)
-            continue
-        missing.extend(f"{section}.{key}" for key, value in values.items() if value is None or value == "TBD")
-    if preset.get("scientific_parameters_frozen") is not True:
-        missing.append("scientific_parameters_frozen")
-    if not preset.get("channel_annotation_path"):
-        missing.append("channel_annotation_path")
-    if not isinstance(preset.get("expected_channel_count"), int) or preset["expected_channel_count"] <= 0:
-        missing.append("expected_channel_count")
-    if not preset.get("allowed_probe_roles"):
-        missing.append("allowed_probe_roles")
-    return missing
 
 
 def dry_run_processed_hb(
@@ -207,63 +109,6 @@ def dry_run_processed_hb(
     }
 
 
-def _task_mark_observation(recording: Any, onset_s: float) -> str:
-    if recording.task_values is None and recording.mark_values is None:
-        return "unavailable"
-    index = int(np.argmin(np.abs(recording.native_timestamps_s - onset_s)))
-    observed = []
-    for name, values in (("task", recording.task_values), ("mark", recording.mark_values)):
-        if values is None:
-            continue
-        value = str(values[index]).strip()
-        observed.append(f"{name}={value or '<blank>'}")
-    return ";".join(observed)
-
-
-def _git_commit() -> str:
-    try:
-        return subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=Path(__file__).resolve().parents[2],
-            capture_output=True,
-            check=True,
-            text=True,
-            timeout=2,
-        ).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        return "unavailable"
-
-
-def _portable_execution_command(arguments: list[str] | None = None) -> str:
-    """Retain every CLI argument while redacting machine-specific absolute roots."""
-    portable = []
-    for argument in arguments if arguments is not None else sys.argv:
-        prefix, separator, value = argument.partition("=") if argument.startswith("-") else ("", "", argument)
-        if is_absolute_local_path(value):
-            basename = PurePosixPath(value.replace("\\", "/")).name
-            value = f"<absolute>/{basename}"
-        portable.append(f"{prefix}{separator}{value}")
-    return subprocess.list2cmdline(portable)
-
-
-def _failure_stage(reason: str, *, parser_completed: bool) -> str:
-    if not parser_completed:
-        return "parser"
-    if reason.startswith(("TIME_", "SAMPLING_", "DUPLICATE_TIMESTAMP", "INTERPOLATION_")):
-        return "timestamp"
-    if reason.startswith(("HBT_", "ALL_ZERO", "NONFINITE_", "HBO_HBR_")):
-        return "signal"
-    if reason.startswith(("EVENT_", "DUPLICATE_WINDOW", "INSUFFICIENT_EVENTS")):
-        return "event"
-    if reason.startswith(("DESIGN_", "CONDITION_", "INSUFFICIENT_RESIDUAL")):
-        return "design"
-    if reason.startswith("COVARIANCE_"):
-        return "covariance"
-    if reason.startswith("CONTRAST_"):
-        return "contrast"
-    return "solver"
-
-
 def run_processed_hb(
     compiled_dir: str | Path,
     outdir: str | Path,
@@ -272,27 +117,18 @@ def run_processed_hb(
     fnirs_record_ids: list[str] | None = None,
     record_pair_ids: list[str] | None = None,
 ) -> dict[str, Any]:
-    compiled = Path(compiled_dir)
-    manifest = _load_manifest(compiled)
-    preset, preset_path = _load_preset(compiled)
-    models = _requested_models(preset)
-    missing_preset_values = _unfrozen_preset_values(preset)
-    if missing_preset_values:
-        raise ValueError("UNFROZEN_CONFIRMATORY_THRESHOLDS:" + ",".join(sorted(missing_preset_values)))
-    derivatives = Path(outdir) / "derivatives" / "processed_hb_first_level"
+    context = load_run_context(compiled_dir, outdir, data_root)
+    compiled = context.compiled
+    manifest = context.manifest
+    preset = context.preset
+    preset_path = context.preset_path
+    models = context.models
+    derivatives = context.derivatives
+    solver = context.solver
+    events_path = context.events_path
+    contrast_path = context.contrast_path
     started = datetime.now(timezone.utc)
     rows: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    solver = preset["solver"]
-    events_path = _resolve_manifest_artifact(manifest.events_uri, compiled, data_root)
-    contrast_path = (
-        _resolve_manifest_artifact(manifest.contrast_matrix_uri, compiled, data_root)
-        if manifest.contrast_matrix_uri
-        else None
-    )
-    for label, path in (("events", events_path), ("contrast_matrix", contrast_path)):
-        expected = manifest.frozen_input_sha256.get(label)
-        if expected and (path is None or expected != sha256_file(path)):
-            raise ValueError(f"FROZEN_INPUT_HASH_MISMATCH:{label}")
     successful_pairs: set[str] = set()
     eligible_pairs: set[str] = set()
     requested_estimands: set[tuple[str, str, str]] = set()
@@ -1040,197 +876,22 @@ def run_processed_hb(
                 }
             )
 
-    finished = datetime.now(timezone.utc)
-    summary = Counter(row.get("reason_code", "") for row in rows["exclusions"])
-    contrast_counts = {}
-    for model_id, contrast_id, chromophore in sorted(requested_estimands):
-        matching = [
-            row
-            for row in rows["contrasts"]
-            if row.get("model_id") == model_id
-            and row.get("contrast_id") == contrast_id
-            and row.get("chromophore") == chromophore
-        ]
-        attempted = {row["record_pair_id"] for row in matching}
-        succeeded = {
-            row["record_pair_id"]
-            for row in matching
-            if row.get("calculation_status") == "success" and row.get("qc_status") == "pass"
-        }
-        contrast_counts[f"{model_id}:{contrast_id}:{chromophore}"] = {
-            "eligible": len(eligible_pairs),
-            "attempted": len(attempted),
-            "succeeded": len(succeeded),
-            "failed": len(eligible_pairs - succeeded),
-        }
-    analysis_manifest = {
-        "derivatives_contract": "1.0.0",
-        "flow_schema": "0.4.0",
-        "data_manifest_schema": "0.2.0",
-        "analysis_version": preset["analysis_version"],
-        "status": preset["status"],
-        "fnirs_flow_version": fnirs_flow.__version__,
-        "git_commit": _git_commit(),
-        "python": sys.version,
-        "os": platform.platform(),
-        "numpy": np.__version__,
-        "scipy": __import__("scipy").__version__,
-        "statsmodels": __import__("statsmodels").__version__,
-        "mne": __import__("mne").__version__,
-        "solver": solver,
-        "solver_config": preset["solver_config"],
-        "covariance_config": preset["covariance_config"],
-        "design_gates": preset["design_gates"],
-        "expected_counts": {
-            "runs": len(rows["runs"]),
-            "local_inputs": sum(r.get("discovery_status") == "available" for r in rows["runs"]),
-            "header_warning_decisions": sum(
-                r.get("reason_code") in {"HEADER_POINT_COUNT_MISMATCH", "HEADER_END_TIME_MISMATCH"}
-                for r in rows["exclusions"]
-            ),
-        },
-        "qc_gates": preset["qc_gates"],
-        "time_regularization": preset["time_regularization"],
-        "parser": {"name": "vendor_processed_hb", "version": PARSER_VERSION},
-        "design_implementation_version": DESIGN_IMPLEMENTATION_VERSION,
-        "solver_implementation_version": "processed_hb_solver_v2",
-        "execution": {"record_concurrency": 1, "blas_threads": "environment", "random_seed": None},
-        "frozen_input_sha256": manifest.frozen_input_sha256,
-        "filters": {"fnirs_record_ids": fnirs_record_ids or [], "record_pair_ids": record_pair_ids or []},
-        "started_at": started.isoformat(),
-        "completed_at": finished.isoformat(),
-        "exit_status": (
-            "success"
-            if not any(row.get("status") in {"fail", "excluded"} for row in rows["exclusions"])
-            else "completed_with_exclusions"
-        ),
-        "successful_record_pairs_by_chromophore": {"hbo": len(successful_pairs), "hbr": len(successful_pairs)},
-        "requested_models": list(models),
-        "available_record_pairs_by_model_chromophore": {
-            f"{model}:{chromophore}": len(
-                {
-                    row["record_pair_id"]
-                    for row in rows["estimates"]
-                    if row["model_id"] == model
-                    and row["chromophore"] == chromophore
-                    and row["calculation_status"] == "success"
-                }
-            )
-            for model in models
-            for chromophore in ("hbo", "hbr")
-        },
-        "record_pairs_by_contrast_chromophore": contrast_counts,
-        "solver_requested_effective": dict(
-            Counter(f"{row['solver_requested']}->{row['solver_effective']}" for row in rows["residual_qc"])
-        ),
-        "reason_code_counts": dict(summary),
-        "stable_sort": "record/model/channel/chromophore/regressor",
-    }
-    for values in rows.values():
-        values.sort(
-            key=lambda item: tuple(
-                str(item.get(key, ""))
-                for key in (
-                    "fnirs_record_id",
-                    "model_id",
-                    "channel",
-                    "chromophore",
-                    "regressor",
-                    "regressor_i",
-                    "regressor_j",
-                    "contrast_id",
-                )
-            )
+    return publish_run(
+        PublishContext(
+            compiled=compiled,
+            derivatives=derivatives,
+            manifest=manifest,
+            preset=preset,
+            preset_path=preset_path,
+            models=models,
+            solver=solver,
+            rows=rows,
+            requested_estimands=requested_estimands,
+            eligible_pairs=eligible_pairs,
+            successful_pairs=successful_pairs,
+            started=started,
+            resolved_mapping_path=resolved_mapping_path,
+            fnirs_record_ids=fnirs_record_ids,
+            record_pair_ids=record_pair_ids,
         )
-    paths = write_processed_hb_derivatives(
-        derivatives,
-        provenance=rows["provenance"],
-        runs=rows["runs"],
-        events=rows["events"],
-        designs=rows["designs"],
-        estimates=rows["estimates"],
-        covariance=rows["covariance"],
-        contrasts=rows["contrasts"],
-        residual_qc=rows["residual_qc"],
-        exclusions=rows["exclusions"],
-        channel_map=rows["channel_map"],
-        analysis_manifest=analysis_manifest,
     )
-    ml_root = derivatives / "processed_hb_window_features"
-    if rows.get("window_features"):
-        # Rewrite once after all records so the derivative tables contain the
-        # complete cohort rather than being overwritten per recording.
-        write_processed_hb_ml_derivatives(
-            ml_root,
-            features=rows["window_features"],
-            qc=rows["window_qc"],
-            availability=rows["window_availability"],
-            annotations={
-                str(row.get("channel_id", row.get("vendor_channel_number", ""))): row
-                for row in rows["channel_annotations"]
-            }.values(),
-            input_manifest=[r for r in rows["runs"] if r.get("discovery_status") == "available"],
-            feature_dictionary=processed_hb_feature_dictionary(),
-            provenance={
-                "software_version": fnirs_flow.__version__,
-                "git_commit": _git_commit(),
-                "window_set_version": preset.get("window_set_version", ""),
-            },
-        )
-    if (ml_root / "channel_window_features.csv.gz").exists():
-        freeze_processed_hb_feature_artifacts(
-            ml_root,
-            config_path=preset_path,
-            input_manifest_path=compiled / "data_manifest.json",
-            mapping_path=resolved_mapping_path,
-            software_version=fnirs_flow.__version__,
-            git_commit=_git_commit(),
-            command=_portable_execution_command(),
-            approval_status="pending",
-            freeze_id=analysis_manifest.get("analysis_version", preset.get("analysis_version", "v1")),
-        )
-    analysis_manifest["output_artifact_sha256"] = {
-        path.relative_to(derivatives).as_posix(): sha256_file(path)
-        for path in sorted(derivatives.rglob("*"))
-        if path.is_file() and path != paths["analysis_manifest"]
-    }
-    dag_path = compiled / "execution_dag.json"
-    if dag_path.is_file() and successful_pairs:
-        outputs_by_operation = {
-            "frozen_manifest_discovery": ("run_manifest.csv",),
-            "read_vendor_processed_hb": ("input_provenance.csv", "channel_map.csv"),
-            "ingest_frozen_events": ("event_ingestion_audit.csv",),
-            "regularize_processed_hb_time": ("input_provenance.csv",),
-            "compile_processed_hb_designs": ("design_matrix_manifest.csv",),
-            "fit_processed_hb_first_level": ("first_level_glm_estimates.csv", "first_level_glm_covariance.csv"),
-            "estimate_full_contrasts": ("first_level_contrasts.csv",),
-            "write_processed_hb_derivatives": ("run_manifest.csv", "first_level_contrasts.csv"),
-        }
-        digests = analysis_manifest["output_artifact_sha256"]
-        analysis_manifest["atom_artifacts"] = [
-            {
-                "atom_id": atom["atom_id"],
-                "template_id": atom["template_id"],
-                "template_definition_sha256": atom["template_definition_sha256"],
-                "operation": atom["operation"],
-                "artifacts": {name: digests[name] for name in outputs_by_operation[atom["operation"]]},
-            }
-            for atom in json.loads(dag_path.read_text(encoding="utf-8"))["atoms"]
-            if atom.get("template_id") and atom.get("template_definition_sha256")
-            and atom.get("operation") in outputs_by_operation
-            and all(name in digests for name in outputs_by_operation[atom["operation"]])
-        ]
-    # ``Path.replace`` is not reliable here on Windows when the destination
-    # was created earlier in the same pipeline run (it can fail with
-    # ``WinError 5`` despite both files being writable).  The manifest is a
-    # generated derivative and this is its final write, so write the complete
-    # payload directly rather than leaving a stale, unhashed manifest behind.
-    paths["analysis_manifest"].write_text(
-        json.dumps(analysis_manifest, indent=2, ensure_ascii=False, allow_nan=False), encoding="utf-8"
-    )
-    return {
-        "derivatives": str(derivatives),
-        "successful_record_pairs": len(successful_pairs),
-        "exclusions": len(rows["exclusions"]),
-        "artifacts": {key: str(value) for key, value in paths.items()},
-    }

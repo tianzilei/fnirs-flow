@@ -30,10 +30,9 @@ that environment. Mixed Cedalion and MNE-NIRS Flows require separate
 environments, and edges that cross backends require portable values such as
 files or numeric arrays.
 
-**v1.3.0** | Python 3.10+
+**v1.3.1** | Python 3.10+
 
-Public source sync: 2026-12-06. Changes since v1.3.0 are listed under
-`Unreleased` in the [changelog](CHANGELOG.md).
+See the [changelog](CHANGELOG.md) for release changes and migration notes.
 
 ---
 
@@ -45,7 +44,10 @@ Public source sync: 2026-12-06. Changes since v1.3.0 are listed under
 # Basic installation for core models and validation
 pip install -e .
 
-# Full installation with MNE-NIRS execution, API, and ML support
+# Local WebUI and MNE-NIRS execution
+pip install -e ".[api,mne]"
+
+# Core and optional scientific, acquisition, and ML operations
 pip install -e ".[full]"
 
 # Cedalion 26.5.1, in a separate Python 3.11/3.12 environment; requires Git
@@ -68,8 +70,8 @@ Flow saves use optimistic concurrency: read the Flow's `ETag`, then send it
 in `If-Match` when calling `PUT /api/projects/{id}/flow`. Missing conditions
 return 428 and stale versions return 409. The WebUI supplies these headers
 and preserves conflicting drafts for download or explicit reload. API clients
-must read the saved Flow before their first update; see the migration example
-in `docs/specs/fnirs_flow_public_api.md`.
+must read the saved Flow before their first update. See the
+[HTTP Flow save contract](docs/specs/fnirs_flow_public_api.md#11-http-flow-saves).
 
 fnirs-flow uses a lazy-loading architecture. Backends load only when needed:
 
@@ -81,13 +83,8 @@ fnirs-flow uses a lazy-loading architecture. Backends load only when needed:
 | Execute a Cedalion MethodAtom | Loads Cedalion on demand |
 | Cedalion is not installed | Returns a structured error; does not fall back to MNE and does not auto-install |
 
-**Performance baseline**:
-
-- Startup time for importing core modules: < 0.5s
-- `describe()` / `is_available()` calls: < 0.1ms; 100 calls < 4ms
-- Memory overhead increases only when a backend is imported
-
-**Check backend status**:
+Check the backend availability and dependency profile in the active
+environment with `backends`.
 
 ```bash
 python cli.py backends
@@ -111,7 +108,16 @@ python cli.py run outputs/demo --outdir outputs/demo \
   --data-root /path/to/bids-nirs-dataset
 ```
 
+For an expert task Flow, select `ar1` in the First-level GLM atom's noise
+model parameter or set `config.noise_model` to `ar1` on that atom in a
+current-schema Flow. The default is OLS. AR(1) uses Prais–Winsten fitting and
+exports channel contrast standard errors, t statistics, p values, and residual
+degrees of freedom. See the [MNE noise model contract](docs/specs/fnirs_flow_public_api.md#mne-task-glm-noise-model).
+
 ### Start the WebUI
+
+Source development requires Node.js 22.12 or later. Install the locked
+dependencies with `npm --prefix webui ci` before starting a development server.
 
 ```bash
 # Option 1: production mode (recommended)
@@ -127,14 +133,14 @@ python cli.py webui --dev
 
 # Option 3: start frontend and backend separately
 python -m uvicorn fnirs_flow.api.app:app --reload   # Backend :8000
-cd webui && npm install && npm run dev               # Frontend :5173
+npm --prefix webui run dev                          # Frontend :5173
 ```
 
 **CLI parameters**:
 
-- `--port PORT`: set the port; default is 8000
-- `--host HOST`: set the bind address; default is 127.0.0.1
-- `--dev`: enable development mode with frontend hot reload
+- `--port PORT` sets the port. The default is 8000.
+- `--host HOST` sets the bind address. The default is 127.0.0.1.
+- `--dev` enables frontend hot reload.
 
 ---
 
@@ -203,6 +209,9 @@ available.
 | `webui` | Start the WebUI server | `python cli.py webui` or `python cli.py webui --dev` |
 | `backends` | Show backend status and capabilities | `python cli.py backends` |
 | `verify-package` | Verify `.fnirsflow.zip` package integrity | `python cli.py verify-package package.fnirsflow.zip` |
+| `import-package` | Verify and import an archive for inspection | `python cli.py import-package package.fnirsflow.zip --outdir outputs/imported` |
+| `relink-data` | Bind an imported project to external data | `python cli.py relink-data outputs/imported --data-root /path/to/data` |
+| `migrate-legacy-bundle` | Migrate an editable schema 1.0 project bundle | `python cli.py migrate-legacy-bundle PROJECT_ID --store-dir PROJECT_STORE` |
 | `processed-hb-acceptance` | Write processed-Hb release-acceptance evidence | `python cli.py processed-hb-acceptance outputs/processed --output outputs/processed/acceptance.json` |
 
 ### Vendor-Processed Hb Branch
@@ -258,38 +267,34 @@ python cli.py export outputs/demo --outdir outputs/demo --profile reproducibilit
 ```
 
 `manifest.json` records `size_policy` and each `excluded_members` entry with its
-source size and `user_excluded` reason. Verification and import enforce the
-declared limits; older packages retain the defaults. An 8 GiB absolute limit,
-the extracted-size limit, and compression-ratio protection still apply.
-CSV and TSV local path cells become portable project or external-data URIs;
-`portable_path_rewrites.csv` records each change using a hash and basename.
+source size and `user_excluded` reason. Verification and import apply local defaults as ceilings unless you supply
+`--allow-large-package` for a trusted archive. The opt-in honors declared
+limits within the absolute archive limits. CSV and TSV local path cells become
+portable project or external-data URIs. `portable_path_rewrites.csv` records
+each change using a hash and basename. See the [package profiles and import
+rules](docs/specs/package_profile_spec.md).
 
 ---
 
-## Generative AI Integration
+## AI assistance and external harnesses
 
-The root-level `ai_flow_generation_guide.md` defines prompt context for AI
-systems. Provide that document as model context with a research description, and
-the AI can generate a candidate `flow.json` analysis plan.
+In the **WebUI**, use **AI Settings** to import a provider JSON and select a
+model. In **Flow**, **AI Assist** creates a reviewable candidate from the
+analysis template and optional study-level intent. The local template option
+also creates Flow drafts. In **Data → Participants**, the AI-assisted metadata
+import suggests role mappings from table headers and a grouping description.
+In an Atom's parameter editor, **AI parameter suggestions** previews typed
+changes before applying them to the editor. The metadata and parameter
+suggestion buttons use the selected external model.
 
-- AI outputs candidate FlowGraph JSON only, not executable code.
-- The guide defines input fields such as research objective, data format,
-  conditions, contrasts, and output schema.
-- It includes 10 hard rules, including no validation bypass, no fabricated
-  citations, and no PHI or private paths.
-- Generated flows must still pass `validate_flow()` before execution.
+For **Codex, DeepSeek Harness, and Antigravity**, use the
+[fnirs-flow harness entry point](docs/specs/fnirs_flow_harness.md). It starts
+from the live CLI/API action catalog and follows validation, operator
+approval, preview, formal execution and export. A harness that authors a
+Flow file can use the [Flow generation guide](ai_flow_generation_guide.md)
+for schema context.
 
-**Usage**: provide the guide as a system prompt or context, attach your research
-description, and ask the AI to output `flow.json`.
-
-Example AI draft: `configs/ai_draft_task_glm.json`, a task GLM analysis plan
-with `ai_generation` metadata and `requires_user_confirmation` items.
-
-Related documents:
-
-- Generation guide: `ai_flow_generation_guide.md`
-- Example Flow: `configs/ai_draft_task_glm.json`
-- Public API spec: `docs/specs/fnirs_flow_public_api.md`
+The [example AI draft](configs/ai_draft_task_glm.json) shows the Flow 0.4.0 schema and confirmation metadata.
 
 ## Recommendation System (v1.3.0)
 
@@ -300,21 +305,21 @@ API/package provenance, WebUI explanations, and explicit user confirmation.
 Static rule-based fallback and shadow decisions are available without changing
 the Flow analysis path.
 
-The evidence system is a separate follow-up workstream. Evidence inventory,
-claim review, calibration, holdout evaluation, and evidence-driven ranking are
-not represented as completed scientific validation in this release. Until that
-work is supplied and passes its gates, evidence-driven `best` recommendations
-remain disabled; missing evidence is shown as `unverified` or `needs_review` and
-does not block Flow editing, validation, compilation, or execution.
+The evidence API supports provenance and review, including paginated lineage
+with `limit`, `offset`, and `total`. An evidence-driven `best` recommendation
+requires verified evidence and passing calibration and holdout gates.
+Incomplete evidence appears as `unverified` or `needs_review`. Users can
+continue editing and running Flows independently of recommendation status.
+See the [evidence pagination contract](docs/specs/fnirs_flow_public_api.md#12-evidence-pagination).
 
 ---
 
 ## Documentation
 
-- `docs/README.md` is the public documentation index.
-- `docs/specs/` contains the stable public contracts.
-- `docs/specs/vendor_processed_hb_analysis.md` defines the generic processed-Hb branch.
-- Compatibility aliases such as `FlowNode`, `NodeTemplate`, and `NodeLibrary` are kept only for older flows and migration paths.
+- [Documentation index](docs/README.md)
+- [Public API and CLI contract](docs/specs/fnirs_flow_public_api.md)
+- [Task GLM acceptance checklist](docs/specs/mvp_task_glm_acceptance_checklist.md)
+- [Vendor-processed Hb analysis](docs/specs/vendor_processed_hb_analysis.md)
 
 ---
 
@@ -339,10 +344,10 @@ flow.json
 - **Cedalion** (optional): SNIRF, OD/concentration, channel distances and extinction
   coefficients; DOT, decomposition, simulation and photogrammetry remain experimental
 
-**Backend compatibility**: Cedalion 26.5.1 pins MNE 1.9.x; the current MNE-NIRS
-profile requires MNE >=1.12.1. Install and run these profiles in separate Python
-environments. A Flow combining both profiles is blocked with a version-conflict
-message because the runtime does not switch Python environments between nodes.
+A Flow using both Cedalion and MNE-NIRS requires separate Python environments
+and portable values on cross-backend edges. Configure an isolated worker with
+the backend Python settings above. The compiler rejects a mixed Flow whose
+conflicting profiles resolve to the same environment.
 
 ---
 
@@ -350,15 +355,15 @@ message because the runtime does not switch Python environments between nodes.
 
 | Term | Meaning |
 |---|---|
-| `MethodAtom` | Smallest composable method unit at literature or methodology granularity. The current library contains 113 templates. |
+| `MethodAtom` | Composable method unit. The running registry combines bundled templates with available local additions. |
 | `MethodAtomTemplate` | Reusable MethodAtom blueprint |
 | `FlowAtom` | MethodAtom instance inside a Flow |
 | `AtomPort` | MethodAtom input/output port |
 | `FlowGraph` | Analysis workflow graph built from FlowAtoms and edges |
 | `ExecutionPlan` | Executable plan compiled from a FlowGraph |
-| `Evidence Store` | Structured storage for extracted literature evidence; evidence-system development continues after v1.3.0 |
+| `Evidence Store` | Versioned evidence objects with verified lineage and published snapshots |
 | `RecommendationDecision` | Versioned, explainable recommendation result with execution status and provenance |
-| `Scenario` | Research scenario router for `task`, `resting_state`, `real_world`, `hyperscanning`, and `machine_learning` |
+| `Scenario` | Research scenario router for `task`, `resting_state`, `real_world`, `hyperscanning`, `multi_site`, and `machine_learning` |
 | `Adapter` | Converter between upstream and downstream MethodAtom inputs and outputs |
 | `Cedalion Adapter` | Optional backend for validated SNIRF/OD/concentration and geometry utilities; advanced MethodAtoms require their own contract validation |
 | `Reproducibility Package` | Transferable, reproducible analysis package that excludes raw data |
@@ -373,8 +378,8 @@ and generated release metadata.
 
 It intentionally excludes non-release research worktables, local datasets,
 generated analysis artifacts, reference checkouts, caches, platform metadata,
-and submission working files. See `PUBLIC_SYNC_SPEC.md` for the published-file
-policy and checks, and `PUBLIC_RELEASE_MANIFEST.json` for file hashes.
+and submission working files. See the [public sync specification](PUBLIC_SYNC_SPEC.md)
+for the file policy and [release manifest](PUBLIC_RELEASE_MANIFEST.json) for hashes.
 
 The public repository has no hosted CI/CD workflows. Maintainers run the local
 validation commands in `docs/README.md` and publish verified artifacts manually.

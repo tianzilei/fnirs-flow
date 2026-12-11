@@ -95,8 +95,8 @@ export function AtomLibrary() {
     <div className="page atom-library-page work-page">
       <section className="page-header">
         <div>
-          <span className="page-kicker">Library</span>
-          <h2>Method Atom Templates</h2>
+          <h2>Atom Library</h2>
+          <p>Browse method templates and their inputs, outputs and evidence.</p>
         </div>
         <span className="template-count">{templates.length} templates</span>
       </section>

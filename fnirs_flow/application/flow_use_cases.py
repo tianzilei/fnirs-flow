@@ -5,9 +5,8 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
-from importlib.resources import files
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 from fnirs_flow.application.errors import StaleCompiledPlanError
 from fnirs_flow.application.models import CompileResult, ProjectSnapshot, ValidationResult
@@ -21,16 +20,10 @@ from fnirs_flow.compiler.execution_dag import ExecutionDag
 from fnirs_flow.execution.dag_payload import normalize_execution_dag_payload
 from fnirs_flow.infrastructure.filesystem import is_visible_data_file
 from fnirs_flow.infrastructure.project_store import ProjectStore
+from fnirs_flow.resources import load_example_flow as load_example_flow
 
 if TYPE_CHECKING:
     from fnirs_flow.compiler.compiler import CompileResult as CompiledFlow
-
-
-def load_example_flow(filename: str) -> dict[str, Any]:
-    """Read a canonical example from a source checkout or an installed wheel."""
-    source = Path(__file__).resolve().parents[2] / "configs" / filename
-    resource = source if source.is_file() else files("fnirs_flow.resources") / "example_flows" / filename
-    return cast(dict[str, Any], json.loads(resource.read_text(encoding="utf-8")))
 
 
 def validate_flow_payload(flow: dict[str, Any]) -> Any:

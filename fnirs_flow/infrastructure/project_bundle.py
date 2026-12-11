@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from fnirs_flow.application.errors import ProjectLockTimeoutError
+from fnirs_flow.domain.errors import ProjectBundleError, ProjectLockTimeoutError
 from fnirs_flow.infrastructure.concurrency import get_lock_registry
 from fnirs_flow.infrastructure.filesystem import (
     is_macos_metadata_path,
@@ -45,10 +45,6 @@ MAX_PROJECT_METADATA_BYTES = MAX_BUNDLE_MANIFEST_BYTES  # Compatibility alias fo
 MAX_MEMBER_BYTES = 8 * 1024**2  # single file must not exceed 8 MiB
 MAX_COMPRESSION_RATIO = 1000  # reject zip-bomb-like ratios
 _PROJECT_LIST_FIELDS = ("id", "name", "description")
-
-
-class ProjectBundleError(ValueError):
-    """Raised when an editable project bundle is corrupt or unsafe."""
 
 
 class ProjectBundleCapacityError(ProjectBundleError):
@@ -613,6 +609,7 @@ class ProjectBundleManager:
     def list_versions(self, project_id: str) -> list[dict[str, Any]]:
         """List verified retained bundles, newest revision first."""
         versions = []
+        seen_revisions = set()
         current = self.bundle_path(project_id)
         candidates = [current] if current.exists() else []
         version_dir = self.version_root / project_id
@@ -626,16 +623,59 @@ class ProjectBundleManager:
                 manifest = self.verify(path, expected_project_id=project_id)
             except ProjectBundleError:
                 continue
+            revision = int(manifest.get("revision", 0))
+            if revision in seen_revisions:
+                continue
+            seen_revisions.add(revision)
+            saved_at = manifest.get("saved_at", "")
             versions.append(
                 {
-                    "revision": int(manifest.get("revision", 0)),
-                    "saved_at": manifest.get("saved_at", ""),
+                    "revision": revision,
+                    "saved_at": saved_at,
                     "reason": manifest.get("reason", ""),
                     "current": path == current,
                     "path": str(path.resolve()),
+                    "label": self._read_revision_label(project_id, revision, saved_at),
                 }
             )
         return sorted(versions, key=lambda item: item["revision"], reverse=True)
+
+    def _revision_label_path(self, project_id: str, revision: int) -> Path:
+        return self.version_root / project_id / f"revision-{revision:08d}.label.json"
+
+    def _read_revision_label(self, project_id: str, revision: int, saved_at: str) -> str | None:
+        path = self._revision_label_path(project_id, revision)
+        try:
+            metadata = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if isinstance(metadata, dict) and metadata.get("saved_at") == saved_at:
+            label = metadata.get("label")
+            if isinstance(label, str):
+                return label
+        return None
+
+    def set_revision_label(self, project_id: str, revision: int, label: str | None) -> dict[str, Any] | None:
+        """Store the display name alongside the revision history under the project lease."""
+        entry = next((entry for entry in self.list_versions(project_id) if entry["revision"] == revision), None)
+        if entry is None:
+            return None
+        path = self._revision_label_path(project_id, revision)
+        if label is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            handle, temporary_name = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+            temporary = Path(temporary_name)
+            try:
+                with os.fdopen(handle, "w", encoding="utf-8") as stream:
+                    json.dump({"saved_at": entry["saved_at"], "label": label}, stream)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                temporary.replace(path)
+            finally:
+                temporary.unlink(missing_ok=True)
+        return {**entry, "label": label}
 
     def restore(self, project_id: str, revision: int) -> dict[str, Any]:
         """Restore a retained full bundle as a new canonical revision."""
@@ -897,6 +937,10 @@ class ProjectBundleManager:
         )
         for obsolete in versions[: max(0, len(versions) - self.retained_versions)]:
             obsolete.unlink(missing_ok=True)
+            try:
+                obsolete.with_suffix(".label.json").unlink(missing_ok=True)
+            except OSError:
+                logger.warning("Failed to remove the label for %s", obsolete, exc_info=True)
 
     def _retain_corrupt(self, project_id: str, bundle: Path) -> None:
         version_dir = self.version_root / project_id

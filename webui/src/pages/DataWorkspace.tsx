@@ -6,6 +6,9 @@ import { selectDiscoverResult, selectParticipantTableResult } from '../features/
 import { useDataCommands, useDatasetCatalog, useProjectFolders } from '../features/data/useDataWorkspace';
 import { selectProject } from '../features/project/store';
 import { resultRows, useProjectResults } from '../features/results/useProjectResults';
+import { SelectMenu } from '../components/SelectMenu';
+import { ParticipantMappingAssistant } from '../features/ai/ParticipantMappingAssistant';
+import { useAISettings } from '../features/ai/settings';
 
 const PREVIEW_COLUMN_LIMIT = 12;
 const PREVIEW_ROW_LIMIT = 10;
@@ -67,6 +70,7 @@ export function DataWorkspace() {
 }
 
 function DataWorkspaceProject({ project }: { project: Project | null }) {
+  const aiSettings = useAISettings((state) => state.settings);
   const discoverResult = useStore(selectDiscoverResult);
   const participantTableResult = useStore(selectParticipantTableResult);
   const [activeStep, setActiveStep] = useState<DataStep>('dataset');
@@ -145,7 +149,7 @@ function DataWorkspaceProject({ project }: { project: Project | null }) {
   const handleImportParticipantTable = () => importParticipants(
     participantPath, idColumn.trim() || 'participant_id', includeColumn.trim(), {
       group_column: groupColumn.trim(),
-      label_column: labelColumn.trim() || groupColumn.trim(),
+      label_column: labelColumn.trim(),
       site_column: siteColumn.trim(),
       scanner_column: scannerColumn.trim(),
       covariate_columns: covariateColumns
@@ -218,10 +222,16 @@ function DataWorkspaceProject({ project }: { project: Project | null }) {
                 </div>
                 <div className="processed-hb-filter-row">
                   <label htmlFor="processed-record-filter">Record status</label>
-                  <select id="processed-record-filter" value={processedRecordFilter} onChange={(event) => setProcessedRecordFilter(event.target.value as typeof processedRecordFilter)}>
-                    <option value="all">All</option><option value="eligible">Eligible</option>
-                    <option value="missing">Missing</option><option value="excluded">Frozen excluded</option>
-                  </select>
+                  <SelectMenu
+                    id="processed-record-filter"
+                    aria-label="Record status"
+                    value={processedRecordFilter}
+                    onChange={(value) => setProcessedRecordFilter(value as typeof processedRecordFilter)}
+                    options={[
+                      { value: 'all', label: 'All' }, { value: 'eligible', label: 'Eligible' },
+                      { value: 'missing', label: 'Missing' }, { value: 'excluded', label: 'Frozen excluded' },
+                    ]}
+                  />
                 </div>
                 <div className="metadata-table-scroll">
                   <table className="artifacts-table">
@@ -240,10 +250,16 @@ function DataWorkspaceProject({ project }: { project: Project | null }) {
                   <>
                     <div className="processed-hb-filter-row">
                       <label htmlFor="processed-decision-filter">Header / QC decisions</label>
-                      <select id="processed-decision-filter" value={processedDecisionFilter} onChange={(event) => setProcessedDecisionFilter(event.target.value as typeof processedDecisionFilter)}>
-                        <option value="all">All</option><option value="pass">Pass</option>
-                        <option value="warn">Warn</option><option value="fail">Fail</option>
-                      </select>
+                      <SelectMenu
+                        id="processed-decision-filter"
+                        aria-label="Header / QC decisions"
+                        value={processedDecisionFilter}
+                        onChange={(value) => setProcessedDecisionFilter(value as typeof processedDecisionFilter)}
+                        options={[
+                          { value: 'all', label: 'All' }, { value: 'pass', label: 'Pass' },
+                          { value: 'warn', label: 'Warn' }, { value: 'fail', label: 'Fail' },
+                        ]}
+                      />
                     </div>
                     <div className="metadata-table-scroll">
                       <table className="artifacts-table">
@@ -352,7 +368,7 @@ function DataWorkspaceProject({ project }: { project: Project | null }) {
                   ))}
                 </div>
                 <button
-                  className="secondary-button compact"
+                  className="ghost-button compact"
                   onClick={() => {
                     setDatasetPath(folderParent);
                     setFolderPickerOpen(false);
@@ -404,6 +420,16 @@ function DataWorkspaceProject({ project }: { project: Project | null }) {
             <input value={groupColumn} onChange={(event) => setGroupColumn(event.target.value)} />
           </label>
         </div>
+        {project && dataRoot && aiSettings.mode === 'openai-compatible' && (
+          <ParticipantMappingAssistant key={JSON.stringify([participantPath.trim(), aiSettings])}
+            projectId={project.id} path={participantPath.trim()}
+            onApply={({ id, group, label }) => {
+              setIdColumn(id);
+              setGroupColumn(group);
+              setLabelColumn(label);
+              setAdvancedOpen(true);
+            }} />
+        )}
         <button className="ghost-button compact" onClick={() => setAdvancedOpen((open) => !open)}>
           {advancedOpen ? 'Hide advanced column roles' : 'Show advanced column roles'}
         </button>

@@ -85,7 +85,7 @@ test('expert Flow shows the saved guided plan while the canvas remains editable'
 });
 
 test('displays the model interval, exclusions, missing segments and QC on a shared axis', async ({ page }) => {
-  await page.setViewportSize({ width: 420, height: 900 });
+  await page.setViewportSize({ width: 960, height: 900 });
   await page.route('**/api/projects/p1/guided-task/previews', (route) => json(route, [guidedJob('p1')]));
   await page.route('**/p1-preview/timeline?*', (route) => {
     const query = new URL(route.request().url()).searchParams;
@@ -95,6 +95,7 @@ test('displays the model interval, exclusions, missing segments and QC on a shar
     return json(route, { ...response, start_s, end_s });
   });
   await page.goto('/projects/p1/task');
+  await page.getByText('Previous preview · different plan or selection', { exact: true }).click();
   const region = page.getByRole('region', { name: 'Recording timeline' });
   await expect(region.getByText('S1_D2 · GLM input · µM · Representative-pair QC pass')).toBeVisible();
   await expect(region.getByText('Modeled 2.4–2.5 s · Samples [24, 25)')).toBeVisible();
@@ -106,9 +107,9 @@ test('displays the model interval, exclusions, missing segments and QC on a shar
   await region.getByRole('button', { name: 'Next item' }).click();
   await expect(region.getByText('Bad segment marked in the recording · 7–7.5 s')).toBeVisible();
   await region.getByRole('button', { name: 'Zoom in' }).click();
-  await expect(region.getByRole('button', { name: 'Earlier' })).toBeEnabled();
+  await expect(region.getByRole('button', { name: 'Pan earlier' })).toBeEnabled();
   await region.getByRole('button', { name: 'Reset view' }).click();
-  await expect(region.getByRole('button', { name: 'Earlier' })).toBeDisabled();
+  await expect(region.getByRole('button', { name: 'Pan earlier' })).toBeDisabled();
   await expect(region.getByRole('img', { name: /HbO and HbR traces/ })).toBeVisible();
 });
 
@@ -132,11 +133,13 @@ test('keeps late responses out of another project and hides failed or cancelled 
     }
   });
   await page.goto('/projects/p1/task');
+  await page.getByText('Previous preview · different plan or selection', { exact: true }).click();
   await expect.poll(() => timelineRequests.includes('p1')).toBe(true);
   await page.evaluate(() => {
     history.pushState(null, '', '/projects/p2/task');
     window.dispatchEvent(new PopStateEvent('popstate'));
   });
+  await page.getByText('Previous preview · different plan or selection', { exact: true }).click();
   await expect(page.getByText('Preview completed · p2-recording')).toBeVisible();
   await expect(page.getByRole('img', { name: /HbO and HbR traces/ })).toBeVisible();
   releaseOldResponse();
@@ -146,10 +149,12 @@ test('keeps late responses out of another project and hides failed or cancelled 
   const successfulRequests = timelineRequests.length;
   status = 'failed';
   await page.reload();
+  await page.getByText('Previous preview · different plan or selection', { exact: true }).click();
   await expect(page.getByText('Preview could not run.')).toBeVisible();
   await expect(page.getByRole('region', { name: 'Recording timeline' })).toHaveCount(0);
   status = 'cancelled';
   await page.reload();
+  await page.getByText('Previous preview · different plan or selection', { exact: true }).click();
   await expect(page.getByText('Preview cancelled · p2-recording')).toBeVisible();
   await expect(page.getByRole('region', { name: 'Recording timeline' })).toHaveCount(0);
   expect(timelineRequests).toHaveLength(successfulRequests);

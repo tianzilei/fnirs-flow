@@ -6,7 +6,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from fnirs_flow.validation.models import ReadinessResult, RiskItem
+from fnirs_flow.reporting.readiness import ReadinessResult, RiskItem
 
 
 class WorkingState(BaseModel):

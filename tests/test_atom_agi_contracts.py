@@ -113,9 +113,16 @@ def test_dag_scheduler_rejects_unscheduled_edge_endpoints():
         DAGScheduler.normalize_layers([["scheduled"]], [{"source": "absent", "target": "scheduled"}])
 
 
-def test_unmeasured_atom_receives_no_numeric_score():
+@pytest.fixture
+def score_atom():
+    if not (_ROOT / "tools/audit/evaluate_atom_agi.py").is_file():
+        pytest.skip("The internal scoring tool is outside the public release")
     from tools.audit.evaluate_atom_agi import score_atom
 
+    return score_atom
+
+
+def test_unmeasured_atom_receives_no_numeric_score(score_atom):
     outcomes = {"test_catalogue_inventory_and_ui_contracts": "passed"}
     report = score_atom("atom_stratified_channel_qc_audit", outcomes, candidate=True)
     assert report["status"] == "evidence_candidate"
@@ -124,9 +131,7 @@ def test_unmeasured_atom_receives_no_numeric_score():
     assert report["dimensions"]["reference_result"]["status"] == "unmeasured"
 
 
-def test_short_channel_score_requires_both_method_receipts():
-    from tools.audit.evaluate_atom_agi import score_atom
-
+def test_short_channel_score_requires_both_method_receipts(score_atom):
     outcomes = dict.fromkeys([
         "test_catalogue_inventory_and_ui_contracts",
         "test_atom_api_exposes_executable_contract[short_channel_regression]",
@@ -139,9 +144,7 @@ def test_short_channel_score_requires_both_method_receipts():
     assert score_atom("short_channel_regression", outcomes, candidate=False)["score"] == 100
 
 
-def test_operation_proof_cannot_score_an_unexecuted_template():
-    from tools.audit.evaluate_atom_agi import score_atom
-
+def test_operation_proof_cannot_score_an_unexecuted_template(score_atom):
     template = "plv_connectivity"
     operation = "plv"
     outcomes = dict.fromkeys(
@@ -165,9 +168,7 @@ def test_operation_proof_cannot_score_an_unexecuted_template():
     assert result["score"] == 100
 
 
-def test_mne_fixture_cannot_qualify_a_cedalion_binding():
-    from tools.audit.evaluate_atom_agi import score_atom
-
+def test_mne_fixture_cannot_qualify_a_cedalion_binding(score_atom):
     outcomes = dict.fromkeys(
         (
             "test_native_runtime_reference[optical_density]",

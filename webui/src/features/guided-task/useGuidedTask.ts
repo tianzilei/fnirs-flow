@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import * as api from '../../api/client';
 import { useStore } from '../../store';
 import { useAttemptPolling } from '../execution/useAttemptPolling';
+import { executionAttemptState } from '../execution/store';
 import { normalizeFlowPayload } from '../flow/normalization';
 import { projectRequestScope } from '../project/requestScope';
 import { GUIDED_REVISION_CHANGED, readGuidedPlan } from './plan';
@@ -18,6 +19,8 @@ export function useGuidedTask(projectId: string) {
   const [busy, setBusy] = useState(true);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const [loadRevision, setLoadRevision] = useState(0);
   const [plan, setPlan] = useState<api.TaskPlan | null>(null);
   const [confirmation, setConfirmation] = useState<api.TaskConfirmation | null>(null);
   const [job, setJob] = useState<api.TaskPreview | null>(null);
@@ -64,17 +67,25 @@ export function useGuidedTask(projectId: string) {
         setPlan(saved.plan);
         setConfirmation(saved.confirmation);
       } catch (failure) {
-        if (!signal.aborted) setError(api.formatApiError(failure));
+        if (!signal.aborted) setLoadError(api.formatApiError(failure));
       } finally {
         if (!signal.aborted) setBusy(false);
       }
     }
     void load();
     return () => controller.abort();
-  }, [projectId]);
+  }, [projectId, loadRevision]);
 
   useAttemptPolling(projectId, job, busy, api.getTaskPreview, setJob, setError);
   useAttemptPolling(projectId, formal, busy, api.getExecutionAttempt, setFormal, setError);
+
+  useEffect(() => {
+    if (!formal) return;
+    const { project, currentAttempt } = useStore.getState();
+    if (project?.id !== projectId || (currentAttempt && currentAttempt.attempt_id !== formal.attempt_id
+      && currentAttempt.created_at >= formal.created_at)) return;
+    useStore.setState(executionAttemptState(formal));
+  }, [projectId, formal]);
 
   const perform = async (action: (signal: AbortSignal) => Promise<void>) => {
     const signal = lifetime.current;
@@ -106,6 +117,16 @@ export function useGuidedTask(projectId: string) {
     setReason('');
   };
 
+  const reloadTask = () => {
+    setBusy(true);
+    setLoadError('');
+    setError('');
+    setMessage('');
+    clearPlan();
+    chooseRecord('');
+    setLoadRevision((revision) => revision + 1);
+  };
+
   const discover = () => perform(async (signal) => {
     if (!task) return;
     const bound = await api.bindGuidedTask(projectId, task.revision);
@@ -117,6 +138,7 @@ export function useGuidedTask(projectId: string) {
 
   const inspect = (next: string) => perform(async (signal) => {
     chooseRecord(next);
+    if (!next) return;
     const inspected = await api.getGuidedTask(projectId, next, signal);
     if (signal.aborted) return;
     if (inspected.revision !== task?.revision) clearPlan();
@@ -224,7 +246,7 @@ export function useGuidedTask(projectId: string) {
 
   return {
     task, record, positive, setPositive, negative, setNegative, short, setShort, reason, setReason,
-    busy, message, error, plan, confirmation, job, formal, formalForPreview, retryableFormal, exported,
+    busy, message, error, loadError, reloadTask, loadRevision, plan, confirmation, job, formal, formalForPreview, retryableFormal, exported,
     discover, inspect, save, confirm, startPreview, cancelPreview, startFormal, cancelFormal, exportFormal,
   };
 }

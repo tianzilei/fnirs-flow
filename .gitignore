@@ -84,3 +84,9 @@ webui/playwright-report/
 
 # Reference repos (embedded submodules - use git submodule instead)
 References/
+
+# Manuscript material is maintained outside this repository.
+/docs/manuscript/
+/docs/supplementary/
+/docs/implementation/code_and_manuscript_improvement_plan.md
+/docs/implementation/manuscript_claims_audit.md

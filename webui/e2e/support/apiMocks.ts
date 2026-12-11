@@ -109,7 +109,7 @@ export async function installProjectApi(
     const request = route.request();
     const path = apiPath(route);
     if (path === '/api/projects' && request.method() === 'GET') return json(route, [project]);
-    if (path === '/api/atom-templates') return json(route, []);
+    if (path === '/api/atom-templates' || path === '/api/datasets') return json(route, []);
     if (path === '/api/example-flows' && request.method() === 'GET') {
       return json(route, examples.map(({ id, label }) => ({ id, label })));
     }
@@ -127,7 +127,7 @@ export async function installProjectApi(
     if (path === '/api/projects/p1/import-status') {
       return json(route, { imported: false, read_only: false, quarantined_atoms: [] });
     }
-    if (path === '/api/projects/p1/attempts') return json(route, []);
+    if (path === '/api/projects/p1/attempts' || path === '/api/projects/p1/version-history') return json(route, []);
     if (path === '/api/projects/p1/progress') return eventStream(route);
     return json(route, {});
   });

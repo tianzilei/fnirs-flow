@@ -33,10 +33,11 @@ import {
   withChecklistMetadata,
   withOrderPolicy,
 } from '../flow/atomFactory';
+import { SelectMenu } from './SelectMenu';
 
 interface FlowChecklistPanelProps {
   flow: Record<string, unknown>;
-  onChange: (flow: Record<string, unknown>) => void;
+  onChange: (flow: Record<string, unknown>, presentationOnly?: boolean) => void;
   onFocusAtom?: (atomId: string) => void;
   onActiveStepChange?: (step: {
     scenarioId: string;
@@ -168,6 +169,8 @@ export function FlowChecklistPanel({
   readOnly = false,
 }: FlowChecklistPanelProps) {
   const [checklist, setChecklist] = useState<FlowChecklist | null>(null);
+  const [loadingChecklist, setLoadingChecklist] = useState(true);
+  const [checklistRequest, setChecklistRequest] = useState(0);
   const [summaries, setSummaries] = useState<FlowChecklistSummary[]>([]);
   const [scenarioId, setScenarioId] = useState('task_glm');
   const [templates, setTemplates] = useState<AtomTemplate[]>([]);
@@ -203,15 +206,19 @@ export function FlowChecklistPanel({
     if (!availableIds.has(nextScenarioId)) return;
     if (scenarioId !== nextScenarioId) setScenarioId(nextScenarioId);
     if (!storedScenarioId && !readOnly && (Object.keys(flow).length > 0 || atoms.length > 0)) {
-      onChange(withChecklistMetadata(flow, nextScenarioId, { recommendation_source: 'flow_atoms' }));
+      onChange(withChecklistMetadata(flow, nextScenarioId, { recommendation_source: 'flow_atoms' }), true);
     }
   }, [atoms.length, checklistMetadata.scenario_id, flow, onChange, readOnly, scenarioId, summaries]);
 
   useEffect(() => {
+    let active = true;
+    setLoadingChecklist(true);
     getFlowChecklist(scenarioId)
-      .then((item) => setChecklist(Array.isArray(item.steps) ? item : null))
-      .catch(() => setChecklist(null));
-  }, [scenarioId]);
+      .then((item) => { if (active) setChecklist(Array.isArray(item.steps) ? item : null); })
+      .catch(() => { if (active) setChecklist(null); })
+      .finally(() => { if (active) setLoadingChecklist(false); });
+    return () => { active = false; };
+  }, [scenarioId, checklistRequest]);
 
   const choices = useMemo(() => getChecklistChoices(flow), [flow]);
   const stepStates = useMemo(() => {
@@ -248,7 +255,13 @@ export function FlowChecklistPanel({
           <ListChecks size={16} />
           <h3>Flow Checklist</h3>
         </div>
-        <p className="muted">Checklist guidance is unavailable.</p>
+        {loadingChecklist ? <p role="status">Loading checklist…</p> : (
+          <>
+            <p>The checklist could not load. You can still add Atoms from the library.</p>
+            <button type="button" className="ghost-button compact"
+              onClick={() => setChecklistRequest((request) => request + 1)}>Retry checklist</button>
+          </>
+        )}
       </section>
     );
   }
@@ -396,13 +409,12 @@ export function FlowChecklistPanel({
       {summaries.length > 1 && (
         <label className="checklist-scenario-select">
           <span>Scenario</span>
-          <select value={scenarioId} onChange={(event) => changeScenario(event.target.value)}>
-            {summaries.map((item) => (
-              <option key={item.scenario_id} value={item.scenario_id}>
-                {item.label}
-              </option>
-            ))}
-          </select>
+          <SelectMenu
+            aria-label="Scenario"
+            value={scenarioId}
+            onChange={changeScenario}
+            options={summaries.map((item) => ({ value: item.scenario_id, label: item.label }))}
+          />
         </label>
       )}
       <div className="checklist-progress" aria-label="Checklist progress">
@@ -424,7 +436,7 @@ export function FlowChecklistPanel({
         <div className="checklist-next-action">
           <span>{nextAction.text}</span>
           <button
-            className="icon-text-button subtle"
+            className="ghost-button compact"
             disabled={readOnly || nextAction.action === 'blocked'}
             onClick={() => {
               activateStep(nextAction.step);
@@ -445,15 +457,15 @@ export function FlowChecklistPanel({
         </div>
       )}
       <div className="checklist-toolbar">
-        <button className="icon-text-button" disabled={readOnly} onClick={addMissingSequence} type="button">
+        <button className="ghost-button compact" disabled={readOnly} onClick={addMissingSequence} type="button">
           <Plus size={14} />
           Add missing
         </button>
-        <button className="icon-text-button subtle" disabled={readOnly} onClick={connectSuggested} type="button">
+        <button className="ghost-button compact" disabled={readOnly} onClick={connectSuggested} type="button">
           <Forward size={14} />
           Connect
         </button>
-        <button className="icon-text-button subtle" onClick={exportChecklistReport} type="button">
+        <button className="ghost-button compact" onClick={exportChecklistReport} type="button">
           <ListChecks size={14} />
           Report
         </button>
@@ -479,10 +491,10 @@ export function FlowChecklistPanel({
             <p>Still missing: {buildPreview.skipped_inputs.filter((input) => input.reason !== 'already_connected').map((input) => `${input.target_input}: ${connectSkipReasonText(input.reason)}`).join(', ')}</p>
           )}
           <div className="checklist-preview-actions">
-            <button className="icon-text-button" disabled={readOnly} onClick={applyBuildPreview} type="button">
+            <button className="ghost-button compact" disabled={readOnly} onClick={applyBuildPreview} type="button">
               Apply
             </button>
-            <button className="icon-text-button subtle" onClick={() => setBuildPreview(null)} type="button">
+            <button className="ghost-button compact" onClick={() => setBuildPreview(null)} type="button">
               Cancel
             </button>
           </div>
@@ -544,39 +556,29 @@ export function FlowChecklistPanel({
                     {blockedLabels.length > 0 && <span>Blocked by {blockedLabels.join(', ')}</span>}
                   </div>
                   {templateIds.length > 1 && (
-                    <select
+                    <SelectMenu
+                      aria-label={`${step.label} template`}
                       className="checklist-template-select"
                       disabled={readOnly || status === 'complete'}
                       value={templateIds.includes(selectedId) ? selectedId : templateIds[0]}
-                      onChange={(event) => rememberChoice(step, event.target.value)}
-                      onClick={(event) => event.stopPropagation()}
-                    >
-                      {templateIds.map((id) => (
-                        <option key={id} value={id}>
-                          {id}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(value) => rememberChoice(step, value)}
+                      options={templateIds.map((id) => ({ value: id, label: id }))}
+                    />
                   )}
                   {step.allow_empty_marker && (
                     <div className="checklist-skip-reason" onClick={(event) => event.stopPropagation()}>
-                      <select
+                      <SelectMenu
+                        aria-label={`${step.label} skip reason`}
                         disabled={readOnly || blocked || status === 'skipped'}
                         value={skipReasonSelectValue(step)}
-                        onChange={(event) => {
-                          const value = event.target.value;
+                        onChange={(value) => {
                           setSkipReasons((current) => ({ ...current, [step.slot_id]: value }));
                           if (value !== 'custom') {
                             onChange(withChecklistChoice(flow, checklist.scenario_id, step.slot_id, { skip_reason: value }));
                           }
                         }}
-                      >
-                        {SKIP_REASON_OPTIONS.map((reason) => (
-                          <option key={reason.value} value={reason.value}>
-                            {reason.label}
-                          </option>
-                        ))}
-                      </select>
+                        options={SKIP_REASON_OPTIONS}
+                      />
                       {skipReasonSelectValue(step) === 'custom' && (
                         <input
                           disabled={readOnly || blocked || status === 'skipped'}
@@ -597,7 +599,7 @@ export function FlowChecklistPanel({
               </div>
               <div className="checklist-step-actions" onClick={(event) => event.stopPropagation()}>
                 <button
-                  className="icon-text-button"
+                  className="ghost-button compact"
                   disabled={readOnly || blocked || !templateAvailable || status === 'complete'}
                   onClick={() => addStep(step, index)}
                   type="button"
@@ -607,7 +609,7 @@ export function FlowChecklistPanel({
                 </button>
                 {status === 'needs_link' && state.atom && (
                   <button
-                    className="icon-text-button subtle"
+                    className="ghost-button compact"
                     disabled={readOnly}
                     onClick={() => {
                       const report = connectAtomRequiredInputsWithReport(flow, state.atom as Record<string, unknown>);
@@ -622,7 +624,7 @@ export function FlowChecklistPanel({
                 )}
                 {focusAtom && (
                   <button
-                    className="icon-text-button subtle"
+                    className="ghost-button compact"
                     disabled={readOnly}
                     onClick={() => onFocusAtom?.(String(focusAtom.id))}
                     type="button"
@@ -633,7 +635,7 @@ export function FlowChecklistPanel({
                 )}
                 {step.allow_empty_marker && (
                   <button
-                    className="icon-text-button subtle"
+                    className="ghost-button compact"
                     disabled={readOnly || blocked || status === 'skipped' || emptySpecs.length === 0}
                     onClick={() => skipStep(step)}
                     type="button"

@@ -378,6 +378,27 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
                     contract = contract_by_name.get(str(item.get("name", "")), {})
                     if "conditions" not in enriched and isinstance(contract, dict):
                         enriched["conditions"] = contract.get("conditions", declared_condition_names)
+                    named = enriched.get("conditions")
+                    if named:
+                        weights = enriched.get("weights")
+                        if "weights" not in enriched and isinstance(named, list):
+                            condition = enriched.get("condition", contract.get("condition"))
+                            baseline = enriched.get("baseline", contract.get("baseline"))
+                            if condition in named and baseline in named and condition != baseline:
+                                weights = [int(label == condition) - int(label == baseline) for label in named]
+                            else:
+                                weights = contract.get("weights")
+                        if (
+                            not isinstance(named, list) or not all(isinstance(label, str) for label in named)
+                            or len(set(named)) != len(named)
+                            or not isinstance(weights, list) or len(weights) != len(named)
+                            or any(type(weight) not in {int, float} or not isfinite(weight) for weight in weights)
+                        ):
+                            raise ValueError(
+                                f"Atom {node.id}: contrast '{item.get('name', 'unnamed')}' needs one finite "
+                                "weight for each distinct, declared condition."
+                            )
+                        enriched["weights"] = weights
                     enriched_contrasts.append(enriched)
                 parameters["contrasts"] = enriched_contrasts
                 if not isinstance(atom_contrasts, list):

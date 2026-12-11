@@ -28,11 +28,17 @@ export function createFlowActions(set: StoreSet, get: StoreGet) {
     flowConflict: api.isFlowVersionConflict(error) || get().flowConflict,
   });
   return {
-    setFlow: (flow: Record<string, unknown>): void => {
+    setFlow: (flow: Record<string, unknown>, presentationOnly = false): void => {
+      const normalized = normalizeFlowPayload(flow);
+      if (presentationOnly) {
+        set({ flow: normalized });
+        return;
+      }
       scope.flowChanged();
+      // Draft checks expire, while execution evidence stays available for this project.
       set({
-        flow: normalizeFlowPayload(flow), validation: null, compileResult: null, runs: [], executeInfo: null,
-        currentAttempt: null, exportResult: null, snapshot: null, loading: false, dryRunResult: null,
+        flow: normalized, validation: null, compileResult: null,
+        exportResult: null, snapshot: null, loading: false, dryRunResult: null,
         readiness: get().readiness ? {
           ...get().readiness!, validated: false, compiled: false, executed: false,
           flow_revision: 0, compiled_revision: 0, last_attempt_id: '', last_execution_status: '',

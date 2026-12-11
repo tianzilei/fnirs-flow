@@ -8,6 +8,26 @@ export const selectExecuteInfo = (state: StoreState) => state.executeInfo;
 export const selectCurrentAttempt = (state: StoreState) => state.currentAttempt;
 export const selectProgressEvents = (state: StoreState) => state.progressEvents;
 
+export function isSuccessfulRun(attempt: api.ExecutionJob | null | undefined): boolean {
+  const result = attempt?.result;
+  return attempt?.status === 'completed' && Boolean(result && result.total_runs > 0
+    && result.successful === result.total_runs && !result.failed && !result.failure_ids?.length);
+}
+
+export function executionAttemptState(attempt: api.ExecutionJob) {
+  const result = attempt.result;
+  return {
+    currentAttempt: attempt,
+    runs: result?.runs ?? [],
+    executeInfo: result ? {
+      attempt_id: result.attempt_id,
+      successful: result.successful,
+      failed: result.failed,
+      failure_ids: result.failure_ids,
+    } : null,
+  };
+}
+
 const ACTIVE_ATTEMPT_KEY = 'fnirs-flow:active-attempt';
 
 export function rememberActiveAttempt(projectId: string, attemptId: string): void {
@@ -58,17 +78,7 @@ export async function restoreExecutionAttempt(
     : (await api.listExecutionAttempts(projectId))[0];
   if (!latest || !isCurrent()) return;
 
-  const result = latest.result;
-  set({
-    currentAttempt: latest,
-    runs: result?.runs || [],
-    executeInfo: result ? {
-      attempt_id: result.attempt_id,
-      successful: result.successful,
-      failed: result.failed,
-      failure_ids: result.failure_ids,
-    } : null,
-  });
+  set(executionAttemptState(latest));
   if (isCurrent() && !api.isExecutionActive(latest)) clearActiveAttempt();
 }
 
@@ -102,7 +112,7 @@ export function createExecutionActions(set: StoreSet, get: StoreGet) {
         let job = await api.executeProject(project.id);
         if (!request.isCurrent()) return;
         rememberActiveAttempt(project.id, job.attempt_id);
-        set({ currentAttempt: job });
+        set(executionAttemptState(job));
         while (api.isExecutionActive(job)) {
           await new Promise((resolve) => setTimeout(resolve, 250));
           if (!request.isCurrent()) return;
@@ -118,18 +128,11 @@ export function createExecutionActions(set: StoreSet, get: StoreGet) {
         if (!['completed', 'partial'].includes(job.status) || !job.result) {
           throw new Error(job.error || `Execution ${job.status}`);
         }
-        const data = job.result;
         clearActiveAttempt();
         const readiness = await api.getProjectStatus(project.id);
         if (!request.isCurrent()) return;
         set({
-          runs: data.runs || [],
-          executeInfo: {
-            attempt_id: data.attempt_id,
-            successful: data.successful,
-            failed: data.failed,
-            failure_ids: data.failure_ids,
-          },
+          ...executionAttemptState(job),
           readiness,
           loading: false,
         });

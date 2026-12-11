@@ -5,6 +5,8 @@ import {
   parseParameterData,
   shouldUseBulkParameterIO,
 } from '../flow/parameterBulkIO';
+import { SelectMenu } from './SelectMenu';
+import { AtomParameterAssistant } from '../features/ai/AtomParameterAssistant';
 
 interface AtomInfo {
   atom_id?: string;
@@ -56,6 +58,7 @@ interface ParameterPanelProps {
   defaultCollapsed?: boolean;
   warnings?: string[];
   atomInfo?: AtomInfo;
+  aiProjectId?: string;
   loadProjectFolders?: (parent: string) => Promise<ProjectDataFolder[]>;
 }
 
@@ -185,6 +188,7 @@ export function ParameterPanel({
   defaultCollapsed = true,
   warnings = [],
   atomInfo,
+  aiProjectId,
   loadProjectFolders,
 }: ParameterPanelProps) {
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
@@ -302,18 +306,18 @@ export function ParameterPanel({
                 onChange={(e) => onChange(param.name, e.target.checked)}
               />
             ) : canSelect ? (
-              <select
+              <SelectMenu
+                aria-label={param.name}
                 value={selectedKey}
-                onChange={(e) => {
-                  const option = options.find((item) => item.key === e.target.value);
+                onChange={(value) => {
+                  const option = options.find((item) => item.key === value);
                   if (option) onChange(param.name, option.value);
                 }}
-              >
-                <option value="" disabled>{currentValue ? `Current: ${currentValue}` : 'Select...'}</option>
-                {options.map((opt) => (
-                  <option key={opt.key} value={opt.key}>{opt.label}</option>
-                ))}
-              </select>
+                options={[
+                  { value: '', label: currentValue ? `Current: ${currentValue}` : 'Select…', disabled: true },
+                  ...options.map((opt) => ({ value: opt.key, label: opt.label })),
+                ]}
+              />
             ) : kind === 'number' ? (
               <input
                 type="number"
@@ -379,7 +383,7 @@ export function ParameterPanel({
               </div>
               <button
                 type="button"
-                className="secondary-button compact"
+                className="ghost-button compact"
                 onClick={() => {
                   onChange(param.name, applyFolderSelection(param.value, folderParent));
                   setFolderParam(null);
@@ -429,11 +433,11 @@ export function ParameterPanel({
         <span>Export a JSON template, fill in the parameters externally, then import the completed template.</span>
       </div>
       <div className="bulk-param-actions">
-        <button type="button" className="icon-text-button" onClick={exportTemplate}>
+        <button type="button" className="ghost-button compact" onClick={exportTemplate}>
           <Download size={14} />
           <span>Export Template</span>
         </button>
-        <button type="button" className="icon-text-button subtle" onClick={() => bulkFileInputRef.current?.click()}>
+        <button type="button" className="ghost-button compact" onClick={() => bulkFileInputRef.current?.click()}>
           <Upload size={14} />
           <span>Import Data</span>
         </button>
@@ -467,6 +471,16 @@ export function ParameterPanel({
           {modifiedCount > 0 && <span className="modified-count">{modifiedCount} modified</span>}
         </button>
       </div>
+
+      {aiProjectId && atomInfo?.template_id && onBulkChange && (
+        <AtomParameterAssistant key={`${aiProjectId}:${atomInfo.atom_id}:${atomInfo.template_id}`}
+          projectId={aiProjectId} templateId={atomInfo.template_id} operation={atomInfo.operation}
+          values={Object.fromEntries(parameters.filter((param) => {
+            if (isPathParameter(param)) return false;
+            return typeof param.value !== 'string' || optionValues(param).some((option) => optionMatchesValue(option, param.value));
+          }).map((param) => [param.name, param.value]))}
+          onApply={onBulkChange} />
+      )}
 
       {atomInfo && !collapsed && (
         <div className="atom-info-bar">

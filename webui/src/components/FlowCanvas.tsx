@@ -72,7 +72,8 @@ import { selectAtomDetail } from '../features/flow/selectionModel';
 
 interface FlowCanvasProps {
   flow: Record<string, unknown>;
-  onChange: (flow: Record<string, unknown>) => void;
+  onChange: (flow: Record<string, unknown>, layoutOnly?: boolean) => void;
+  graphLabel?: string;
   readOnly?: boolean;
   focusedAtomId?: string | null;
   activeChecklistStep?: { scenarioId: string; slotId: string; label?: string; templateIds: string[] } | null;
@@ -267,8 +268,10 @@ function NodeLabel({
         </span>
         <span className="flow-node-category">{category}</span>
       </div>
-      <div className="flow-node-title">{atomType}</div>
-      {operation && operation !== atomType && <div className="flow-node-operation">{operation}</div>}
+      <div className="flow-node-title" title={atomType}>
+        {atomType.split(/(?<=_)/).map((part, index) => <span key={index}>{part}<wbr /></span>)}
+      </div>
+      {operation && operation !== atomType && <div className="flow-node-operation" title={operation}>{operation}</div>}
       <div className="flow-node-meta">
         <span>{portCount(atom, 'input_ports', 'inputs')} in</span>
         <span>{portCount(atom, 'output_ports', 'outputs')} out</span>
@@ -343,6 +346,7 @@ function toNodes(flow: Record<string, unknown>, focusedAtomId?: string | null): 
 export function FlowCanvas({
   flow,
   onChange,
+  graphLabel,
   readOnly = false,
   focusedAtomId,
   activeChecklistStep,
@@ -533,7 +537,9 @@ export function FlowCanvas({
       nodesRef.current = nextNodes;
       setNodes(nextNodes);
       if (shouldSyncNodeChanges(changes)) {
-        onChange(syncFlow(flow, nextNodes, edgesRef.current));
+        const layoutOnly = !changes.some((change) => change.type === 'remove');
+        const updated = syncFlow(flow, nextNodes, edgesRef.current);
+        onChange(layoutOnly ? { ...flow, flow_atoms: updated.flow_atoms } : updated, layoutOnly);
       }
     },
     [flow, onChange, readOnly, setNodes]
@@ -682,13 +688,16 @@ export function FlowCanvas({
           nodesConnectable={!readOnly}
           edgesUpdatable={!readOnly}
           deleteKeyCode={readOnly ? null : ['Backspace', 'Delete']}
+          minZoom={0.1}
           fitView
+          fitViewOptions={{ minZoom: 0.1 }}
         >
           <Background color="#d7dee8" gap={18} />
           <Controls className="canvas-controls" />
           <MiniMap className="canvas-minimap" pannable zoomable />
         </ReactFlow>
         <div className="canvas-status-pill">
+          {graphLabel && <strong>{graphLabel}</strong>}
           <Play size={14} />
           <span>{nodeCount} atoms</span>
           <Cable size={14} />
@@ -744,15 +753,15 @@ export function FlowCanvas({
               {emptyRemovalPreview.cleared_slots.length > 0 ? ` and clear ${emptyRemovalPreview.cleared_slots.length} skip marker${emptyRemovalPreview.cleared_slots.length === 1 ? '' : 's'}` : ''}.
             </span>
             <div>
-              <button className="icon-text-button" onClick={applyEmptyRemoval} type="button">Apply</button>
-              <button className="icon-text-button subtle" onClick={closeEmptyRemovalPreview} type="button">Cancel</button>
+              <button className="ghost-button compact" onClick={applyEmptyRemoval} type="button">Apply</button>
+              <button className="ghost-button compact" onClick={closeEmptyRemovalPreview} type="button">Cancel</button>
             </div>
           </div>
         )}
         {nodeCount === 0 && (
           <div className="canvas-empty-hint">
-            <CircleDot size={18} />
-            <span>Drag Method Atoms from the library onto the canvas.</span>
+            <CircleDot size={18} aria-hidden="true" />
+            <span className="canvas-editing-hint">Drag Method Atoms from the library onto the canvas.</span>
           </div>
         )}
       </div>
@@ -787,6 +796,7 @@ export function FlowCanvas({
             </section>
           )}
           <ParameterPanel
+            aiProjectId={readOnly ? undefined : project?.id}
             title="Parameters"
             parameters={visibleParameterEntries(selectedNode).map(([name, value]) => {
               const spec = parameterSpecForNode(name, selectedNode, atomTemplates);
@@ -847,6 +857,7 @@ export function FlowCanvas({
             atomInfo={{
               atom_id: selectedNode.id,
               atom_type: selectedNode.atom_type,
+              template_id: selectedNode.template_id,
               operation: selectedNode.operation,
               readiness_status: selectedNode.readiness_status,
             }}

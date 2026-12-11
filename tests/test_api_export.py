@@ -84,6 +84,19 @@ def test_export_package_success(tmp_path):
     # Verify the zip is valid and contains expected files
     pkg = Path(data["package_path"])
     assert pkg.exists()
+    downloaded = client.get(data["download_url"])
+    assert downloaded.status_code == 200
+    assert downloaded.headers["content-type"] == "application/zip"
+    assert downloaded.headers["content-disposition"].startswith("attachment;")
+    assert downloaded.content == pkg.read_bytes()
+    download_path = f"/api/projects/{pid}/export-package/download"
+    unrelated = tmp_path / "unrelated.fnirsflow.zip"
+    unrelated.write_bytes(pkg.read_bytes())
+    assert client.get(download_path, params={"file": str(unrelated)}).status_code == 404
+    unrelated_link = pkg.parent / "external.fnirsflow.zip"
+    unrelated_link.symlink_to(unrelated)
+    download_url = data["download_url"].replace(pkg.name, unrelated_link.name)
+    assert client.get(download_url).status_code == 404
     with zipfile.ZipFile(pkg) as zf:
         names = zf.namelist()
         assert "plan.json" in names

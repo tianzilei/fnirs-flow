@@ -6,8 +6,9 @@ project, intervention, dataset, clinical indication, or fixed condition set.
 
 ## Data semantics
 
-`vendor_processed_hb` is a data branch, not a MethodAtom. A complete flow uses
-eight MethodAtoms:
+The `vendor_processed_hb` data branch uses eight MethodAtoms. The
+[bundled example Flow](../../configs/vendor_processed_hb_flow.json) connects
+them in this order.
 
 1. `frozen_manifest_discovery`
 2. `read_vendor_processed_hb`
@@ -33,9 +34,10 @@ local paths are excluded from serialized manifests. Portable signal references
 use `external-data://vendor-processed-hb/<filename>` and are rebound explicitly
 when a package is imported.
 
-The event and contrast tables are authoritative inputs. Unknown columns,
-duplicate identifiers, non-finite timing, missing model definitions, and
-non-estimable contrasts fail closed.
+The event table and any supplied contrast table are authoritative inputs.
+The runner verifies their frozen digests when the manifest supplies them.
+Unknown columns, duplicate identifiers, non-finite timing, missing model
+definitions, and non-estimable contrasts fail closed.
 
 ## Channel identity and record-specific windows
 
@@ -50,8 +52,10 @@ The population or signal table can specify `window_set_uri` (alias
 `window_set_path`), with population values taking precedence. A nonempty value
 loads a frozen window-set JSON for that recording and overrides the preset's
 static `windows`. Empty values retain the static-window behavior. An unreadable
-or invalid window set emits `WINDOW_SET_INVALID` at stage `window_qc`, excludes
-that record, and permits the remaining batch to run.
+or invalid window set emits `WINDOW_SET_INVALID` at stage `window_qc`.
+The affected window QC and feature extraction are skipped. A later optional
+window error can emit `WINDOW_BRANCH_FAILED`. The record can still contribute
+to the first-level GLM if its GLM inputs pass validation.
 
 Discovery records the SHA-256 of a readable window set or retains the checksum
 declared by the selected source table. Portable archives embed the exact JSON
@@ -62,7 +66,9 @@ data bindings.
 
 ## Generic design models
 
-The default experimental preset provides three reusable model structures:
+The default experimental preset supplies three reusable model structures.
+Set the preset model subset to restrict the first-level fits to the selected
+models.
 
 - `glm_conditions_canonical_td_v1`: one canonical HRF and temporal derivative
   pair per unique input condition.
@@ -99,7 +105,7 @@ design metadata, coefficients, covariance, contrasts, QC, and audit tables.
 
 ## Naming gate
 
-All public paths and text must pass the generic naming gate defined in
-`PUBLIC_SYNC_SPEC.md`. Research-specific project, dataset, intervention,
+All public paths and text pass the generic naming gate defined in the
+[public sync specification](../../PUBLIC_SYNC_SPEC.md). Research-specific project, dataset, intervention,
 condition-sequence, freeze, and model names are prohibited from code, configs,
 tests, documentation, evidence records, and generated WebUI assets.

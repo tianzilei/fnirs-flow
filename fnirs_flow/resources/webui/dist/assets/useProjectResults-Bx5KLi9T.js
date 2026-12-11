@@ -1,1 +1,0 @@
-import{Dt as e,H as t,Tt as n}from"./jsx-runtime-IjXryCKr.js";import{t as r}from"./useAsyncResource-DvQt6zz3.js";var i=e(n(),1);function a(e,n,a){return r((0,i.useMemo)(()=>!e||!n?null:r=>t(e,n,r),[e,n,a]))}function o(e,...t){return(e?.files??[]).filter(e=>t.some(t=>e.path.endsWith(t))).flatMap(e=>Array.isArray(e.data)?e.data:[])}export{a as n,o as t};

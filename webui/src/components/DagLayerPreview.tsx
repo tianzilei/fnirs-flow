@@ -1,5 +1,3 @@
-import { GitBranch, ArrowRight } from 'lucide-react';
-
 interface DagNode {
   id: string;
   atom_type?: string;
@@ -8,64 +6,56 @@ interface DagNode {
 
 interface DagLayerPreviewProps {
   layers?: DagNode[][];
-  nodes?: DagNode[];
+  layerCount?: number;
+  stepCount?: number;
 }
 
-export function DagLayerPreview({ layers, nodes }: DagLayerPreviewProps) {
-  if (!layers && !nodes) {
-    return (
-      <div className="dag-layer-preview empty">
-        <p className="muted">No DAG data available. Compile the flow to generate the execution DAG.</p>
-      </div>
-    );
-  }
-
-  const layerData = layers || groupNodesByLayer(nodes || []);
-
-  if (layerData.length === 0) {
-    return (
-      <div className="dag-layer-preview empty">
-        <p className="muted">No execution layers found.</p>
-      </div>
-    );
-  }
+export function DagLayerPreview({ layers, layerCount, stepCount }: DagLayerPreviewProps) {
+  const totalLayers = layers?.length ?? layerCount;
+  const totalSteps = stepCount ?? layers?.reduce((total, layer) => total + layer.length, 0);
 
   return (
-    <div className="dag-layer-preview">
-      <div className="dag-header">
-        <GitBranch size={16} />
-        <span>Execution DAG: {layerData.length} layers</span>
-      </div>
-      <div className="dag-layers">
-        {layerData.map((layer, layerIndex) => (
-          <div key={layerIndex} className="dag-layer">
-            <div className="layer-label">
-              <span className="layer-number">L{layerIndex + 1}</span>
-              <span className="layer-count">{layer.length} node{layer.length !== 1 ? 's' : ''}</span>
-            </div>
-            <div className="layer-nodes">
-              {layer.map((node, nodeIndex) => (
-                <div key={node.id || nodeIndex} className="dag-node">
-                  <code className="node-id">{node.id}</code>
-                  {node.atom_type && (
-                    <span className="node-type">{node.atom_type}</span>
-                  )}
-                </div>
-              ))}
-            </div>
-            {layerIndex < layerData.length - 1 && (
-              <div className="layer-arrow">
-                <ArrowRight size={14} />
-              </div>
-            )}
-          </div>
-        ))}
-      </div>
-    </div>
+    <section className="workflow-panel dag-layer-preview" aria-labelledby="execution-dag-title">
+      <header className="section-heading">
+        <div>
+          <h3 id="execution-dag-title">Execution DAG</h3>
+          <p className="muted">Layers show the dependency order of the compiled steps.</p>
+        </div>
+        <ul className="dag-totals" aria-label="DAG totals">
+          {totalLayers != null && <li><strong>{totalLayers}</strong> {totalLayers === 1 ? 'layer' : 'layers'}</li>}
+          {totalSteps != null && <li><strong>{totalSteps}</strong> {totalSteps === 1 ? 'step' : 'steps'}</li>}
+        </ul>
+      </header>
+      {layers?.length ? (
+        <details className="dag-disclosure">
+          <summary>Execution layers</summary>
+          <ol className="dag-layers">
+            {layers.map((layer, index) => (
+              <li key={index}>
+                <details className="dag-layer">
+                  <summary>
+                    <strong>Layer {index + 1}</strong>
+                    <span className="muted">{layer.length} {layer.length === 1 ? 'step' : 'steps'}</span>
+                  </summary>
+                  <ol className="dag-steps">
+                    {layer.map((node, nodeIndex) => (
+                      <li key={node.id || nodeIndex}>
+                        <dl className="dag-step-fields">
+                          <div><dt>Step ID</dt><dd><code>{node.id}</code></dd></div>
+                          {node.operation && <div><dt>Operation</dt><dd><code>{node.operation}</code></dd></div>}
+                          {node.atom_type && <div><dt>Atom type</dt><dd><code>{node.atom_type}</code></dd></div>}
+                        </dl>
+                      </li>
+                    ))}
+                  </ol>
+                </details>
+              </li>
+            ))}
+          </ol>
+        </details>
+      ) : (
+        <p className="muted">{layers ? 'No execution layers found.' : 'Layer details are unavailable for this compilation.'}</p>
+      )}
+    </section>
   );
-}
-
-function groupNodesByLayer(nodes: DagNode[]): DagNode[][] {
-  if (nodes.length === 0) return [];
-  return [nodes];
 }

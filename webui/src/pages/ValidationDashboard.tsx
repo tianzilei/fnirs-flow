@@ -1,7 +1,9 @@
 import { useState, useMemo } from 'react';
-import { AlertTriangle, Filter, GitBranch, Wrench } from 'lucide-react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { AlertTriangle, CheckCircle2, Filter, GitBranch, Wrench } from 'lucide-react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useStore } from '../store';
+import { SelectMenu } from '../components/SelectMenu';
+import { selectProjectStatus } from '../features/project/projectStatus';
 
 type IssueKind = 'connection' | 'configuration' | 'ai' | 'schema' | 'other';
 
@@ -40,6 +42,7 @@ function kindLabel(kind: IssueKind): string {
 
 export function ValidationDashboard() {
   const result = useStore((s) => s.validation);
+  const compiled = useStore((s) => selectProjectStatus(s).compiled);
   const loading = useStore((s) => s.loading);
   const validate = useStore((s) => s.validate);
   const navigate = useNavigate();
@@ -111,8 +114,8 @@ export function ValidationDashboard() {
     <div className="page validation-dashboard work-page">
       <section className="page-header">
         <div>
-          <span className="page-kicker">Readiness</span>
-          <h2>Validation Dashboard</h2>
+          <h2>Checks</h2>
+          <p>Validate the Flow structure, inputs and review requirements before compiling.</p>
         </div>
         <div className="page-actions">
           <button className="primary-button" onClick={validate} disabled={loading}>
@@ -129,7 +132,7 @@ export function ValidationDashboard() {
               <span className={`status-badge ${result.is_valid ? 'valid' : 'invalid'}`}>
                 {result.is_valid ? 'VALID' : 'INVALID'}
               </span>
-              <h3>{result.is_valid ? 'Flow is ready to compile' : `${issues.length} issue${issues.length === 1 ? '' : 's'} need attention`}</h3>
+              <h3>{result.is_valid ? 'Flow passed validation' : `${issues.length} issue${issues.length === 1 ? '' : 's'} need attention`}</h3>
               <p>
                 {result.is_valid
                   ? 'No blocking validation issues were found.'
@@ -144,20 +147,30 @@ export function ValidationDashboard() {
                 <h3>Fix Queue ({filteredIssues.length}{filteredIssues.length !== issues.length ? ` / ${issues.length}` : ''})</h3>
                 <div className="risk-filters">
                   <Filter size={14} />
-                  <select value={severityFilter} onChange={(e) => setSeverityFilter(e.target.value)}>
-                    <option value="all">All Severity</option>
-                    <option value="error">Error</option>
-                    <option value="warning">Warning</option>
-                    <option value="fatal">Fatal</option>
-                    <option value="high">High</option>
-                    <option value="medium">Medium</option>
-                    <option value="low">Low</option>
-                  </select>
+                  <SelectMenu
+                    aria-label="Severity"
+                    value={severityFilter}
+                    onChange={setSeverityFilter}
+                    options={[
+                      { value: 'all', label: 'All Severity' },
+                      { value: 'error', label: 'Error' },
+                      { value: 'warning', label: 'Warning' },
+                      { value: 'fatal', label: 'Fatal' },
+                      { value: 'high', label: 'High' },
+                      { value: 'medium', label: 'Medium' },
+                      { value: 'low', label: 'Low' },
+                    ]}
+                  />
                   {domains.length > 0 && (
-                    <select value={domainFilter} onChange={(e) => setDomainFilter(e.target.value)}>
-                      <option value="all">All Domains</option>
-                      {domains.map((d) => <option key={d} value={d}>{d}</option>)}
-                    </select>
+                    <SelectMenu
+                      aria-label="Domain"
+                      value={domainFilter}
+                      onChange={setDomainFilter}
+                      options={[
+                        { value: 'all', label: 'All Domains' },
+                        ...domains.map((domain) => ({ value: domain, label: domain })),
+                      ]}
+                    />
                   )}
                 </div>
               </div>
@@ -197,18 +210,24 @@ export function ValidationDashboard() {
             </section>
           )}
 
-          {issues.length === 0 && (
-            <div className="all-clear">
-              No issues found. The flow is valid and ready for execution.
+          {issues.length === 0 && result.is_valid && (
+            <div className="notice-panel">
+              <CheckCircle2 size={20} aria-hidden="true" />
+              <div><strong>No issues found</strong><span>{compiled
+                ? 'Review the compiled execution plan.'
+                : 'Open Compile to prepare an execution plan.'}</span></div>
+              {projectId && <Link className="ghost-button" to={`/projects/${projectId}/compile`}>Open Compile</Link>}
             </div>
           )}
         </div>
       )}
 
       {!result && (
-        <div className="empty-state">
-          <p>Click "Run Validation" to check the flow configuration.</p>
-        </div>
+        <section className="workflow-panel">
+          <h3>{loading ? 'Checking the Flow…' : 'Ready to validate'}</h3>
+          <p>Run Validation to identify missing inputs, disconnected Atoms and review items.</p>
+          {projectId && <Link className="ghost-button" to={`/projects/${projectId}/flow`}>Open Flow</Link>}
+        </section>
       )}
     </div>
   );

@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 
+from fnirs_flow.domain.ai_models import AIModelConfiguration as AIModelConfiguration
+from fnirs_flow.domain.ai_models import AIProviderCatalog as AIProviderCatalog
+from fnirs_flow.domain.ai_models import AIProviderConfiguration as AIProviderConfiguration
+from fnirs_flow.domain.project_models import ProjectRead as ProjectRead
+from fnirs_flow.domain.project_models import ProjectSnapshot as ProjectSnapshot
 from fnirs_flow.validation.models import ReadinessResult
 
 
@@ -18,22 +23,6 @@ class ProjectCreate(BaseModel):
     )
     description: str = Field(default="", max_length=1024)
     data_root: str = Field(default="", max_length=4096)
-
-
-class ProjectRead(BaseModel):
-    id: str
-    name: str
-    description: str
-    data_root: str = ""
-    flow_id: str = ""
-    package_path: str = ""
-    storage_format: str = "fnirsflow_bundle"
-    revision: int = 0
-    integrity_status: str = "unknown"
-    last_verified_at: str | None = None
-    verification_scope: str | None = None
-    integrity_error: str | None = None
-    busy_operation: str | None = None
 
 
 class ProjectStatus(BaseModel):
@@ -154,14 +143,6 @@ class ParticipantTableImportResult(BaseModel):
     preview_rows: list[dict[str, Any]] = Field(default_factory=list)
 
 
-class ProjectSnapshot(BaseModel):
-    snapshot_id: str
-    revision: int
-    created_at: str
-    recommendation_decision_id: str | None = None
-    recommendation_rules_version: str | None = None
-
-
 class RunExportRecordingEvidence(BaseModel):
     record_id: str
     short_channel_status: str | None
@@ -183,6 +164,7 @@ class RunExportEvidence(BaseModel):
 class ExportResult(BaseModel):
     package_path: str
     size_bytes: int
+    download_url: str | None = None
     profile: str = "reproducibility_package"
     project_id: str | None = None
     run_id: str | None = None
@@ -527,6 +509,16 @@ class VersionHistoryEntry(BaseModel):
     reason: str
     current: bool
     path: str
+    label: str | None = None
+
+
+class RevisionLabelUpdate(BaseModel):
+    label: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)] | None
+
+
+class DesignBranchRename(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    new_name: str = Field(min_length=1, max_length=128)
 
 
 class CommitIdResponse(BaseModel):
@@ -559,6 +551,7 @@ class AIDraftSettings(BaseModel):
     model_config = {"extra": "allow"}
 
     mode: str = "template"
+    provider_id: str = ""
     provider: str = ""
     base_url: str = ""
     model: str = ""
@@ -570,14 +563,80 @@ class AIDraftSettings(BaseModel):
     api_key_present: bool = False
 
 
+class AIEndpointTestRequest(BaseModel):
+    provider_id: str = Field(min_length=1, max_length=128)
+    model: str = Field(min_length=1, max_length=256)
+
+
+class AIEndpointTestResult(BaseModel):
+    endpoint: str
+    model: str
+    latency_ms: int
+
+
+class AITaskEventLabel(BaseModel):
+    name: str
+    recordings: int
+
+
+class AITaskEventCoverage(BaseModel):
+    recordings: int
+    labels: list[AITaskEventLabel]
+    unreadable_recordings: int
+
+
 class GenerateAIDraftRequest(BaseModel):
     scenario: Literal["task", "resting_state", "machine_learning", "real_world", "hyperscanning", "multi_site"]
-    study_name: str = ""
-    data_format: str = "snirf"
-    conditions: list[str] = Field(default_factory=list)
+    study_name: str = Field(default="", max_length=256)
+    data_format: str = Field(default="snirf", max_length=40)
+    conditions: list[str] = Field(default_factory=list, max_length=64)
+    research_intent: str = Field(default="", max_length=1600)
     assumptions: list[str] = Field(default_factory=list)
     user_confirmations: list[str] = Field(default_factory=list)
     ai_settings: AIDraftSettings | None = None
+
+
+class ConfirmAIDraftRequest(BaseModel):
+    draft_id: str = ""
+    confirmed_by: str = Field(default="", max_length=256)
+    confirmed_parameters: list[str] = Field(default_factory=list)
+
+
+class AIParticipantMappingRequest(AIEndpointTestRequest):
+    path: str = Field(min_length=1, max_length=4096)
+    grouping_intent: str = Field(min_length=1, max_length=1600)
+
+
+class AIParticipantColumnMap(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    id_column: str | None
+    group_column: str | None
+    label_column: str | None
+
+
+class AIAssistanceNotes(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    explanation: str = Field(max_length=800)
+    questions: list[str] = Field(max_length=6)
+
+
+class AIParticipantAdvice(AIAssistanceNotes):
+    column_map: AIParticipantColumnMap
+    group_candidates: list[str] = Field(default_factory=list, max_length=8)
+
+
+class AIAtomParameterRequest(AIEndpointTestRequest):
+    template_id: str = Field(min_length=1, max_length=256)
+    current_values: dict[str, Any] = Field(max_length=128)
+    intent: str = Field(default="", max_length=1600)
+    sampling_rate_hz: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+
+
+class AIAtomParameterAdvice(AIAssistanceNotes):
+    parameters: dict[str, Any] = Field(max_length=128)
+    warnings: list[str] = Field(default_factory=list, max_length=8)
 
 
 class AIDraftFlow(BaseModel):

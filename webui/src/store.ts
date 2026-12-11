@@ -27,6 +27,7 @@ export const useStore = create<StoreState>((set, get) => ({
   exportResult: null,
   snapshot: null,
   loading: false,
+  loadingProjectHistory: false,
   error: null,
   healthStatus: null,
   ...createProjectActions(set, get),

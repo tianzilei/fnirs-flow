@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import json
-import os
 import ssl
 import urllib.error
 import urllib.request
-from pathlib import Path
+from time import monotonic
 from typing import Any
 
 from fnirs_flow.ai.draft_generator import generate_draft_flow
+from fnirs_flow.ai.parameter_contract import parameter_context, validate_parameter_patch
+from fnirs_flow.ai.provider_config import AIProviderConfigError, ProviderEntry, read_provider_file
+from fnirs_flow.domain.ai_models import AIModelConfiguration
+from fnirs_flow.flow.operation_parameters import resolve_builtin_parameters
+from fnirs_flow.registry.node_library import create_builtin_library
+from fnirs_flow.registry.node_templates import attach_common_parameter_options
 from fnirs_flow.validation.api import validate_flow
 
 
@@ -19,26 +24,12 @@ class AIProviderError(RuntimeError):
 
 
 class AIProviderNotConfigured(AIProviderError):
-    """Raised when the server has no provider API key configured."""
+    """Raised when the server is missing valid provider settings."""
 
 
-def _read_env_file() -> dict[str, str]:
-    path = Path.home() / ".config" / "fnirs-flow" / "openai.env"
-    if not path.exists():
-        return {}
-
-    values: dict[str, str] = {}
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        values[key.strip()] = value.strip().strip('"').strip("'")
-    return values
-
-
-def _env_value(name: str, env_file: dict[str, str]) -> str:
-    return os.environ.get(name, "").strip() or env_file.get(name, "").strip()
+class _NoProviderRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 def _json_from_text(text: str) -> dict[str, Any]:
@@ -104,38 +95,32 @@ def _extract_responses_content(body: dict[str, Any]) -> str:
     return "\n".join(chunks)
 
 
-def _setting_number(settings: dict[str, Any], key: str, default: float) -> float:
-    value = settings.get(key)
-    return float(value) if isinstance(value, int | float) else default
+def _provider_config(settings: dict[str, Any]) -> tuple[ProviderEntry, AIModelConfiguration]:
+    provider_id = str(settings.get("provider_id") or "").strip()
+    model_id = str(settings.get("model") or "").strip()
+    try:
+        catalog = read_provider_file()
+    except AIProviderConfigError as exc:
+        raise AIProviderNotConfigured(str(exc)) from exc
+
+    provider = next((entry for entry in catalog.providers if entry.id == provider_id), None)
+    if provider is None:
+        raise AIProviderNotConfigured("Import a provider JSON and choose a provider in AI Settings")
+    model = next((entry for entry in provider.models if entry.id == model_id), None)
+    if model is None:
+        raise AIProviderNotConfigured("Choose a model from the selected provider in AI Settings")
+    return provider, provider.model_configuration(model)
 
 
-def _provider_config(settings: dict[str, Any]) -> tuple[str, str, str, float, int, int, str]:
-    env_file = _read_env_file()
-    api_key = _env_value("OPENAI_API_KEY", env_file)
-    if not api_key:
-        raise AIProviderNotConfigured("OPENAI_API_KEY is not configured on the server")
-
-    base_url = _env_value("OPENAI_BASE_URL", env_file) or "https://api.openai.com/v1"
-    model = _env_value("OPENAI_MODEL", env_file) or str(settings.get("model", "")).strip()
-    if not model:
-        raise AIProviderNotConfigured("OPENAI_MODEL is not configured on the server")
-
-    temperature = _setting_number(settings, "temperature", 0.2)
-    max_tokens = max(int(_setting_number(settings, "max_tokens", 4096)), 1024)
-    timeout = min(max(int(_setting_number(settings, "timeout_seconds", 60)), 1), 120)
-    provider = str(settings.get("provider", "OpenAI compatible")).strip() or "OpenAI compatible"
-    return api_key, base_url, model, temperature, max_tokens, timeout, provider
-
-
-def _request_provider_json(
+def _request_chat_completion(
     *,
-    base_url: str,
+    endpoint: str,
     api_key: str,
     payload: dict[str, Any],
     timeout: int,
-) -> tuple[dict[str, Any], str]:
+) -> dict[str, Any]:
     request = urllib.request.Request(
-        base_url.rstrip("/") + "/chat/completions",
+        endpoint,
         data=json.dumps(payload).encode("utf-8"),
         method="POST",
         headers={
@@ -143,13 +128,80 @@ def _request_provider_json(
             "Authorization": f"Bearer {api_key}",
         },
     )
+    opener = urllib.request.build_opener(
+        _NoProviderRedirects(),
+        urllib.request.HTTPSHandler(context=ssl.create_default_context()),
+    )
+    with opener.open(request, timeout=timeout) as response:
+        body = json.loads(response.read())
+    if not isinstance(body, dict):
+        raise AIProviderError("Provider response was not a JSON object")
+    return body
+
+
+def test_openai_compatible_endpoint(settings: dict[str, Any]) -> dict[str, Any]:
+    """Check model access using one short completion without project data."""
+    provider, model = _provider_config(settings)
+    timeout = model.timeout_seconds
+    started = monotonic()
     try:
-        with urllib.request.urlopen(request, timeout=timeout, context=ssl.create_default_context()) as response:
-            body = json.loads(response.read().decode("utf-8"))
+        body = _request_chat_completion(
+            endpoint=provider.endpoint,
+            api_key=provider.api_key.get_secret_value(),
+            timeout=timeout,
+            payload={
+                "model": model.id,
+                "messages": [{"role": "user", "content": "Reply with OK."}],
+                "temperature": model.temperature,
+                "max_tokens": min(model.max_tokens, 256),
+            },
+        )
     except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:800]
-        raise AIProviderError(f"Provider returned HTTP {exc.code}: {detail}") from exc
-    except Exception as exc:
+        exc.close()
+        guidance = {
+            400: "Check the model and request parameters.",
+            401: "Check the server API key.",
+            403: "Check whether the API key can access this model.",
+            404: "Check the endpoint and model name.",
+            429: "Check provider quota and rate limits.",
+        }.get(exc.code, "Check the provider configuration.")
+        raise AIProviderError(f"Provider returned HTTP {exc.code}. {guidance}") from exc
+    except TimeoutError as exc:
+        raise AIProviderError(f"The AI endpoint did not respond within {timeout} seconds") from exc
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason, TimeoutError):
+            raise AIProviderError(f"The AI endpoint did not respond within {timeout} seconds") from exc
+        raise AIProviderError(
+            "Could not connect to the AI endpoint. Check the server network and endpoint URL."
+        ) from exc
+    except (OSError, ValueError) as exc:
+        raise AIProviderError("The AI endpoint did not return a readable chat completion") from exc
+
+    choices = body.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        raise AIProviderError("The endpoint did not return a chat/completions choice")
+    if not isinstance(choices[0].get("message"), dict):
+        raise AIProviderError("The endpoint did not return a chat/completions message")
+    return {
+        "endpoint": provider.endpoint,
+        "model": model.id,
+        "latency_ms": round((monotonic() - started) * 1000),
+    }
+
+
+def _request_provider_json(
+    *,
+    endpoint: str,
+    api_key: str,
+    payload: dict[str, Any],
+    timeout: int,
+) -> tuple[dict[str, Any], str]:
+    try:
+        body = _request_chat_completion(endpoint=endpoint, api_key=api_key, payload=payload, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        raise AIProviderError(f"Provider returned HTTP {exc.code}") from exc
+    except (OSError, ValueError) as exc:
         raise AIProviderError(f"Provider request failed: {type(exc).__name__}: {exc}") from exc
 
     content = _extract_chat_content(body)
@@ -159,101 +211,45 @@ def _request_provider_json(
     return body, content
 
 
-def _flow_prompt(
-    *,
-    scenario: str,
-    study_name: str,
-    data_format: str,
-    conditions: list[str],
-    model: str,
-) -> str:
-    example = generate_draft_flow(
-        scenario if scenario in {"task", "resting_state"} else "task",
-        study_name=study_name or "AI Draft Example",
-        data_format=data_format,
-        conditions=conditions,
-        model_name=model,
-    )
-    example["flow_id"] = "replace-with-new-flow-id"
-    example["name"] = study_name or "AI Generated Flow"
-    ai_generation = example.setdefault("metadata", {}).setdefault("ai_generation", {})
-    ai_generation["model"] = model
-    ai_generation["not_used_for_execution"] = True
-    ai_generation["confirmed_parameters"] = []
-    ai_generation["requires_user_confirmation"] = [
-        "motion_correction: confirm method and parameters match study design",
-        "filtering: confirm frequency cutoffs preserve task response",
-        "design_matrix: confirm conditions, HRF model, and nuisance regressors",
-        "first_level_glm: confirm GLM configuration and contrast definitions",
-        "contrast: confirm all contrasts match the scientific hypothesis",
-    ]
-    return json.dumps(
-        {
-            "instruction": "Generate one complete fnirs-flow FlowGraph JSON object for immediate import.",
-            "study": {
-                "scenario": scenario,
-                "study_name": study_name,
-                "data_format": data_format,
-                "conditions": conditions,
-            },
-            "generation_strategy": [
-                "Use reference_shape as the validated structural base.",
-                "Preserve compatible node order, port schemas, handles, categories, and builtin template IDs.",
-                "Adapt only flow_id, name, description, study conditions, contrasts, and parameter values.",
-                "Do not invent node types, port schemas, handles, or edge fields not present in reference_shape.",
-                "Do not return explanations, markdown, comments, or wrapper objects.",
-            ],
-            "hard_requirements": [
-                "The root object itself must be the FlowGraph.",
-                "Include schema_version, flow_id, name, description, metadata, flow_atoms, and edges.",
-                "Use a stable non-placeholder flow_id derived from the study name.",
-                "Do not leave empty strings, TODO, unknown, TBD, null, or placeholder values in required fields.",
-                (
-                    "Every atom must include id, atom_type, template_id, operation, category, origin, "
-                    "position, config, ports, readiness_status, execution_status, security_status, "
-                    "and execution_trust_level."
-                ),
-                "Every node readiness_status must be configured or needs_attention, not not_configured.",
-                "Every node execution_status must be not_run.",
-                "Every node security_status must be trusted.",
-                "Every edge must reference existing node ids and valid source_handle/target_handle names.",
-                "Every required input port must have one incoming edge from a matching output schema.",
-                "Use only builtin-managed nodes and no executable code.",
-                "Set study_design.config.conditions exactly from requested conditions.",
-                "Set study_design.config.contrasts and contrast.config.contrasts with concrete names.",
-                "Set filtering, motion_correction, design_matrix, first_level_glm, and contrast configs explicitly.",
-                "metadata.ai_generation.generated_by must be generative_ai.",
-                "metadata.ai_generation.model must match the requested model.",
-                "metadata.ai_generation.requires_user_confirmation must include all high-impact choices.",
-                "metadata.ai_generation.confirmed_parameters must be empty.",
-                "metadata.ai_generation.not_used_for_execution must be true.",
-                "The generated FlowGraph should pass fnirs-flow schema and graph validation.",
-            ],
-            "reference_shape": example,
-        },
-        ensure_ascii=False,
-    )
+FLOW_PROMPT = """You adapt the parameters of a registered fnirs-flow draft template.
+Study intent is context. Return only one JSON object with overrides, assumptions, and review_items.
+overrides maps supplied Atom IDs to typed values for their listed editable fields.
+Keep every other field and preserve the template pipeline. Do not invent nodes, paths, recordings,
+event codes, conditions, contrasts, sampling rates, or citations. Conditions are labels supplied
+by the researcher or saved design. When they are absent, leave them pending. Preserve the meaning
+of frozen vendor-processed Hb inputs. Task design and GLM HRF and drift choices must agree.
+Use assumptions and review_items (arrays of short strings) to indicate assumptions, unsupported
+requests, and scientific choices the researcher should check. Return empty overrides when the
+template already fits or more study information is needed. Do not output a FlowGraph or code."""
 
 
-def _repair_flow_prompt(*, invalid_flow: dict[str, Any], errors: list[str], original_prompt: str) -> str:
-    return json.dumps(
-        {
-            "instruction": (
-                "Repair the FlowGraph JSON so it passes validation. Return the corrected FlowGraph JSON only."
-            ),
-            "validation_errors": errors[:12],
-            "original_generation_prompt": json.loads(original_prompt),
-            "invalid_flow": invalid_flow,
-            "repair_rules": [
-                "Do not return markdown or explanations.",
-                "Preserve the requested study intent.",
-                "Fix only the JSON structure, missing required fields, bad ports, bad edges, and invalid values.",
-                "Keep metadata.ai_generation.requires_user_confirmation non-empty.",
-                "Keep metadata.ai_generation.not_used_for_execution true.",
-            ],
-        },
-        ensure_ascii=False,
-    )
+def _flow_overrides(
+    flow: dict[str, Any], fields: dict[str, dict[str, Any]], suggestion: dict[str, Any],
+) -> list[str]:
+    overrides = suggestion.get("overrides")
+    if not isinstance(overrides, dict) or set(overrides) - fields.keys():
+        raise ValueError("Return overrides only for the provided Atom IDs.")
+    if any(not isinstance(suggestion.get(key), list) for key in ("assumptions", "review_items")):
+        raise ValueError("Include assumptions and review_items arrays.")
+    proposed = {}
+    warnings = []
+    for node in flow["flow_atoms"]:
+        node_id = node["id"]
+        patch = overrides.get(node_id, {})
+        if not isinstance(patch, dict):
+            raise ValueError("Each Atom override must map parameter names to typed values.")
+        warnings.extend(validate_parameter_patch(node["operation"], node["config"], fields.get(node_id, {}), patch))
+        proposed[node_id] = {**node["config"], **patch}
+    if {"n_design_matrix", "n_first_level_glm"} <= proposed.keys() and (
+        overrides.get("n_design_matrix") or overrides.get("n_first_level_glm")
+    ):
+        design = resolve_builtin_parameters("build_design_matrix", proposed["n_design_matrix"])
+        glm = resolve_builtin_parameters("first_level_glm", proposed["n_first_level_glm"])
+        if any(design.get(key) != glm.get(key) for key in ("hrf_model", "drift_model", "drift_order")):
+            raise ValueError("Task design and GLM HRF and drift choices must agree.")
+    for node in flow["flow_atoms"]:
+        node["config"] = proposed[node["id"]]
+    return warnings
 
 
 def generate_openai_compatible_flow(
@@ -263,93 +259,81 @@ def generate_openai_compatible_flow(
     data_format: str,
     conditions: list[str],
     settings: dict[str, Any],
+    model_conditions: list[str] | None = None,
+    research_intent: str = "",
+    assumptions: list[str] | None = None,
+    user_confirmations: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Ask the external provider to produce a complete FlowGraph JSON object."""
-    api_key, base_url, model, temperature, max_tokens, timeout, provider = _provider_config(settings)
-    original_prompt = _flow_prompt(
-        scenario=scenario,
-        study_name=study_name,
-        data_format=data_format,
-        conditions=conditions,
-        model=model,
+    """Build a candidate from a trusted template and reviewed model overrides."""
+    provider, options = _provider_config(settings)
+    model = options.id
+    flow = generate_draft_flow(
+        scenario, study_name=study_name, data_format=data_format, conditions=conditions,
+        model_conditions=model_conditions,
+        model_name=model, assumptions=assumptions, user_confirmations=user_confirmations,
     )
-    payload = {
-        "model": model,
-        "messages": [
-            {
-                "role": "system",
-                "content": (
-                    "You generate strict, validation-ready fnirs-flow FlowGraph JSON. "
-                    "Return only one JSON object. Never return markdown, prose, or wrappers."
-                ),
-            },
-            {"role": "user", "content": original_prompt},
-        ],
-        "temperature": temperature,
-        "max_tokens": max_tokens,
+    library = create_builtin_library()
+    attach_common_parameter_options(library.all())
+    fields = {}
+    if data_format != "vendor_processed_hb":
+        for node in flow["flow_atoms"]:
+            if node["category"] in {"acquisition", "data_import"}:
+                continue
+            template = library.get(node["template_id"])
+            if template and (editable := parameter_context(template, node["config"])):
+                fields[node["id"]] = editable
+    context = {
+        "scenario": scenario, "data_format": data_format, "conditions": conditions,
+        "model_conditions": model_conditions or conditions,
+        "research_intent": research_intent,
+        "pipeline": [{"id": node["id"], "operation": node["operation"]} for node in flow["flow_atoms"]],
+        "editable_fields_by_atom": fields,
     }
-    body, content = _request_provider_json(
-        base_url=base_url,
-        api_key=api_key,
-        payload=payload,
-        timeout=timeout,
-    )
-    flow = _json_from_text(content)
+    messages = [
+        {"role": "system", "content": FLOW_PROMPT},
+        {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
+    ]
+    for attempt in range(2):
+        body, content = _request_provider_json(
+            endpoint=provider.endpoint, api_key=provider.api_key.get_secret_value(),
+            timeout=options.timeout_seconds, payload={
+                "model": model, "messages": messages,
+                "temperature": options.temperature if attempt == 0 else 0,
+                "max_tokens": options.max_tokens,
+            },
+        )
+        suggestion = _json_from_text(content)
+        try:
+            warnings = _flow_overrides(flow, fields, suggestion)
+            break
+        except ValueError as exc:
+            if attempt:
+                raise AIProviderError(f"The model could not produce a valid Flow suggestion. {exc}") from exc
+            messages = [*messages, {"role": "user", "content": f"Repair your response: {exc}"}]
+
     report = validate_flow(flow)
     if report.errors:
-        repair_payload = {
-            "model": model,
-            "messages": [
-                {
-                    "role": "system",
-                    "content": ("You repair fnirs-flow FlowGraph JSON. Return only the corrected JSON object."),
-                },
-                {
-                    "role": "user",
-                    "content": _repair_flow_prompt(
-                        invalid_flow=flow,
-                        errors=report.errors,
-                        original_prompt=original_prompt,
-                    ),
-                },
-            ],
-            "temperature": 0,
-            "max_tokens": max_tokens,
-        }
-        body, content = _request_provider_json(
-            base_url=base_url,
-            api_key=api_key,
-            payload=repair_payload,
-            timeout=timeout,
-        )
-        flow = _json_from_text(content)
-        report = validate_flow(flow)
-        if report.errors:
-            raise AIProviderError("Provider generated invalid FlowGraph: " + "; ".join(report.errors[:8]))
-    ai_generation = flow.get("metadata", {}).get("ai_generation", {})
-    if not isinstance(ai_generation, dict):
-        raise AIProviderError("Provider generated FlowGraph without metadata.ai_generation")
-    confirmations = ai_generation.get("requires_user_confirmation")
-    if not isinstance(confirmations, list) or not confirmations:
-        raise AIProviderError("Provider generated FlowGraph without AI confirmation items")
-    if ai_generation.get("not_used_for_execution") is not True:
-        raise AIProviderError("Provider generated FlowGraph must set not_used_for_execution=true")
-
+        raise AIProviderError("The proposed draft failed Flow validation. " + ". ".join(report.errors[:4]))
+    generation = flow["metadata"]["ai_generation"]
+    generation["assumptions"].extend(_string_list(suggestion.get("assumptions")))
+    generation["requires_user_confirmation"] = list(dict.fromkeys([
+        *generation["requires_user_confirmation"], *_string_list(suggestion.get("review_items")), *warnings,
+    ]))
     return {
         "flow": flow,
         "settings": {
             "mode": "openai-compatible",
-            "provider": provider,
-            "base_url": base_url,
+            "provider_id": provider.id,
+            "provider": provider.name or provider.id,
+            "base_url": provider.endpoint.removesuffix("/chat/completions"),
             "model": model,
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-            "timeout_seconds": timeout,
+            "temperature": options.temperature,
+            "max_tokens": options.max_tokens,
+            "timeout_seconds": options.timeout_seconds,
             "api_key_present": True,
-            "endpoint": "chat/completions",
-            "direct_import": True,
+            "endpoint": provider.endpoint,
             "provider_status": "connected",
-            "generation_source": "external_api_flow_json",
+            "generation_source": "template_with_model_overrides",
         },
         "usage": body.get("usage") if isinstance(body.get("usage"), dict) else {},
     }
@@ -368,7 +352,9 @@ def generate_openai_compatible_draft_guidance(
     The model only provides review guidance and metadata. The executable
     FlowGraph continues to be built from vetted local templates.
     """
-    api_key, base_url, model, temperature, max_tokens, timeout, provider = _provider_config(settings)
+    provider, options = _provider_config(settings)
+    api_key = provider.api_key.get_secret_value()
+    model = options.id
 
     prompt = {
         "task": "Generate cautious fNIRS analysis draft guidance.",
@@ -400,10 +386,12 @@ def generate_openai_compatible_draft_guidance(
             },
             {"role": "user", "content": json.dumps(prompt, ensure_ascii=False)},
         ],
-        "temperature": temperature,
-        "max_tokens": max_tokens,
+        "temperature": options.temperature,
+        "max_tokens": options.max_tokens,
     }
-    body, _ = _request_provider_json(base_url=base_url, api_key=api_key, payload=payload, timeout=timeout)
+    body, _ = _request_provider_json(
+        endpoint=provider.endpoint, api_key=api_key, payload=payload, timeout=options.timeout_seconds,
+    )
     content = _extract_chat_content(body)
     parsed = _json_from_text(content)
     assumptions = _string_list(parsed.get("assumptions"))
@@ -417,14 +405,15 @@ def generate_openai_compatible_draft_guidance(
         "draft_note": draft_note,
         "settings": {
             "mode": "openai-compatible",
-            "provider": provider,
-            "base_url": base_url,
+            "provider_id": provider.id,
+            "provider": provider.name or provider.id,
+            "base_url": provider.endpoint.removesuffix("/chat/completions"),
             "model": model,
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-            "timeout_seconds": timeout,
+            "temperature": options.temperature,
+            "max_tokens": options.max_tokens,
+            "timeout_seconds": options.timeout_seconds,
             "api_key_present": True,
-            "endpoint": "chat/completions",
+            "endpoint": provider.endpoint,
         },
         "usage": usage,
     }

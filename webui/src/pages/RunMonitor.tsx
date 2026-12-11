@@ -1,10 +1,12 @@
 import { Fragment, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { AlertTriangle, Boxes, CheckCircle2, ChevronDown, ChevronRight, Clock3, Copy, CopyCheck, FileJson, GitFork, Play, Radar, ShieldCheck, XCircle } from 'lucide-react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { AlertTriangle, Boxes, CheckCircle2, ChevronDown, ChevronRight, Clock3, CopyCheck, FileJson, GitFork, Play, Radar, ShieldCheck, XCircle } from 'lucide-react';
+import { CopyPathButton } from '../components/CopyPathButton';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '../store';
 import {
   selectCurrentAttempt,
+  isSuccessfulRun,
   selectExecuteInfo,
   selectProgressEvents,
   selectRuns,
@@ -13,6 +15,7 @@ import { selectImportStatus } from '../features/packages/store';
 import { selectProjectStatus } from '../features/project/projectStatus';
 import type { AtomExecutionSummary } from '../api/client';
 import { resultRows, useProjectResults } from '../features/results/useProjectResults';
+import { SelectMenu } from '../components/SelectMenu';
 
 interface ProcessedQcRow {
   fnirs_record_id?: string;
@@ -44,6 +47,7 @@ const statusIcons: Record<string, typeof Clock3> = {
 
 export function RunMonitor() {
   const navigate = useNavigate();
+  const { id: projectId } = useParams();
   const [expandedRunId, setExpandedRunId] = useState<string | null>(null);
   const [processedQcFilter, setProcessedQcFilter] = useState<'all' | 'pass' | 'fail'>('all');
   const runs = useStore(selectRuns);
@@ -52,6 +56,7 @@ export function RunMonitor() {
   const importStatus = useStore(selectImportStatus);
   const progressEvents = useStore(selectProgressEvents);
   const loading = useStore((s) => s.loading);
+  const loadingProjectHistory = useStore((s) => s.loadingProjectHistory);
   const validation = useStore((s) => s.validation);
   const dryRun = useStore((s) => s.dryRun);
   const dryRunResult = useStore((s) => s.dryRunResult);
@@ -96,15 +101,36 @@ export function RunMonitor() {
     0
   );
   const latestEvents = progressEvents.slice(-8).reverse();
+  const finished = currentAttempt?.result;
+  const attemptLabel = currentAttempt?.status === 'completed' && finished?.failed
+    ? finished.successful ? 'Partial results' : 'Failed'
+    : currentAttempt?.status;
+  const guidedAttempt = currentAttempt?.submission_scope?.startsWith('formal:');
+  const attemptActive = currentAttempt && ['queued', 'running', 'cancelling'].includes(currentAttempt.status);
+
+  if (loadingProjectHistory || project?.id !== projectId) {
+    return (
+      <div className="page run-monitor work-page">
+        <section className="page-header"><h2>Run Monitor</h2></section>
+        <p role="status">Loading saved runs…</p>
+      </div>
+    );
+  }
 
   return (
-    <div className="page run-monitor work-page">
+    <div className="page run-monitor work-page" role="region" aria-labelledby="run-monitor-title" tabIndex={0}>
       <section className="page-header">
         <div>
           <span className="page-kicker">Execution</span>
-          <h2>Run Monitor</h2>
+          <h2 id="run-monitor-title">Run Monitor</h2>
         </div>
         <div className="page-actions">
+          {project && currentAttempt && isSuccessfulRun(currentAttempt) && (
+            <Link className="ghost-button" to={`/projects/${project.id}/results${guidedAttempt
+              ? `?run_id=${encodeURIComponent(currentAttempt.attempt_id)}` : ''}`}>
+              View results
+            </Link>
+          )}
           <button
             className="ghost-button"
             onClick={dryRun}
@@ -114,7 +140,7 @@ export function RunMonitor() {
             title={!canPlanRun ? 'Dry run requires a compiled flow, bound data, and no fatal validation risks' : 'Plan project runs'}
           >
             <CopyCheck size={16} />
-            <span>{loading ? 'Running...' : 'Dry Run'}</span>
+            <span>Dry Run</span>
           </button>
           <button
             className="primary-button"
@@ -125,9 +151,9 @@ export function RunMonitor() {
             title={hasFatalRisk ? 'Cannot execute: fatal validation risks detected' : 'Execute project'}
           >
             <Play size={16} />
-            <span>{loading ? 'Executing...' : 'Execute'}</span>
+            <span>Execute</span>
           </button>
-          {currentAttempt && ['queued', 'running', 'cancelling'].includes(currentAttempt.status) && (
+          {attemptActive && (
             <button className="ghost-button" onClick={cancelExecution} disabled={currentAttempt.status === 'cancelling'} type="button">
               <XCircle size={16} />
               <span>{currentAttempt.status === 'cancelling' ? 'Cancelling...' : 'Cancel'}</span>
@@ -142,6 +168,16 @@ export function RunMonitor() {
         </div>
       </section>
 
+      {Boolean(finished?.failed) && (
+        <section className="notice-panel warning" role="status">
+          <AlertTriangle size={18} />
+          <div>
+            <strong>{finished?.failed} of {finished?.total_runs} recordings failed</strong>
+            <span>Expand a failed recording below to see the failing step and its error.</span>
+          </div>
+        </section>
+      )}
+
       {(importStatus?.imported || quarantined) && (
         <section className="notice-panel warning">
           <AlertTriangle size={18} />
@@ -154,7 +190,7 @@ export function RunMonitor() {
           {quarantinedAtoms.length > 0 && (
             <div className="quarantine-actions">
               {quarantinedAtoms.map((atomId) => (
-                <button key={atomId} onClick={() => trustAtom(atomId)} disabled={loading}>
+                <button key={atomId} type="button" className="ghost-button compact" onClick={() => trustAtom(atomId)} disabled={loading}>
                   <ShieldCheck size={14} />
                   Trust {atomId}
                 </button>
@@ -177,9 +213,13 @@ export function RunMonitor() {
               <div className="processed-hb-details">
                 <div className="processed-hb-filter-row">
                   <label htmlFor="processed-qc-filter">QC status</label>
-                  <select id="processed-qc-filter" value={processedQcFilter} onChange={(event) => setProcessedQcFilter(event.target.value as typeof processedQcFilter)}>
-                    <option value="all">All</option><option value="pass">Pass</option><option value="fail">Fail</option>
-                  </select>
+                  <SelectMenu
+                    id="processed-qc-filter"
+                    aria-label="QC status"
+                    value={processedQcFilter}
+                    onChange={(value) => setProcessedQcFilter(value as typeof processedQcFilter)}
+                    options={[{ value: 'all', label: 'All' }, { value: 'pass', label: 'Pass' }, { value: 'fail', label: 'Fail' }]}
+                  />
                 </div>
                 <div className="metadata-table-scroll">
                   <table className="runs-table processed-qc-table">
@@ -208,7 +248,7 @@ export function RunMonitor() {
         <Metric icon={Boxes} label="Runs" value={runs.length} />
         <Metric icon={CheckCircle2} label="Completed" value={completed} />
         <Metric icon={XCircle} label="Failed" value={failed} />
-        <Metric icon={FileJson} label="Derivative files" value={artifacts} />
+        <Metric icon={FileJson} label="Artifacts" value={artifacts} />
       </section>
 
       <section className="run-grid">
@@ -216,7 +256,7 @@ export function RunMonitor() {
           <div className="panel-heading">
             <h3>Runs</h3>
             {currentAttempt
-              ? <span>Attempt {currentAttempt.attempt_id} · {currentAttempt.status}</span>
+              ? <span>{guidedAttempt ? 'Guided formal run' : 'Attempt'} {currentAttempt.attempt_id} · {attemptLabel}</span>
               : executeInfo && <span>Attempt {executeInfo.attempt_id}</span>}
           </div>
           {runs.length > 0 ? (
@@ -254,7 +294,7 @@ export function RunMonitor() {
                         <td>
                           {run.atom_results && run.atom_results.length > 0 ? (
                             <button
-                              className="atom-count-button"
+                              className="ghost-button compact"
                               onClick={() => setExpandedRunId(isExpanded ? null : runKey)}
                               aria-expanded={isExpanded}
                               aria-label={`Show atom details for ${run.run_id || runKey}`}
@@ -298,14 +338,20 @@ export function RunMonitor() {
           ) : (
             <div className="empty-state compact">
               <div className="run-empty-guide">
-                <strong>No runs yet.</strong>
-                <span>{canPlanRun ? 'Use Dry Run to preview planned subject/session runs.' : 'Complete the readiness checks before planning execution.'}</span>
-                <div className="readiness-checklist compact-list">
-                  <CheckItem done={projectStatus.compiled} label="Compiled plan" />
-                  <CheckItem done={projectStatus.dataDiscovered} label="Bound data" />
-                  <CheckItem done={!hasFatalRisk} label="No fatal validation risks" />
-                  <CheckItem done={!quarantined} label="No quarantined atoms" />
-                </div>
+                {attemptActive ? (
+                  <p role="status">Preparing recording results for this run…</p>
+                ) : (
+                  <>
+                    <strong>No runs yet.</strong>
+                    <span>{canPlanRun ? 'Use Dry Run to preview planned subject/session runs.' : 'Complete the readiness checks before planning execution.'}</span>
+                    <div className="readiness-checklist compact-list">
+                      <CheckItem done={projectStatus.compiled} label="Compiled plan" />
+                      <CheckItem done={projectStatus.dataDiscovered} label="Bound data" />
+                      <CheckItem done={!hasFatalRisk} label="No fatal validation risks" />
+                      <CheckItem done={!quarantined} label="No quarantined atoms" />
+                    </div>
+                  </>
+                )}
               </div>
             </div>
           )}
@@ -324,7 +370,7 @@ export function RunMonitor() {
           )}
 
           <div className="summary-block">
-            <h3>Progress Stream</h3>
+            <h3>{attemptActive || latestEvents.length ? 'Progress stream' : finished ? 'Saved run details' : 'Run progress'}</h3>
             {latestEvents.length > 0 ? (
               <div className="event-list">
                 {latestEvents.map((event, index) => (
@@ -339,7 +385,7 @@ export function RunMonitor() {
                 ))}
               </div>
             ) : (
-              <p className="muted">No progress events yet.</p>
+              <p className="muted">{finished ? 'Expand a recording to inspect its saved steps and outputs.' : 'Live events appear here during execution.'}</p>
             )}
           </div>
         </aside>
@@ -412,13 +458,7 @@ function AtomResultDetails({
                 <code title="Portable project URI">{artifact.uri || artifact.path}</code>
                 {artifact.resolved_path && <code title="Resolved local path">{artifact.resolved_path}</code>}
               </div>
-              <button
-                className="ghost-button small"
-                onClick={() => navigator.clipboard.writeText(artifact.uri || artifact.path)}
-                title="Copy portable URI"
-              >
-                <Copy size={14} />
-              </button>
+              <CopyPathButton path={artifact.uri || artifact.path} />
             </div>
           ))}
         </div>

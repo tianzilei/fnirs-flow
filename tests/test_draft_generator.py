@@ -33,7 +33,7 @@ class TestDraftGenerator:
         assert all(node["readiness_status"] != "not_configured" for node in flow["flow_atoms"])
 
     def test_dataset_discovery_draft_config_has_no_source_kind(self):
-        flow = generate_draft_flow("task", data_format="bids_nirs")
+        flow = generate_draft_flow("task", data_format="bids-snirf")
         dataset_node = next(node for node in flow["flow_atoms"] if node["template_id"] == "dataset_discovery")
         assert dataset_node["config"] == {"dataset_id": ""}
 
@@ -101,9 +101,9 @@ class TestDraftGenerator:
                 assert atom["readiness_status"] == "needs_attention"
 
     def test_assumptions_include_format_and_conditions(self):
-        flow = generate_draft_flow("task", data_format="nirx", conditions=["left", "right"])
+        flow = generate_draft_flow("task", data_format="bids-snirf", conditions=["left", "right"])
         assumptions = flow["metadata"]["ai_generation"]["assumptions"]
-        assert any("nirx" in a for a in assumptions)
+        assert any("bids-snirf" in a for a in assumptions)
         assert any("left" in a and "right" in a for a in assumptions)
 
     def test_confirmations_for_high_impact_atoms(self):

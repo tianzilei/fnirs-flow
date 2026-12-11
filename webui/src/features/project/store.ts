@@ -35,6 +35,7 @@ export function createProjectActions(set: StoreSet, get: StoreGet) {
             validation: null, compileResult: null, dryRunResult: null,
             discoverResult: null, participantTableResult: null, runs: [], executeInfo: null, currentAttempt: null,
             importStatus: null, readiness: null, progressEvents: [], exportResult: null, snapshot: null, loading: false,
+            loadingProjectHistory: false,
           }));
         } else {
           set((state) => ({
@@ -55,20 +56,21 @@ export function createProjectActions(set: StoreSet, get: StoreGet) {
     selectProject: async (project: Project): Promise<void> => {
       const selectionCurrent = scope.select();
       set({
-        project, flow: {}, flowVersion: null, flowConflict: false, loading: true, dryRunResult: null,
+        project, flow: {}, flowVersion: null, flowConflict: false, loading: true, loadingProjectHistory: true, dryRunResult: null,
         validation: null, compileResult: null, discoverResult: null, participantTableResult: null,
         runs: [], executeInfo: null, currentAttempt: null, importStatus: null, readiness: null,
         progressEvents: [], exportResult: null, snapshot: null, error: null,
       });
-      const loadRequest = scope.begin('project-load');
+      const loadRequest = scope.begin('project-load', false);
+      const draftRequest = scope.begin('project-flow-load');
       const isCurrentSelection = () => selectionCurrent() && loadRequest.isCurrent();
       try {
         const { flow, version } = await api.getFlowState(project.id);
         if (!isCurrentSelection()) return;
-        set({ flow: normalizeFlowPayload(flow), flowVersion: version });
+        if (draftRequest.isCurrent()) set({ flow: normalizeFlowPayload(flow), flowVersion: version });
       } catch {
         if (!isCurrentSelection()) return;
-        set({ flow: {} });
+        if (draftRequest.isCurrent()) set({ flow: {} });
       }
       try {
         const importStatus = await api.getImportStatus(project.id);
@@ -79,15 +81,15 @@ export function createProjectActions(set: StoreSet, get: StoreGet) {
       try {
         const readiness = await api.getProjectStatus(project.id);
         if (!isCurrentSelection()) return;
-        set({ readiness });
-        if (readiness.compiled) {
+        if (draftRequest.isCurrent()) set({ readiness });
+        if (readiness.compiled && draftRequest.isCurrent()) {
           try {
             const compileResult = await api.getCompileResult(project.id);
             if (!isCurrentSelection()) return;
-            set({ compileResult });
+            if (draftRequest.isCurrent()) set({ compileResult });
           } catch {
             if (!isCurrentSelection()) return;
-            set({ compileResult: null });
+            if (draftRequest.isCurrent()) set({ compileResult: null });
           }
         }
         if (readiness.data_discovered) {
@@ -107,7 +109,7 @@ export function createProjectActions(set: StoreSet, get: StoreGet) {
       try {
         await restoreExecutionAttempt(project.id, set, isCurrentSelection);
       } catch { /* older servers may not expose attempts */ }
-      if (isCurrentSelection()) set({ loading: false });
+      if (isCurrentSelection()) set({ loading: false, loadingProjectHistory: false });
     },
 
     refreshStatus: async (): Promise<void> => {

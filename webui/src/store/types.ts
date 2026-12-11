@@ -78,6 +78,7 @@ export interface StoreState {
   exportResult: ExportResult | null;
   snapshot: Snapshot | null;
   loading: boolean;
+  loadingProjectHistory: boolean;
   error: ErrorInfo | null;
   healthStatus: { status: string; version: string } | null;
   projectStatus: () => {
@@ -93,7 +94,7 @@ export interface StoreState {
   loadProjects: () => Promise<void>;
   createProject: (name: string, description: string, dataRoot?: string) => Promise<Project>;
   selectProject: (project: Project) => Promise<void>;
-  setFlow: (flow: Record<string, unknown>) => void;
+  setFlow: (flow: Record<string, unknown>, presentationOnly?: boolean) => void;
   saveFlow: () => Promise<void>;
   reloadFlow: () => Promise<void>;
   validate: () => Promise<void>;

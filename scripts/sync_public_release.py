@@ -78,6 +78,7 @@ PUBLIC_RUNTIME_DIRS = [
 PUBLIC_DOC_FILES = [
     "docs/README.md",
     "docs/specs/fnirs_flow_public_api.md",
+    "docs/specs/fnirs_flow_harness.md",
     "docs/specs/method_atom_parameter_ui_contract.md",
     "docs/specs/package_profile_spec.md",
     "docs/specs/mvp_task_glm_acceptance_checklist.md",
@@ -220,26 +221,19 @@ FORBIDDEN_DOMAIN_TERMS = (
 
 PUBLIC_RELEASE_README = """# Public Release Tree
 
-This directory was generated from the private working repository by
-`scripts/sync_public_release.py`.
+This tree contains the public fnirs-flow distribution. The
+[release manifest](PUBLIC_RELEASE_MANIFEST.json) records the size and SHA-256
+digest of every allowlisted file.
 
-It contains only the code-oriented public release whitelist for the
-submission/public repository:
+The distribution includes the Python package and CLI, public schemas and demo
+configs, WebUI source and bundled runtime, public tests, release tools, and
+license notices. Local datasets, generated analysis outputs, caches,
+manuscript drafts, literature worktables, and reference checkouts are
+excluded.
 
-- Python packages and CLI
-- JSON schemas and demo configs
-- tests
-- WebUI source and package metadata
-- local Playwright runner and browser test specifications
-- prebuilt WebUI runtime assets used by the Python package
-- selected public docs/specs
-- release validation tools
-- license and third-party notice files
-
-It intentionally excludes manuscript drafts, literature extraction materials,
-sample data, generated outputs, reference repositories, caches, and local
-platform metadata. The submission manuscript package is handled separately and
-is not copied by this script.
+Start with the [quick start](README.md) or the [documentation index](docs/README.md).
+The [public sync specification](PUBLIC_SYNC_SPEC.md) describes how to produce
+and verify this distribution.
 """
 
 PUBLIC_RELEASE_MANIFEST = "PUBLIC_RELEASE_MANIFEST.json"

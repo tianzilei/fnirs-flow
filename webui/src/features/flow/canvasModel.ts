@@ -19,4 +19,4 @@ export function syncCanvasFlow(
 }
 
 export const shouldSyncNodeChanges = (changes: NodeChange[]) =>
-  changes.some((change) => ['position', 'remove'].includes(change.type));
+  changes.some((change) => change.type === 'remove' || (change.type === 'position' && Boolean(change.position)));

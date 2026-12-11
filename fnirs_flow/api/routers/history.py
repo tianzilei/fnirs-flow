@@ -5,12 +5,25 @@ from __future__ import annotations
 from typing import Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException
+from starlette.concurrency import run_in_threadpool
 
 from fnirs_flow.api.error_responses import api_error
-from fnirs_flow.api.models import CheckoutResponse, CommitIdResponse, DesignHistoryStatus, HistoryMigrationReport
+from fnirs_flow.api.models import (
+    CheckoutResponse,
+    CommitIdResponse,
+    DesignBranchRename,
+    DesignHistoryStatus,
+    HistoryMigrationReport,
+)
 from fnirs_flow.api.router_dependencies import bind_router_context, current_store
 from fnirs_flow.application.errors import ProjectReadOnlyError
-from fnirs_flow.history.errors import BranchNotFound, CommitNotFound, HistoryNotInitialized
+from fnirs_flow.history.errors import (
+    BranchAlreadyExists,
+    BranchNameInvalid,
+    BranchNotFound,
+    CommitNotFound,
+    HistoryNotInitialized,
+)
 from fnirs_flow.history.models import BranchInfo, CommitLogEntry, DesignCommit, DiffResult
 
 router = APIRouter(dependencies=[Depends(bind_router_context)])
@@ -105,8 +118,6 @@ async def design_diff_endpoint(project_id: str, from_commit: str = "", to_commit
 
 @router.post("/api/projects/{project_id}/history/branches", response_model=BranchInfo)
 async def create_design_branch_endpoint(project_id: str, body: dict[str, Any]) -> Any:
-    from fnirs_flow.history.errors import BranchAlreadyExists, BranchNameInvalid
-
     try:
         return _store().create_design_branch(project_id, body.get("name", ""), body.get("from_commit_id"))
     except BranchNameInvalid as exc:
@@ -129,10 +140,23 @@ async def create_design_branch_endpoint(project_id: str, body: dict[str, Any]) -
         ) from exc
 
 
-@router.delete("/api/projects/{project_id}/history/branches/{name}")
-async def delete_design_branch_endpoint(project_id: str, name: str) -> dict[str, str]:
-    from fnirs_flow.history.errors import BranchNotFound
+@router.patch("/api/projects/{project_id}/history/branches", response_model=BranchInfo)
+async def rename_design_branch_endpoint(project_id: str, body: DesignBranchRename) -> Any:
+    store = _store()
+    if not store.project_exists(project_id):
+        raise HTTPException(status_code=404, detail="Project not found")
+    try:
+        return await run_in_threadpool(store.rename_design_branch, project_id, body.name, body.new_name)
+    except BranchNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except BranchNameInvalid as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (BranchAlreadyExists, HistoryNotInitialized) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
+
+@router.delete("/api/projects/{project_id}/history/branches/{name:path}")
+async def delete_design_branch_endpoint(project_id: str, name: str) -> dict[str, str]:
     try:
         _store().delete_design_branch(project_id, name)
     except BranchNotFound as exc:

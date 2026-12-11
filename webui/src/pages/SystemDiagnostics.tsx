@@ -27,20 +27,20 @@ export function SystemDiagnostics() {
     <div className="page system-diagnostics work-page">
       <section className="page-header">
         <div>
-          <span className="page-kicker">System</span>
-          <h2>Diagnostics</h2>
+          <h2>System</h2>
+          <p>Connection, version and execution backend diagnostics.</p>
         </div>
       </section>
 
       <section className="diagnostics-grid">
         <div className={`diagnostic-card ${isHealthy ? 'healthy' : 'unhealthy'}`}>
-          <div className="diagnostic-icon">
-            {isHealthy ? <CheckCircle2 size={24} /> : <XCircle size={24} />}
+          <div className="diagnostic-icon" aria-hidden="true">
+            {loading ? <Server size={24} /> : isHealthy ? <CheckCircle2 size={24} /> : <XCircle size={24} />}
           </div>
           <div className="diagnostic-body">
             <h3>Backend API</h3>
-            <span className="diagnostic-status">
-              {loading ? 'Checking...' : isHealthy ? 'Connected' : 'Unavailable'}
+            <span className="diagnostic-status" role="status">
+              {loading ? 'Checking…' : isHealthy ? 'Connected' : 'Unavailable'}
             </span>
             {health?.version && <span className="diagnostic-detail">Version: {health.version}</span>}
             {error && <span className="diagnostic-error">{error}</span>}
@@ -48,13 +48,13 @@ export function SystemDiagnostics() {
         </div>
 
         <div className="diagnostic-card">
-          <div className="diagnostic-icon">
-            {health ? <Wifi size={24} /> : <WifiOff size={24} />}
+          <div className="diagnostic-icon" aria-hidden="true">
+            {loading || health ? <Wifi size={24} /> : <WifiOff size={24} />}
           </div>
           <div className="diagnostic-body">
             <h3>Connection</h3>
             <span className="diagnostic-status">
-              {health ? 'SSE endpoint reachable' : 'No connection'}
+              {loading ? 'Checking…' : health ? 'API responded' : 'No connection'}
             </span>
             <span className="diagnostic-detail">API Base: /api</span>
           </div>

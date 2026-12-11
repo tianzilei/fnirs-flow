@@ -63,11 +63,15 @@ def test_lineage_supports_limit_and_offset(tmp_path: Path):
 
 
 @pytest.fixture
-def evidence_client(tmp_path, monkeypatch):
+def evidence_client(tmp_path):
     projects = ProjectStore(tmp_path)
-    monkeypatch.setattr(app.state, "store_provider", lambda: projects)
-    with TestClient(app) as client:
-        yield client, tmp_path / "automated_evidence"
+    original = app.state.store_provider
+    app.state.store_provider = lambda: projects
+    try:
+        with TestClient(app) as client:
+            yield client, tmp_path / "automated_evidence"
+    finally:
+        app.state.store_provider = original
 
 
 def _write_source(source_id, version):

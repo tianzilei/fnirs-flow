@@ -31,9 +31,9 @@ from fnirs_flow.execution.operation_contracts import (
 )
 from fnirs_flow.execution.operation_dispatcher import OperationDispatcher
 from fnirs_flow.execution.operations import OperationRegistry
-from fnirs_flow.execution.preprocessing_cache import OPERATIONS as CACHE_OPERATIONS
-from fnirs_flow.execution.preprocessing_cache import CacheStep, SourceFingerprint
 from fnirs_flow.flow.operation_parameters import resolve_builtin_parameters
+from fnirs_flow.infrastructure.preprocessing_cache import OPERATIONS as CACHE_OPERATIONS
+from fnirs_flow.infrastructure.preprocessing_cache import CacheStep, SourceFingerprint
 from fnirs_flow.settings import Settings
 
 logger = logging.getLogger(__name__)

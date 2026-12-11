@@ -183,10 +183,10 @@ def execute_task_preview(
     with TemporaryDirectory(prefix="fnirs-preview-input-") as temp:
         # Freeze the inputs under the project lock without redirecting any
         # formal readers/writers to a preview staging directory.
-        registry = get_lock_registry(lock_dir=store._base_dir / ".locks")
+        registry = get_lock_registry(lock_dir=store.lock_dir)
         holder, cross_lock = registry.acquire_write(project_id, operation="prepare_guided_preview")
         try:
-            with store._lock:
+            with store.locked():
                 if cancel_check():
                     raise ExecutionCancelledError("Preview cancelled")
                 if confirmation_id:
@@ -194,7 +194,7 @@ def execute_task_preview(
 
                     check_confirmation(store, project_id, confirmation_id)
                     scope = prepare_task_preview(store, project_id, scope.record_id)
-                elif store._bundles.read_current_revision(project_id) != scope.revision:
+                elif store.read_current_revision(project_id) != scope.revision:
                     raise ValueError("The project changed while waiting. Check the task and run it again.")
                 current = prepare_task_preview(store, project_id, scope.record_id)
                 if current != scope:

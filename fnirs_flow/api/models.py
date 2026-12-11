@@ -8,5 +8,10 @@ from fnirs_flow.application.models import *  # noqa: F403
 __all__ = [
     name
     for name, value in globals().items()
-    if isinstance(value, type) and getattr(value, "__module__", "") == "fnirs_flow.application.models"
+    if isinstance(value, type)
+    and value.__module__ in {
+        "fnirs_flow.application.models",
+        "fnirs_flow.domain.ai_models",
+        "fnirs_flow.domain.project_models",
+    }
 ]

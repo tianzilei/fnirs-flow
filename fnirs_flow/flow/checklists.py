@@ -7,7 +7,7 @@ from typing import Any
 
 from fnirs_flow.flow.empty_markers import is_empty_marker_atom
 from fnirs_flow.flow.models import FlowGraph
-from fnirs_flow.validation.models import RiskItem
+from fnirs_flow.reporting.readiness import RiskItem
 
 OPERATION_ALIASES: dict[str, tuple[str, ...]] = {
     "build_design_matrix": ("design_matrix", "study_design"),

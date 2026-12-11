@@ -41,10 +41,9 @@ from fnirs_flow.adapters.mne_nirs_preprocessing import (
     temporal_derivative_distribution_repair,
     wavelet_motion_correction,
 )
-from fnirs_flow.execution.artifacts import ArtifactRecord, ArtifactStore
-from fnirs_flow.execution.preprocessing_cache import cached_signal
-from fnirs_flow.execution.provenance import ProvenanceRecord
+from fnirs_flow.domain.artifacts import ArtifactRecord, ArtifactStore, ProvenanceRecord
 from fnirs_flow.flow.operation_parameters import SHORT_CHANNEL_METHODS
+from fnirs_flow.infrastructure.preprocessing_cache import cached_signal
 
 
 def _copy_raw_with_data(raw: Any, new_data: np.ndarray) -> Any:

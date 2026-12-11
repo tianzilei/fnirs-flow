@@ -190,6 +190,22 @@ class HistoryService:
         del state.refs.heads[name]
         self._store.save_state(state)
 
+    def rename_branch(self, name: str, new_name: str) -> BranchInfo:
+        """Move a branch ref while preserving its tip and active checkout."""
+        state = self._require_initialized()
+        if name not in state.refs.heads:
+            raise BranchNotFound(f"Branch not found: {name}")
+        validate_branch_name(new_name)
+        if new_name in state.refs.heads:
+            raise BranchAlreadyExists(f"Branch already exists: {new_name}")
+        commit_id = state.refs.heads.pop(name)
+        state.refs.heads[new_name] = commit_id
+        is_current = state.head.branch == name
+        if is_current:
+            state.head.branch = new_name
+        self._store.save_state(state)
+        return BranchInfo(name=new_name, commit_id=commit_id, is_current=is_current)
+
     def list_branches(self) -> list[BranchInfo]:
         """List all branches."""
         state = self._require_initialized()

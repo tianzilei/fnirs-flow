@@ -139,11 +139,30 @@ def detect_delimiter(path: Path, *, encoding: str = "utf-8-sig", requested: str 
         return "\t"
     if path.suffix.lower() == ".csv":
         return ","
-    sample = path.read_text(encoding=encoding, errors="replace")[:4096]
+    with path.open(encoding=encoding, errors="replace") as stream:
+        sample = stream.read(4096)
     try:
         return csv.Sniffer().sniff(sample, delimiters=",\t;").delimiter
     except csv.Error:
         return "\t" if "\t" in sample else ","
+
+
+def read_participant_table_columns(path: Path) -> list[str]:
+    """Read the header using the same defaults as participant import."""
+    if path.suffix.lower() not in ALLOWED_PARTICIPANT_TABLE_SUFFIXES:
+        raise ValueError("Participant tables must be CSV, TSV, or TXT")
+    if path.stat().st_size > MAX_PARTICIPANT_TABLE_BYTES:
+        raise ValueError("Participant table exceeds the import size limit")
+    with path.open(newline="", encoding="utf-8-sig") as stream:
+        columns = next(csv.reader(stream, delimiter=detect_delimiter(path)), [])
+    if not columns or len(columns) > MAX_PARTICIPANT_TABLE_COLUMNS or any(
+        not name.strip() or len(name) > 256 or any(ord(char) < 32 for char in name)
+        for name in columns
+    ):
+        raise ValueError("The table needs a header with valid column names")
+    if len(set(columns)) != len(columns):
+        raise ValueError("The table header has duplicate column names")
+    return columns
 
 
 def _coerce_cell(value: str) -> Any:

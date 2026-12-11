@@ -5,10 +5,11 @@ from __future__ import annotations
 import logging
 import os
 import string
+import sys
 from pathlib import Path
 from typing import Any, cast
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from starlette.concurrency import run_in_threadpool
 
 from fnirs_flow.api.error_responses import api_error
@@ -62,13 +63,15 @@ def _service() -> Any:
     return current_service()
 
 
-def _local_folder_roots() -> list[Path]:
-    roots: list[Path] = []
+def _local_folder_roots(configured: tuple[Path, ...]) -> list[Path]:
+    roots = list(configured)
     if os.name == "nt":
         for letter in string.ascii_uppercase:
             drive = Path(f"{letter}:/")
             if drive.exists():
                 roots.append(drive)
+    elif sys.platform == "darwin":
+        roots.append(Path("/Volumes"))
     roots.extend([Path.home(), Path.cwd()])
     unique: list[Path] = []
     seen: set[str] = set()
@@ -94,26 +97,36 @@ def _folder_entry(path: Path) -> dict[str, Any]:
 
 @router.get("/api/local-folders", response_model=LocalFolderList)
 async def list_local_folders(
+    request: Request,
     path: str = Query("", description="Absolute local folder path to browse"),
+    check_only: bool = Query(False, description="Check the folder without listing its contents"),
 ) -> dict[str, Any]:
     try:
         if not path.strip():
             current = ""
             parent = ""
-            folders = [_folder_entry(root) for root in _local_folder_roots()]
+            folders = [_folder_entry(root) for root in _local_folder_roots(request.app.state.settings.allowed_path_roots)]
         else:
-            current_path = Path(path).expanduser().resolve()
-            if not current_path.is_dir():
-                raise HTTPException(status_code=422, detail="Folder does not exist or is not a directory")
+            expanded = Path(path.strip()).expanduser()
+            if not expanded.is_absolute():
+                raise HTTPException(status_code=422, detail="Enter an absolute folder path")
+            current_path = expanded.resolve(strict=True)
             current = str(current_path)
             parent = str(current_path.parent) if current_path.parent != current_path else ""
-            folders = [
-                _folder_entry(child)
-                for child in sorted(current_path.iterdir(), key=lambda item: item.name.lower())
-                if child.is_dir() and not child.name.startswith(".")
-            ]
+            if check_only:
+                with os.scandir(current_path):
+                    pass
+                folders = []
+            else:
+                folders = [
+                    _folder_entry(child)
+                    for child in sorted(current_path.iterdir(), key=lambda item: item.name.lower())
+                    if child.is_dir() and not child.name.startswith(".")
+                ]
     except PermissionError as exc:
-        raise HTTPException(status_code=403, detail="Permission denied while listing this folder") from exc
+        raise HTTPException(status_code=403, detail="The server cannot read this folder. Check its permissions or choose another folder.") from exc
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        raise HTTPException(status_code=422, detail="Folder does not exist or is not a directory") from exc
     except OSError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"current": current, "parent": parent, "folders": folders}

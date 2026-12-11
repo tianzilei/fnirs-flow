@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from fnirs_flow.application.errors import ProjectLockTimeoutError
+from fnirs_flow.domain.errors import ProjectLockTimeoutError
 
 logger = logging.getLogger(__name__)
 
