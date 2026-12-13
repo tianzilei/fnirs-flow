@@ -383,9 +383,12 @@
             "input_summary": { "type": "string" },
             "assumptions": { "type": "array", "items": { "type": "string" } },
             "requires_user_confirmation": { "type": "array", "items": { "type": "string" } },
+            "parameter_review_items": { "type": ["array", "null"], "items": { "type": "string" } },
             "confirmed_parameters": { "type": "array", "items": { "type": "string" } },
             "confirmed_by": { "type": "string" },
             "confirmed_at": { "type": "string" },
+            "base_flow_version": { "type": ["string", "null"] },
+            "confirmed_flow_sha256": { "type": ["string", "null"], "pattern": "^[a-f0-9]{64}$" },
             "not_used_for_execution": { "type": "boolean", "default": true }
           }
         },

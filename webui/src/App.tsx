@@ -42,7 +42,7 @@ const SystemDiagnostics = lazy(() => import('./pages/SystemDiagnostics').then(
 export default function App() {
   return (
     <BrowserRouter>
-      <Suspense fallback={<div className="loading-state">Loading...</div>}>
+      <Suspense fallback={<div className="loading-state">Loading…</div>}>
         <Routes>
           <Route element={<AppShell />}>
             <Route index element={<Navigate to="/projects" replace />} />

@@ -122,6 +122,17 @@ class SolverContract(BaseModel):
     confirmatory: bool = False
 
 
+def _normalize_confirmation_numbers(value: Any) -> Any:
+    """Keep a browser JSON round-trip from changing the digest of integral numbers."""
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, dict):
+        return {key: _normalize_confirmation_numbers(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_normalize_confirmation_numbers(item) for item in value]
+    return value
+
+
 class FlowGraph(BaseModel):
     schema_version: str = "0.1.0"
     flow_id: str = ""
@@ -135,6 +146,40 @@ class FlowGraph(BaseModel):
     data_semantics: DataSemantics = Field(default_factory=DataSemantics)
     solver: SolverContract = Field(default_factory=SolverContract)
     processed_hb: dict[str, Any] = Field(default_factory=dict)
+
+    def ai_confirmation_digest(self) -> str:
+        """Hash the reviewed graph and confirmation scope independently of layout and audit data."""
+        from fnirs_flow.flow.canonical_json import canonical_json_sha256
+        from fnirs_flow.flow.operation_parameters import resolve_builtin_parameters
+
+        payload = self.model_dump(
+            mode="json",
+            exclude={
+                "name": True,
+                "description": True,
+                "metadata": {
+                    "created_at": True,
+                    "modified_at": True,
+                    "author": True,
+                    "tags": True,
+                    "ai_generation": True,
+                    # The editor infers this navigation context when the canvas opens.
+                    "checklist": {"scenario_id", "updated_at", "recommendation_source"},
+                },
+                "flow_atoms": {"__all__": {"position", "readiness_status", "execution_status"}},
+            },
+        )
+        for atom in payload["flow_atoms"]:
+            atom["required_capabilities"].sort()
+            if atom["backend_binding"] is not None:
+                atom["backend_binding"]["required_capabilities"].sort()
+            operation = str(atom["operation"] or atom["config"].get("operation", atom["atom_type"]))
+            atom["resolved_parameters"] = resolve_builtin_parameters(operation, atom["config"])
+        payload["requires_user_confirmation"] = sorted(set(
+            self.metadata.ai_generation.requires_user_confirmation if self.metadata.ai_generation else ()
+        ))
+        return canonical_json_sha256(_normalize_confirmation_numbers(payload))
+
     @property
     def nodes(self) -> list[FlowAtom]:
         """Deprecated read-only alias for source compatibility."""

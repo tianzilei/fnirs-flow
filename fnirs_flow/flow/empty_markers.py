@@ -111,6 +111,8 @@ def create_empty_marker_atom(spec: EmptyMarkerSpec, index: int = 0) -> dict[str,
 def normalize_empty_markers(flow: dict[str, Any]) -> dict[str, Any]:
     """Add missing empty marker atoms when allow_empty_edges is enabled."""
     policy = _order_policy(flow)
+    if not isinstance(flow.get("flow_atoms", flow.get("nodes", [])), list):
+        return flow  # Leave malformed containers intact for schema validation.
     if policy.get("allow_empty_edges") is not True:
         return flow
 

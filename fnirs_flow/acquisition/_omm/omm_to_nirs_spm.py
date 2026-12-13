@@ -50,6 +50,11 @@ MARKER_FLAG_BIT = 0x40
 ZERO_FLAG = 10
 
 
+def task_flags(flags: np.ndarray) -> np.ndarray:
+    """Use the same marker bit for events and both NIRS-SPM writers."""
+    return np.asarray((flags.astype(int) & MARKER_FLAG_BIT) != 0)
+
+
 def supported_record_flag(flag: int) -> bool:
     """Accept idle, single zero-reset and task/event-marker records.
 
@@ -281,7 +286,7 @@ def convert_omm(path: str | Path) -> ConversionResult:
     reset_mask = np.isin(records["flag"], [ZERO_FLAG, 2])
     hb, invalid = intensity_to_hb(records["adc"], coefficients, reset_mask)
     time = vendor_round(records["time"], 3)
-    task = ((records["flag"].astype(int) & MARKER_FLAG_BIT) != 0).astype("f8")
+    task = task_flags(records["flag"]).astype("f8")
     zero_reset = records["flag"] == 10
     numeric = np.column_stack((time, task, np.zeros((len(time), 2)), hb.reshape(len(time), -1)))
     nirs_data = {

@@ -298,3 +298,62 @@ class TestCompiler:
         assert dag["participants"].execution_scope == "group"
         assert dag["design"].execution_scope == "group"
         assert result.plan["execution"]["scopes"]["group"] == ["participants", "design"]
+
+
+def test_capability_hashes_across_interpreters(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    from fnirs_flow.flow.canonical_json import canonical_json_sha256
+
+    script = """
+import json, sys
+from pathlib import Path
+from fnirs_flow.compiler.compiler import compile_flow
+from fnirs_flow.flow.schemas import flow_to_dict, load_flow_from_dict
+data = json.loads(Path("configs/demo_task_glm_real.json").read_text())
+caps = ["write", "analysis", "report", "read"]
+data["nodes"][0]["required_capabilities"] = caps
+data["nodes"][1]["backend_binding"] = {"backend_id": "mne_nirs", "required_capabilities": caps}
+serialized = flow_to_dict(load_flow_from_dict(data))
+json.dumps(serialized)
+result = compile_flow(data, Path(sys.argv[1]))
+print(result.flow_hash)
+"""
+    hashes = []
+    for seed in ("1", "2", "3"):
+        output = tmp_path / seed
+        digest = subprocess.check_output(
+            [sys.executable, "-c", script, str(output)], text=True,
+            cwd=Path(__file__).parents[1], env=dict(os.environ, PYTHONHASHSEED=seed),
+        ).strip()
+        folder = output / "compiled"
+        manifest = json.loads((folder / "reproducibility_manifest.json").read_text())
+        hashes.append(manifest["canonical_json_sha256"])
+        assert manifest["environment"]["pydantic"]
+        assert manifest["flow_hash"] == hashes[-1]["flow.json"] == digest
+        for name in ("flow.json", "plan.json", "execution_dag.json"):
+            assert canonical_json_sha256(json.loads((folder / name).read_text())) == hashes[-1][name]
+    assert hashes[0] == hashes[1] == hashes[2]
+
+
+@pytest.mark.parametrize("directory", ["compiled", "."])
+def test_dry_run_identifies_actual_dag(tmp_path, directory):
+    from hashlib import sha256
+
+    from fnirs_flow.execution.engine import dry_run
+
+    plan = tmp_path / "alternate"
+    dag = plan / directory / "execution_dag.json"
+    dag.parent.mkdir(parents=True)
+    dag.write_text('{"atoms": [], "execution_layers": []}')
+    dry_run(plan, outdir=tmp_path)
+    reports = tmp_path / "derivatives/reports"
+    data = json.loads((reports / "run_report.json").read_text())
+    md = (reports / "run_report.md").read_text()
+    digest = sha256(dag.read_bytes()).hexdigest()
+    assert data["summary"]["dag_relative_path"] == dag.relative_to(plan).as_posix()
+    assert data["summary"]["dag_sha256"] == digest and digest in md
+    assert str(tmp_path) not in md + json.dumps(data)
+    assert data["plan_dir"] == ("project://outputs" if directory == "." else "project://outputs/compiled")

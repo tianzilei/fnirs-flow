@@ -70,9 +70,11 @@ def project_capacity_error(exc: ProjectBundleCapacityError, stage: str) -> HTTPE
 
 def _is_task_request(request: Request) -> bool:
     parts = request.url.path.split("/")
-    return len(parts) > 4 and parts[1:3] == ["api", "projects"] and parts[4] in {
-        "guided-task", "attempts", "export-package",
-    }
+    return parts[1:3] == ["api", "guided-task"] or (
+        len(parts) > 4 and parts[1:3] == ["api", "projects"] and parts[4] in {
+            "guided-task", "attempts", "export-package",
+        }
+    )
 
 
 async def task_http_error_handler(request: Request, error: Exception) -> Response:

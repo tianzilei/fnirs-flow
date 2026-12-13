@@ -1,4 +1,4 @@
-"""Package exporter: creates .fnirsflow.zip packages with multiple profiles."""
+"""Create a .fnirsflow.zip package for reproduction, review and submission."""
 
 from __future__ import annotations
 
@@ -16,16 +16,28 @@ from tempfile import TemporaryDirectory
 from typing import Any, Protocol, TextIO, cast
 from urllib.parse import unquote, urlsplit
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 import fnirs_flow
+from fnirs_flow.domain.ai_models import AIAcceptedAdvice
+from fnirs_flow.execution.analysis_methods import (
+    METHODS_FILE,
+    PROCESSED_METHODS_FILE,
+    plan_methods_text,
+    saved_methods_file,
+)
+from fnirs_flow.execution.method_files import has_execution
 from fnirs_flow.execution.processed_hb_inputs import FROZEN_WINDOW_DIR, read_record_window_config
 from fnirs_flow.exporters.package_policy import (
+    EXPORT_PROFILE,
     MAX_MEMBER_BYTES,
     MAX_PACKAGE_BYTES,
     SizePolicy,
+    required_package_files,
     validate_archive_size,
+    validate_export_profile,
 )
+from fnirs_flow.infrastructure.canonical_json import canonical_json_sha256
 from fnirs_flow.infrastructure.filesystem import is_macos_metadata_path, is_visible_data_file, sha256_file
 from fnirs_flow.infrastructure.portability import (
     SIGNAL_OR_WORK_EXTENSIONS,
@@ -40,6 +52,11 @@ from fnirs_flow.infrastructure.portability import (
     portable_json_value,
 )
 from fnirs_flow.infrastructure.qc_artifacts import iter_recording_qc_files
+from fnirs_flow.infrastructure.scientific_paths import (
+    SCIENTIFIC_RECEIPTS,
+    compact_scientific_paths,
+    remap_scientific_references,
+)
 from fnirs_flow.infrastructure.uri import ProjectURI, create_external_data_uri, create_project_uri
 
 
@@ -55,10 +72,9 @@ class PackageProfile(BaseModel):
     include_failure_manifest: bool = False
 
 
-# Built-in package profiles
 PACKAGE_PROFILES: dict[str, PackageProfile] = {
-    "reproducibility_package": PackageProfile(
-        profile_id="reproducibility_package",
+    EXPORT_PROFILE: PackageProfile(
+        profile_id=EXPORT_PROFILE,
         name="Reproducibility Package",
         description="Full package for reproducing analysis results",
         include_patterns=[
@@ -95,60 +111,13 @@ PACKAGE_PROFILES: dict[str, PackageProfile] = {
         include_provenance=True,
         include_failure_manifest=True,
     ),
-    "submission_package": PackageProfile(
-        profile_id="submission_package",
-        name="Submission Package",
-        description="Lightweight package for journal submission",
-        include_patterns=[
-            "plan.json",
-            "flow.json",
-            "method_atom_manifest.json",
-            "analysis_plan.md",
-            "risk_register.json",
-            "validation_report.md",
-        ],
-        include_reports=True,
-        include_provenance=False,
-        include_failure_manifest=False,
-    ),
-    "reviewer_package": PackageProfile(
-        profile_id="reviewer_package",
-        name="Reviewer Package",
-        description="Comprehensive package for peer review",
-        include_patterns=[
-            "plan.json",
-            "flow.json",
-            "execution_dag.json",
-            "method_atom_manifest.json",
-            "adapter_manifest.json",
-            "risk_register.json",
-            "reporting_checklist.json",
-            "artifact_manifest.json",
-            "reproducibility_manifest.json",
-            "data_manifest.json",
-            "analysis_plan.md",
-            "validation_report.md",
-            "run_report.md",
-            # §11: Dependency provenance files
-            "dependency_plan.json",
-            "environment_manifest.json",
-            "backend_probe.json",
-            "execution_summary.json",
-            "parameter_confirmation_record.json",
-        ],
-        include_reports=True,
-        include_provenance=True,
-        include_failure_manifest=True,
-    ),
 }
 
 
 def get_package_profile(profile_id: str) -> PackageProfile:
-    """Get a package profile by ID. Raises ValueError if not found."""
-    if profile_id not in PACKAGE_PROFILES:
-        available = ", ".join(PACKAGE_PROFILES.keys())
-        raise ValueError(f"Unsupported package profile: '{profile_id}'. Available: {available}")
-    return PACKAGE_PROFILES[profile_id]
+    """Resolve old export requests to the current package format."""
+    validate_export_profile(profile_id)
+    return PACKAGE_PROFILES[EXPORT_PROFILE]
 
 
 def list_package_profiles() -> list[PackageProfile]:
@@ -218,8 +187,9 @@ def _portable_data_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
             str(run.get("uri") or run.get("path", "")), old_root
         )
         if relative:
-            uri = str(create_external_data_uri(dataset_id, relative))
-            run["relative_path"] = relative
+            portable_run = create_external_data_uri(dataset_id, relative)
+            uri = str(portable_run)
+            run["relative_path"] = portable_run.path.as_posix()
             run["path"] = uri
             run["uri"] = uri
 
@@ -298,9 +268,27 @@ def _write_portable_table(source: Path, project_root: Path, output: TextIO) -> G
             header = next(reader, None)
             if header is None:
                 return
+            indices = None
+            if source.name == "analysis_table.csv" and source.parent.name == "group":
+                # Older projects persisted every participant column, including contact details.
+                allowed = {
+                    "participant_id", "source_atom_id", "roi", "channel", "chromophore", "source_contrast", "beta",
+                }
+                spec = source.with_name("group_design_spec.json")
+                if spec.is_file() and not spec.is_symlink():
+                    design = json.loads(spec.read_bytes())
+                    for key in ("group_column", "condition_column", "pair_id_column", "cluster_column"):
+                        if design.get(key):
+                            allowed.add(design[key])
+                    for key in ("factors", "covariates", "within_subject_factors", "random_effects"):
+                        allowed.update(design.get(key, []))
+                indices = [index for index, name in enumerate(header) if name in allowed]
+                header = [header[index] for index in indices]
             writer.writerow(header)
             legacy = source.name in {"input_provenance.csv", "run_manifest.csv", "input_manifest.csv"}
             for row in reader:
+                if indices is not None:
+                    row = [row[index] if index < len(row) else "" for index in indices]
                 for index, original in enumerate(row):
                     column = header[index] if index < len(header) else f"column {index + 1}"
                     value = original
@@ -340,7 +328,7 @@ def _write_portable_table(source: Path, project_root: Path, output: TextIO) -> G
 def export_package(
     outdir: str | Path,
     package_path: str | Path,
-    profile_id: str = "reproducibility_package",
+    profile_id: str = EXPORT_PROFILE,
     exclude_raw_data: bool = True,
     *,
     max_package_bytes: int | None = None,
@@ -356,7 +344,7 @@ def export_package(
     Args:
         outdir: Directory containing compiled outputs
         package_path: Output path for the .zip file
-        profile_id: Package profile to use (default: reproducibility_package)
+        profile_id: Optional legacy identifier. All exports use the reproducibility package.
         exclude_raw_data: Always True for v1
         max_package_bytes: Compressed and extracted size limit (default: 10 MiB)
         max_member_bytes: Per-member extracted size limit (default: 8 MiB)
@@ -405,7 +393,7 @@ def _write_package(
     snapshot_history: Sequence[Mapping[str, Any]],
     attempt_history: Sequence[Mapping[str, Any]],
 ) -> None:
-    excluded = _write_package_members(
+    excluded, aliases = _write_package_members(
         outdir, package_path.parent, profile, zipfile.ZipFile(package_path, "w", zipfile.ZIP_DEFLATED),
         exclude_members=exclude_members, selected_snapshot=selected_snapshot, selected_attempt=selected_attempt,
         snapshot_history=snapshot_history, attempt_history=attempt_history,
@@ -413,7 +401,7 @@ def _write_package(
     # The manifest describes bytes actually stored in the ZIP, including generated members.
     with zipfile.ZipFile(package_path, "r") as zf:
         files = {name: {"sha256": _hash_member(zf, name)} for name in zf.namelist() if name != "manifest.json"}
-    manifest = _package_manifest(profile, size_policy, files, excluded)
+    manifest = _package_manifest(profile, size_policy, files, excluded, aliases)
     with zipfile.ZipFile(package_path, "a", zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("manifest.json", json.dumps(manifest, indent=2))
 
@@ -462,8 +450,17 @@ def _write_package_members(
     selected_attempt: Mapping[str, Any] | None,
     snapshot_history: Sequence[Mapping[str, Any]],
     attempt_history: Sequence[Mapping[str, Any]],
-) -> list[dict[str, Any]]:
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
     profile_id = profile.profile_id
+    derivatives = outdir / "derivatives"
+    if not derivatives.exists() and (outdir / "import_metadata.json").is_file():
+        derivatives = outdir / "compiled" / "derivatives"
+    result_files = {
+        path.relative_to(derivatives.parent).as_posix(): path
+        for path in sorted(derivatives.rglob("*")) if is_visible_data_file(path, root=outdir)
+        and path.name not in {"participant_table_preview.json", "participant_table.snapshot"}
+    }
+    aliases = compact_scientific_paths(result_files)
     run_scoped = selected_attempt is not None and bool(selected_attempt.get("run_evidence_source"))
     excluded: dict[str, dict[str, Any]] = {}
     table_path = scratch / "table.tmp"
@@ -471,7 +468,7 @@ def _write_package_members(
     window_members: set[str] = set()
     mapping_member = "fnirs_re_channel_layout_mapping.csv"
     realized_mapping = (
-        outdir / "derivatives" / "processed_hb_first_level" / "processed_hb_window_features"
+        derivatives / "processed_hb_first_level" / "processed_hb_window_features"
         / "channel_annotation_table.csv"
     )
 
@@ -479,13 +476,21 @@ def _write_package_members(
         return [outdir / directory / name for directory in directories]
 
     def is_excluded(arcname: str, size_bytes: int) -> bool:
+        member = aliases.get(arcname, arcname)
         if any(
-            fnmatch.fnmatchcase(arcname, pattern) or fnmatch.fnmatchcase(Path(arcname).name, pattern)
-            for pattern in exclude_members
+            fnmatch.fnmatchcase(name, pattern) or fnmatch.fnmatchcase(Path(name).name, pattern)
+            for pattern in exclude_members for name in (arcname, member)
         ):
-            excluded[arcname] = {"name": arcname, "size_bytes": size_bytes, "reason": "user_excluded"}
+            excluded[member] = {"name": member, "size_bytes": size_bytes, "reason": "user_excluded"}
             return True
         return False
+
+    report_root = derivatives.parent
+    recorded = has_execution(report_root)
+    methods_report = saved_methods_file(
+        report_root, run_id=str(selected_attempt["attempt_id"]) if run_scoped and selected_attempt else None,
+        exclude=is_excluded,
+    ) if profile.include_reports else None
 
     def write_generated(zf: _PackageMembers, arcname: str, content: str) -> None:
         if not is_excluded(arcname, len(content.encode("utf-8"))):
@@ -516,7 +521,11 @@ def _write_package_members(
             run["window_set_sha256"] = digest
 
     def add_portable_file(zf: _PackageMembers, source: Path, arcname: str) -> None:
+        if source.name in {"participant_table_preview.json", "participant_table.snapshot"}:
+            return
         if not source.is_file() or source.name.upper().endswith("_RE.TXT"):
+            return
+        if arcname in (METHODS_FILE, PROCESSED_METHODS_FILE) and source != methods_report:
             return
         # AppleDouble/resource-fork sidecars (``._name``) appear when a project
         # lives on a non-native volume (exFAT, SMB). They are binary metadata,
@@ -529,7 +538,8 @@ def _write_package_members(
             return
         if is_excluded(arcname, source.stat().st_size):
             return
-        if is_checksummed_atom_output(arcname):
+        arcname = aliases.get(arcname, arcname)
+        if is_checksummed_atom_output(arcname) or arcname in (METHODS_FILE, PROCESSED_METHODS_FILE):
             findings = find_absolute_path_records(source)
             if findings:
                 raise ValueError(f"Package file contains a machine-local path: {arcname}: {findings[0]}")
@@ -537,6 +547,11 @@ def _write_package_members(
             return
         suffix = source.suffix.lower()
         if suffix in TABULAR_EXTENSIONS:
+            # Portable frozen tables are hash-bound to the analysis. Re-encoding
+            # quoted cells or stripping a BOM would change the input identity.
+            if arcname.startswith("frozen_inputs/") and not find_absolute_path_records(source):
+                zf.write(source, arcname)
+                return
             try:
                 with (
                     table_path.open("w+", encoding="utf-8", newline="") as table,
@@ -589,7 +604,10 @@ def _write_package_members(
                             payload["freeze_identity_sha256"] = feature_freeze_identity_sha256(payload)
                         except KeyError as exc:
                             raise ValueError(f"Incomplete feature freeze manifest: {arcname}") from exc
-                content = json.dumps(_portable_project_json(payload, outdir), indent=2).encode("utf-8")
+                payload = _portable_project_json(payload, outdir)
+                if arcname in SCIENTIFIC_RECEIPTS:
+                    payload = remap_scientific_references(payload, aliases)
+                content = json.dumps(payload, indent=2).encode("utf-8")
                 findings = find_absolute_path_records(source, content=content)
                 if findings:
                     raise ValueError(f"Package file contains a machine-local path: {arcname}: {findings[0]}")
@@ -605,7 +623,9 @@ def _write_package_members(
             portable_snapshot = _portable_project_json(dict(selected_snapshot), outdir)
             write_generated(zf, "flow_snapshot.json", json.dumps(portable_snapshot, indent=2))
         if selected_attempt is not None:
-            portable_attempt = _portable_project_json(dict(selected_attempt), outdir)
+            portable_attempt = remap_scientific_references(
+                _portable_project_json(dict(selected_attempt), outdir), aliases,
+            )
             write_generated(zf, "action_attempt.json", json.dumps(portable_attempt, indent=2))
         if snapshot_history:
             snapshot_lines = [
@@ -615,7 +635,8 @@ def _write_package_members(
             write_generated(zf, "history/snapshots.jsonl", "\n".join(snapshot_lines) + "\n")
         if attempt_history:
             attempt_lines = [
-                json.dumps(_portable_project_json(dict(attempt), outdir), sort_keys=True)
+                json.dumps(remap_scientific_references(_portable_project_json(dict(attempt), outdir), aliases),
+                           sort_keys=True)
                 for attempt in attempt_history
             ]
             write_generated(zf, "history/attempts.jsonl", "\n".join(attempt_lines) + "\n")
@@ -626,8 +647,10 @@ def _write_package_members(
         }
         for pattern in profile.include_patterns:
             # A retained execution revision may also contain root-level reports from other operations.
-            location = run_members.get(pattern) if run_scoped else None
-            candidates = sources(pattern, location) if location else sources(pattern, "", "logs", "compiled")
+            location = run_members.get(pattern) if run_scoped or recorded else None
+            candidates = sources(pattern, "", "logs", "compiled")
+            if location and (run_scoped or (outdir / location / pattern).is_file()):
+                candidates = sources(pattern, location)
             for candidate in candidates:
                 if candidate.exists():
                     add_portable_file(zf, candidate, candidate.name)
@@ -635,37 +658,35 @@ def _write_package_members(
 
         # Reproducibility and reviewer packages carry realized tabular results,
         # while raw input data remain excluded.
-        if profile_id in {"reproducibility_package", "reviewer_package"}:
-            for report in sorted(iter_recording_qc_files(outdir, include_channels=True)):
-                add_portable_file(zf, report, report.relative_to(outdir).as_posix())
-            derivatives = outdir / "derivatives"
-            if derivatives.exists():
-                for result_file in sorted(derivatives.rglob("*")):
-                    if is_visible_data_file(result_file, root=outdir):
-                        add_portable_file(
-                            zf, result_file, result_file.relative_to(outdir).as_posix()
-                        )
-                # A processed-Hb rerun needs the reviewed spatial mapping but
-                # never the raw signal. The realized annotation table is a
-                # portable, hash-audited copy of that mapping.
-                if realized_mapping.is_file() and mapping_member not in zf.namelist():
-                    add_portable_file(zf, realized_mapping, mapping_member)
-            for frozen_root in (outdir / "frozen_inputs", outdir / "compiled" / "frozen_inputs"):
-                if frozen_root.exists():
-                    for frozen_file in sorted(frozen_root.iterdir()):
-                        add_portable_file(zf, frozen_file, f"frozen_inputs/{frozen_file.name}")
-                    break
+        for report in sorted(iter_recording_qc_files(outdir, include_channels=True)):
+            add_portable_file(zf, report, report.relative_to(outdir).as_posix())
+        if derivatives.exists():
+            for name, result_file in result_files.items():
+                add_portable_file(zf, result_file, name)
+            # A processed-Hb rerun needs the reviewed spatial mapping but
+            # never the raw signal. The realized annotation table is a
+            # portable, hash-audited copy of that mapping.
+            if realized_mapping.is_file() and mapping_member not in zf.namelist():
+                add_portable_file(zf, realized_mapping, mapping_member)
+        for frozen_root in (outdir / "frozen_inputs", outdir / "compiled" / "frozen_inputs"):
+            if frozen_root.exists():
+                for frozen_file in sorted(frozen_root.iterdir()):
+                    add_portable_file(zf, frozen_file, f"frozen_inputs/{frozen_file.name}")
+                break
 
         # Carry normalized declarations for local Atoms used by this Flow.
         # These files are provenance; package import never auto-installs them.
-        for atom_root in (outdir / "method_atoms", outdir / "compiled" / "method_atoms"):
-            if not atom_root.exists():
+        for declaration in sources("method_atom_manifest.json", "", "logs", "compiled"):
+            if not declaration.is_file():
                 continue
+            declared = json.loads(declaration.read_text(encoding="utf-8")).get("embedded_local_atoms", [])
+            allowed = {record["path"] for record in declared}
+            atom_root = declaration.parent / "method_atoms"
             for definition in sorted(atom_root.rglob("*.json")):
                 if not is_visible_data_file(definition, root=atom_root):
                     continue
                 member = f"method_atoms/{definition.relative_to(atom_root).as_posix()}"
-                if is_excluded(member, definition.stat().st_size):
+                if member not in allowed or is_excluded(member, definition.stat().st_size):
                     continue
                 findings = find_absolute_path_records(definition)
                 if findings:
@@ -689,6 +710,14 @@ def _write_package_members(
             if recommendation_path.exists():
                 add_portable_file(zf, recommendation_path, "recommendation_decision.json")
                 break
+
+        # A plan export has no execution receipts. Keep the prospective text
+        # distinct from a run report and never substitute it for a missing archive.
+        has_report = any(name in zf.namelist() or name in excluded for name in (METHODS_FILE, PROCESSED_METHODS_FILE))
+        if profile.include_reports and not run_scoped and not has_report and not recorded:
+            dag_source = next((p for p in sources("execution_dag.json", "", "compiled") if p.is_file()), None)
+            if dag_source and (description := plan_methods_text(dag_source.parent)):
+                write_generated(zf, "methods.txt", description)
 
         # Add any .md reports if profile includes them
         if profile.include_reports:
@@ -727,18 +756,73 @@ def _write_package_members(
             "fnirs_flow_version": fnirs_flow.__version__,
         }
 
-        # Detect AI involvement from flow metadata
+        # Carry an input requirement, never the original participant table.
+        participant_refs = [
+            derivatives / "group" / "participant_table_manifest.json",
+            outdir / "compiled" / "participant_table_manifest.json",
+            outdir / "participant_table_manifest.json",
+        ]
+        for reference in participant_refs:
+            if not reference.is_file():
+                continue
+            metadata = json.loads(reference.read_text(encoding="utf-8"))
+            digest = metadata.get("participant_input_sha256")
+            if digest:
+                relink_content["participant_input_sha256"] = digest
+                break
+
+        selected_flow = selected_snapshot.get("flow", {}) if selected_snapshot else {}
+        if not selected_flow:
+            flow_paths = sources("flow.json", "compiled") if run_scoped else sources("flow.json", "compiled", "")
+            for candidate in flow_paths:
+                if candidate.is_file():
+                    selected_flow = json.loads(candidate.read_text(encoding="utf-8"))
+                    break
+        generation = (selected_flow.get("metadata") or {}).get("ai_generation")
+        parameter_records = []
+        for atom in selected_flow.get("flow_atoms", []):
+            config = atom.get("config") or {}
+            advice_by_parameter = (atom.get("metadata") or {}).get("ai_parameter_sources") or {}
+            if not isinstance(advice_by_parameter, dict):
+                continue
+            for key, value in advice_by_parameter.items():
+                try:
+                    acceptance = AIAcceptedAdvice.model_validate(value)
+                except ValidationError:
+                    continue
+                if key in acceptance.applied and key in config and config[key] == acceptance.applied[key]:
+                    parameter_records.append({
+                        "atom_id": atom.get("id"), "parameter": key, "acceptance": acceptance.model_dump(mode="json"),
+                    })
+        participant_record = None
+        table_directories = ("compiled",) if run_scoped else ("", "compiled")
+        for source in sources("participant_table_manifest.json", *table_directories):
+            if source.is_file():
+                try:
+                    participant_record = AIAcceptedAdvice.model_validate(
+                        json.loads(source.read_text(encoding="utf-8")).get("ai_assistance")
+                    ).model_dump(mode="json")
+                except (ValidationError, ValueError):
+                    pass
+                break
+        if generation or parameter_records or participant_record:
+            external_flow = bool(generation and generation.get("generation_source") == "external_model")
+            relink_content.update(
+                ai_generated_flow=external_flow, ai_assisted_parameters=bool(parameter_records),
+                ai_assisted=bool(external_flow or parameter_records or participant_record),
+            )
+            if generation:
+                relink_content["ai_generation"] = generation
+            if parameter_records:
+                relink_content["ai_parameter_sources"] = parameter_records
+            if participant_record:
+                relink_content["ai_participant_mapping"] = participant_record
+
         plan_sources = sources("plan.json", "compiled") if run_scoped else sources("plan.json", "", "compiled")
         for candidate in plan_sources:
             if candidate.exists():
                 try:
                     plan_data = json.loads(candidate.read_text(encoding="utf-8"))
-                    flow_meta = plan_data.get("metadata") or plan_data.get("flow", {}).get("metadata", {})
-                    ai_gen = flow_meta.get("ai_generation")
-                    if ai_gen:
-                        relink_content["ai_assisted"] = True
-                        relink_content["ai_generation"] = ai_gen
-
                     # Add backend information
                     backend_info = {}
                     for atom in plan_data.get("preprocessing_atoms", []) + plan_data.get("analysis_atoms", []):
@@ -763,18 +847,23 @@ def _write_package_members(
             # Policy and audit records always accompany the exported members.
             zf.write(path_audit, "portable_path_rewrites.csv")
 
-    return list(excluded.values())
+    return list(excluded.values()), aliases
 
 
 def _package_manifest(
     profile: PackageProfile, size_policy: SizePolicy, files: dict[str, dict[str, str]], excluded: list[dict[str, Any]],
+    aliases: dict[str, str],
 ) -> dict[str, Any]:
+    missing = sorted(set(required_package_files(profile.profile_id)) - {"manifest.json"} - files.keys())
+    if missing:
+        raise ValueError("Missing required package files: " + ", ".join(missing))
     return {
         "schema_version": "1.0.0",
         "profile": profile.profile_id,
         "files": {**files, "manifest.json": {"sha256": ""}},
         "size_policy": size_policy.to_dict(),
         "excluded_members": excluded,
+        **({"scientific_paths": aliases} if aliases else {}),
     }
 
 
@@ -801,32 +890,51 @@ class _MemberDigests:
         return list(self.files)
 
 
-def _single_run_content(manifest: dict[str, Any], relink: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+def _package_content(manifest: dict[str, Any], relink: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    # Preserve every member name. Compare the generated relink record independently
+    # because its creation time changes between a review and the actual export.
     files = dict(manifest["files"])
-    del files["RELINK_INSTRUCTIONS.json"]
+    if "RELINK_INSTRUCTIONS.json" not in files:
+        raise ValueError("Package manifest is missing the relink instructions.")
+    files["RELINK_INSTRUCTIONS.json"] = {"sha256": ""}
     return {**manifest, "files": files}, {key: value for key, value in relink.items() if key != "created_at"}
 
 
 def read_single_run_content(path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
     """Read content identity from a ZIP whose integrity the caller has checked."""
     with zipfile.ZipFile(path) as package:
-        return _single_run_content(json.loads(package.read("manifest.json")),
-                                   json.loads(package.read("RELINK_INSTRUCTIONS.json")))
+        return _package_content(json.loads(package.read("manifest.json")),
+                                json.loads(package.read("RELINK_INSTRUCTIONS.json")))
+
+
+def expected_package_content(
+    outdir: Path, snapshot: Mapping[str, Any], attempt: Mapping[str, Any] | None,
+    *, snapshot_history: Sequence[Mapping[str, Any]] = (), attempt_history: Sequence[Mapping[str, Any]] = (),
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Apply the real package writer to a digest sink, without creating a ZIP."""
+    profile = get_package_profile(EXPORT_PROFILE)
+    size_policy = SizePolicy(max_uncompressed_bytes=MAX_PACKAGE_BYTES)
+    digests = _MemberDigests()
+    with TemporaryDirectory(prefix="fnirs-export-content-") as scratch:
+        excluded, aliases = _write_package_members(
+            outdir, Path(scratch), profile, nullcontext(digests), exclude_members=(),
+            selected_snapshot=snapshot, selected_attempt=attempt,
+            snapshot_history=snapshot_history, attempt_history=attempt_history,
+        )
+    return _package_content(_package_manifest(profile, size_policy, digests.files, excluded, aliases), digests.relink)
+
+
+def package_review_id(
+    project_id: str, run_id: str | None, content: tuple[dict[str, Any], dict[str, Any]],
+) -> str:
+    """Bind a review to the portable member hashes, including the snapshot and run receipt."""
+    return canonical_json_sha256({"project_id": project_id, "run_id": run_id, "content": content})
 
 
 def expected_single_run_content(
     outdir: Path, snapshot: Mapping[str, Any], attempt: Mapping[str, Any],
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Derive the portable single-run manifest from the original evidence without compressing a ZIP."""
-    profile = get_package_profile("reproducibility_package")
-    size_policy = SizePolicy(max_uncompressed_bytes=MAX_PACKAGE_BYTES)
-    digests = _MemberDigests()
-    with TemporaryDirectory(prefix="fnirs-export-content-") as scratch:
-        excluded = _write_package_members(
-            outdir, Path(scratch), profile, nullcontext(digests), exclude_members=(),
-            selected_snapshot=snapshot, selected_attempt=attempt, snapshot_history=(), attempt_history=(),
-        )
-    return _single_run_content(_package_manifest(profile, size_policy, digests.files, excluded), digests.relink)
+    return expected_package_content(outdir, snapshot, attempt)
 
 
 def _hash_member(zf: zipfile.ZipFile, member: str) -> str:

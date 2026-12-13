@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
@@ -46,6 +46,8 @@ class Settings:
     project_store_dir: Path = Path("outputs/api_projects")
     allowed_path_roots: tuple[Path, ...] = ()
     api_key: str = ""
+    guided_operator_name: str = ""
+    guided_operator_token: str = field(default="", repr=False)
     cors_origins: tuple[str, ...] = ()
     webui_resource_package: str = "fnirs_flow.resources.webui"
     webui_resource_path: str = "dist"
@@ -81,6 +83,8 @@ class Settings:
             project_store_dir=project_store_dir,
             allowed_path_roots=roots,
             api_key=os.environ.get("FNIRS_API_KEY", ""),
+            guided_operator_name=os.environ.get("FNIRS_GUIDED_OPERATOR_NAME", "").strip(),
+            guided_operator_token=os.environ.get("FNIRS_GUIDED_OPERATOR_TOKEN", ""),
             cors_origins=cors,
             webui_resource_package=os.environ.get(
                 "FNIRS_WEBUI_RESOURCE_PACKAGE", "fnirs_flow.resources.webui"

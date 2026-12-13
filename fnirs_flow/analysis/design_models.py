@@ -8,7 +8,7 @@ from typing import Any, Protocol
 
 import numpy as np
 
-from fnirs_flow.analysis.hrf import canonical_hrf
+from fnirs_flow.analysis.hrf import canonical_hrf, stimulus_mass
 from fnirs_flow.analysis.numerics import design_rank_and_condition
 
 
@@ -35,7 +35,7 @@ class EventLike(Protocol):
     def duration(self) -> float: ...
 
 
-DESIGN_IMPLEMENTATION_VERSION = "processed_hb_design_v2"
+DESIGN_IMPLEMENTATION_VERSION = "processed_hb_design_v3"
 
 
 def _canonical_events(events: Sequence[object]) -> list[dict[str, object]]:
@@ -171,6 +171,10 @@ def bind_design_contrasts(
     )
 
 
+class ConditionLabelError(ValueError):
+    """An event cannot identify a unique condition regressor."""
+
+
 def compile_condition_glm(
     timestamps_s: np.ndarray,
     events: Sequence[EventLike],
@@ -186,12 +190,14 @@ def compile_condition_glm(
     names: list[str] = []
     selected = [e for e in events if getattr(e, "event_eligible", True) and not getattr(e, "duplicate_of_window", "")]
     labels = [str(getattr(e, "trial_type", "")) for e in selected]
-    if not labels or any(not label for label in labels) or len(set(labels)) != len(labels):
-        raise ValueError("Condition GLM requires non-empty, unique trial_type labels")
+    if not labels:
+        raise ValueError("Condition GLM requires at least one eligible event")
+    if any(not label.strip() for label in labels) or len(set(labels)) != len(labels):
+        raise ConditionLabelError("Condition GLM requires non-empty, unique trial_type labels")
     for i, e in enumerate(selected, 1):
-        stim = ((t >= float(e.onset)) & (t < float(e.onset) + float(e.duration))).astype(float)
+        stim = stimulus_mass(t, float(e.onset), float(e.duration), dt)
         conv = np.convolve(stim, hrf, mode="full")[: len(t)]
-        deriv = np.gradient(conv)
+        deriv = np.gradient(conv, dt)
         condition = str(getattr(e, "trial_type", "") or f"condition_{i}")
         cols += [conv, deriv]
         names += [f"{condition}__canonical", f"{condition}__temporal_derivative"]
@@ -270,21 +276,21 @@ def compile_event_order_glm(
         raise ValueError("GLM-TREND event_number conflicts with frozen event order")
     cols = []
     names = []
+    dt = float(np.median(np.diff(t)))
     stim = np.zeros(len(t))
     for e in selected:
-        stim += ((t >= e.onset) & (t < e.onset + e.duration)).astype(float)
-    dt = float(np.median(np.diff(t)))
+        stim += stimulus_mass(t, e.onset, e.duration, dt)
     hrf = canonical_hrf(1 / dt, "glover")
     main = np.convolve(stim, hrf, mode="full")[: len(t)]
-    cols.extend([main, np.gradient(main)])
+    cols.extend([main, np.gradient(main, dt)])
     names.extend(["events__canonical", "events__temporal_derivative"])
     scores = tuple(float(value) for value in np.linspace(-1.0, 1.0, len(selected)))
     modulation = np.zeros(len(t))
     for idx, e in enumerate(selected):
-        pulse = ((t >= e.onset) & (t < e.onset + e.duration)).astype(float)
+        pulse = stimulus_mass(t, e.onset, e.duration, dt)
         modulation += pulse * scores[min(idx, len(scores) - 1)]
     mod = np.convolve(modulation, hrf, mode="full")[: len(t)]
-    cols.extend([mod, np.gradient(mod)])
+    cols.extend([mod, np.gradient(mod, dt)])
     names.extend(["event_order__linear_modulation__canonical", "event_order__linear_modulation__temporal_derivative"])
     x = np.column_stack(cols) if cols else np.empty((len(t), 0))
     drift, drift_names = drift_columns(t, drift_order)

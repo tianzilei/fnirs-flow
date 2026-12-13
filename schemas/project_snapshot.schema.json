@@ -3,13 +3,15 @@
   "title": "fnirs-flow ProjectSnapshot",
   "description": "Immutable design snapshot. Must NOT contain current_attempt.",
   "type": "object",
-  "required": ["snapshot_id", "flow", "flow_hash", "created_at"],
+  "required": ["snapshot_id", "flow", "revision", "created_at"],
   "properties": {
     "snapshot_id": { "type": "string" },
     "flow": { "type": "object", "description": "The complete flow graph at snapshot time" },
-    "flow_hash": { "type": "string", "description": "SHA256 hash of canonical flow JSON" },
+    "revision": { "type": "integer", "minimum": 0 },
     "created_at": { "type": "string", "format": "date-time" },
     "description": { "type": "string" },
+    "recommendation_decision_id": { "type": ["string", "null"] },
+    "recommendation_rules_version": { "type": ["string", "null"] },
     "tags": { "type": "array", "items": { "type": "string" } }
   },
   "additionalProperties": false

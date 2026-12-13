@@ -1,3 +1,4 @@
+import { ConfirmButton } from './ConfirmButton';
 import { type FormEvent, useCallback, useId, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import {
@@ -22,7 +23,7 @@ function shortHash(hash: string) {
   return hash.slice(0, 8);
 }
 
-export function DesignHistoryPanel({ projectId, refreshKey, busy, runChange, setNotice }: HistoryControls) {
+export function DesignHistoryPanel({ projectId, projectName, refreshKey, busy, runChange, setNotice }: HistoryControls & { projectName: string }) {
   const load = useCallback((signal: AbortSignal) => getDesignHistory(projectId, signal), [projectId, refreshKey]);
   const { data: status, loading, error } = useAsyncResource(load);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -118,7 +119,7 @@ export function DesignHistoryPanel({ projectId, refreshKey, busy, runChange, set
         <div className="history-actions">
           <button type="submit" className="ghost-button compact"
             disabled={busy || !draft.trim() || (renaming && draft.trim() === editor.name)}>
-            {busy ? 'Saving...' : committing ? 'Save commit' : renaming ? 'Save name' : 'Create branch'}
+            {busy ? 'Saving…' : committing ? 'Save commit' : renaming ? 'Save name' : 'Create branch'}
           </button>
           <button type="button" className="ghost-button compact" disabled={busy} onClick={() => setEditor(null)}>Cancel</button>
         </div>
@@ -136,7 +137,7 @@ export function DesignHistoryPanel({ projectId, refreshKey, busy, runChange, set
           <button type="button" className="history-disclosure history-branch-toggle" aria-expanded={open}
             aria-controls={contentId} onClick={() => setExpanded((previous) => ({ ...previous, [branchKey]: !open }))}>
             <ChevronRight size={15} aria-hidden="true" />
-            <strong>{name ?? 'Detached HEAD'}</strong>
+            <strong>{name ?? 'No branch selected (detached HEAD)'}</strong>
             <code className="history-node-meta">{shortHash(head)}</code>
             {current && <span className="history-current-badge">Current</span>}
           </button>
@@ -144,7 +145,8 @@ export function DesignHistoryPanel({ projectId, refreshKey, busy, runChange, set
             <div className="history-actions">
               {!current && (
                 <button type="button" className="ghost-button compact" aria-label={`Switch to branch ${name}`}
-                  disabled={busy || comparing || editor !== null} onClick={() => change(async () => {
+                  title={status?.dirty ? 'Commit design changes before switching branches.' : undefined}
+                  disabled={busy || comparing || editor !== null || status?.dirty} onClick={() => change(async () => {
                     await checkoutDesignBranch(projectId, name);
                     setExpanded((previous) => ({ ...previous, [branchKey]: true }));
                   }, `Switched to “${name}”.`)}>Switch</button>
@@ -152,15 +154,17 @@ export function DesignHistoryPanel({ projectId, refreshKey, busy, runChange, set
               <button type="button" className="ghost-button compact" aria-label={`Rename branch ${name}`}
                 disabled={busy || comparing} onClick={() => openEditor({ kind: 'renameBranch', name })}>Rename</button>
               {!current && (
-                <button type="button" className="ghost-button compact danger" aria-label={`Delete branch ${name}`}
-                  disabled={busy || comparing || editor !== null} onClick={() => change(async () => {
+                <ConfirmButton className="ghost-button compact danger" aria-label={`Delete branch ${name}`}
+                  question={`Delete branch “${name}” from “${projectName}”?`}
+                  detail={`This removes the design branch from project ${projectId}. Check the branch name before continuing.`}
+                  action="Delete branch" disabled={busy || comparing || editor !== null} onConfirm={() => change(async () => {
                     await deleteDesignBranch(projectId, name);
                     setExpanded((previous) => {
                       const next = { ...previous };
                       delete next[branchKey];
                       return next;
                     });
-                  }, `Branch “${name}” deleted.`)}>Delete</button>
+                  }, `Branch “${name}” deleted.`)}>Delete branch…</ConfirmButton>
               )}
             </div>
           )}
@@ -177,7 +181,7 @@ export function DesignHistoryPanel({ projectId, refreshKey, busy, runChange, set
   return (
     <>
       {(error || actionError) && <p className="history-error" role="alert">{error || actionError}</p>}
-      {loading && <p className="history-empty">Loading design history...</p>}
+      {loading && <p className="history-empty">Loading design history…</p>}
       {status && !status.head && (
         <div className="history-toolbar">
           <span className="history-empty">Design history not initialized</span>
@@ -225,12 +229,12 @@ function DesignCommitList({ projectId, refreshKey, branch, head, busy, onCompare
   const load = useCallback((signal: AbortSignal) => listDesignCommits(projectId, branch, limit + 1, 0, signal),
     [projectId, refreshKey, branch, limit]);
   const { data, loading, error } = useAsyncResource(load);
-  if (loading) return <p className="history-empty history-descendants">Loading commits...</p>;
+  if (loading) return <p className="history-empty history-descendants">Loading commits…</p>;
   if (error) return <p className="history-error history-descendants" role="alert">{error}</p>;
   if (!data?.length) return <p className="history-empty history-descendants">No commits yet</p>;
 
   return (
-    <ul className="history-tree history-descendants" aria-label={branch ? `Commits on ${branch}` : 'Detached commits'}>
+    <ul className="history-tree history-descendants" aria-label={branch ? `Commits on ${branch}` : 'Commits outside a branch'}>
       {data.slice(0, limit).map((commit) => (
         <li key={commit.commit_id} className="history-node">
           <div className="history-row">
@@ -251,9 +255,9 @@ function DesignCommitList({ projectId, refreshKey, branch, head, busy, onCompare
             <div className="history-actions">
               {commit.parents.map((parent, index) => (
                 <button type="button" key={parent} className="ghost-button compact" disabled={busy}
-                  aria-label={`Diff ${shortHash(commit.commit_id)} against ${shortHash(parent)}`}
+                  aria-label={`Compare changes ${shortHash(commit.commit_id)} against ${shortHash(parent)}`}
                   onClick={() => onCompare(parent, commit.commit_id)}>
-                  {commit.parents.length > 1 ? `Diff parent ${index + 1}` : 'Diff'}
+                  {commit.parents.length > 1 ? `Compare with parent ${index + 1}` : 'Compare changes'}
                 </button>
               ))}
             </div>

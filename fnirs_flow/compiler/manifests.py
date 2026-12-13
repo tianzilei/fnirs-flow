@@ -45,7 +45,7 @@ def write_method_atom_manifest(flow: FlowGraph, outdir: Path) -> Path:
     definitions_dir = outdir / "method_atoms"
     atoms: list[dict[str, Any]] = []
     embedded: list[dict[str, Any]] = []
-    definition_by_template: dict[str, dict[str, Any]] = {}
+    definitions: dict[tuple[str, str], dict[str, Any]] = {}
 
     for atom in flow.flow_atoms:
         origin = atom.origin.value if hasattr(atom.origin, "value") else str(atom.origin)
@@ -72,10 +72,12 @@ def write_method_atom_manifest(flow: FlowGraph, outdir: Path) -> Path:
 
         is_local = origin == "imported" or trust_level == "imported_custom"
         snapshot = _portable_template_snapshot(atom.template_snapshot)
-        if snapshot:
-            record["template_definition_sha256"] = canonical_json_sha256(snapshot)
-        if is_local and atom.template_id and snapshot:
-            definition = definition_by_template.get(atom.template_id)
+        snapshot_hash = canonical_json_sha256(snapshot) if snapshot else None
+        if snapshot_hash:
+            record["template_definition_sha256"] = snapshot_hash
+        if is_local and atom.template_id and snapshot_hash:
+            definition_key = (atom.template_id, snapshot_hash)
+            definition = definitions.get(definition_key)
             if definition is None:
                 content = json.dumps(
                     snapshot,
@@ -93,7 +95,7 @@ def write_method_atom_manifest(flow: FlowGraph, outdir: Path) -> Path:
                     "sha256": hashlib.sha256(content).hexdigest(),
                     "format": "validated_methodatom_template_json",
                 }
-                definition_by_template[atom.template_id] = definition
+                definitions[definition_key] = definition
                 embedded.append(definition)
             record["embedded_definition"] = definition["path"]
             record["definition_sha256"] = definition["sha256"]
@@ -106,6 +108,13 @@ def write_method_atom_manifest(flow: FlowGraph, outdir: Path) -> Path:
         "embedded_local_atoms": embedded,
         "embedded_local_atom_count": len(embedded),
     }
+    current = {entry["path"] for entry in embedded}
+    for path in definitions_dir.glob("*.json"):
+        if path.relative_to(outdir).as_posix() in current or path.is_symlink() or not path.is_file():
+            continue
+        # Only retire unmodified snapshots named by this compiler.
+        if path.name == _definition_filename(path.stem.rpartition("-")[0], path.read_bytes()):
+            path.unlink()
     path = outdir / "method_atom_manifest.json"
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     return path
@@ -153,14 +162,26 @@ def write_artifact_manifest(artifacts: list[dict[str, Any]], outdir: Path) -> Pa
     return path
 
 
-def write_reproducibility_manifest(outdir: Path) -> Path:
+def write_reproducibility_manifest(outdir: Path, *, flow_hash: str) -> Path:
     """Write reproducibility_manifest.json."""
     import sys
+    from importlib.metadata import PackageNotFoundError, version
 
+    environment = {}
+    for package in ("fnirs-flow", "numpy", "scipy", "mne", "mne-nirs", "cedalion", "pydantic"):
+        try:
+            environment[package] = version(package)
+        except PackageNotFoundError:
+            continue
     data = {
         "schema_version": "0.2.0",
         "python_version": sys.version,
-        "environment": {},
+        "environment": environment,
+        "flow_hash": flow_hash,
+        "canonical_json_sha256": {
+            name: canonical_json_sha256(json.loads((outdir / name).read_text(encoding="utf-8")))
+            for name in ("flow.json", "plan.json", "execution_dag.json")
+        },
     }
     path = outdir / "reproducibility_manifest.json"
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")

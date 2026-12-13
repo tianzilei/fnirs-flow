@@ -24,8 +24,16 @@ def adapt_domain(call: ScientificInputs) -> Any:
 def invert_dcm(call: ScientificInputs) -> Any:
     context = call.context
     p = call.parameters
-    from fnirs_flow.execution.spm_dcm import invert_prepared_spm_dcm
+    from fnirs_flow.execution.spm_dcm import invert_prepared_spm_dcm, invert_spm_dcm
 
+    if "spatial_priors" in call.inputs or "spatial_priors" in p:
+        if p.get("method") != "spm_deterministic":
+            raise ValueError("DOT priors require spm_deterministic to rebuild SPM sensitivities.")
+        priors = call.inputs.get("spatial_priors", p.get("spatial_priors"))
+        return invert_spm_dcm({**p, "spatial_priors": priors, "_project_dir": context.parameters.get("_project_dir")})
+
+    if p.get("method") == "spm_deterministic":
+        raise ValueError("Use spm_deterministic with spatial_priors or spm_prepared_fisher without priors.")
     return invert_prepared_spm_dcm({**p, "_project_dir": context.parameters.get("_project_dir")})
 
 

@@ -6,7 +6,7 @@ project, intervention, dataset, clinical indication, or fixed condition set.
 
 ## Data semantics
 
-The `vendor_processed_hb` data branch uses eight MethodAtoms. The
+The `vendor_processed_hb` core requires eight MethodAtoms. The
 [bundled example Flow](../../configs/vendor_processed_hb_flow.json) connects
 them in this order.
 
@@ -18,6 +18,16 @@ them in this order.
 6. `fit_processed_hb_first_level`
 7. `estimate_full_contrasts`
 8. `write_processed_hb_derivatives`
+
+The example contains 18 nodes. The other ten declare the optional v1.3
+extension for window ingestion, channel annotations, quality and availability
+checks, feature extraction and export, feature freezing, grouped regression,
+information boundaries and continuous VAS models. Declare the whole extension
+or omit it. These disconnected declarations alone do not run those analyses.
+
+Supply `--data-root` for signal binding during discovery, dry-run and execution.
+Check the eligible count before freezing study-specific thresholds in
+`compiled/processed_hb_preset.json`. Repeating discovery preserves that file.
 
 The input is already converted to HbO/HbR and may include HbT for consistency
 checks. The branch must not claim or reconstruct raw intensity, optical density,

@@ -97,6 +97,9 @@ PROCESSED_HB_MODULE_LINE_LIMITS = {
 
 # Keep package exceptions scoped to their existing files and imports.
 CROSS_PACKAGE_IMPORT_EXCEPTIONS = {
+    # Participant manifests and package exports share the portable advice receipt.
+    "data/participant_tables.py": {"fnirs_flow.domain.ai_models.AIAcceptedAdvice"},
+    "exporters/package_exporter.py": {"fnirs_flow.domain.ai_models.AIAcceptedAdvice"},
     # Preserve pre-refactor imports without putting project orchestration in AI.
     "ai/task_events.py": {"fnirs_flow.application.task_events.read_task_event_coverage"},
     "ai/webui_assistance.py": {

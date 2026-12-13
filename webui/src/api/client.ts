@@ -16,6 +16,10 @@ export function formatApiError(error: unknown): string {
   if (axios.isAxiosError(error)) {
     const detail = error.response?.data?.detail ?? error.response?.data;
     if (detail && typeof detail === 'object') {
+      if (detail.code === 'DATA_ROOT_NOT_AUTHORIZED') {
+        return 'Choose a folder under Available roots, or ask the server administrator to allow this folder. ' +
+          '(DATA_ROOT_NOT_AUTHORIZED · FNIRS_ALLOWED_PATH_ROOTS)';
+      }
       const code = typeof detail.code === 'string' ? `${detail.code}: ` : '';
       const message = typeof detail.message === 'string' ? detail.message : error.message;
       const action = typeof detail.suggested_action === 'string'
@@ -26,6 +30,12 @@ export function formatApiError(error: unknown): string {
     if (typeof detail === 'string') return detail;
   }
   return error instanceof Error ? error.message : String(error);
+}
+
+export function isStaleTaskPlan(error: unknown): boolean {
+  if (!axios.isAxiosError(error) || error.response?.status !== 409) return false;
+  const data = error.response.data;
+  return (data?.detail?.code ?? data?.code) === 'TASK_CONFIRMATION_STALE';
 }
 
 export function isFlowVersionConflict(error: unknown): boolean {
@@ -62,6 +72,55 @@ export type CompileResult = Omit<Generated.CompileResult, 'dag_layers'> & {
 export type DiscoverResult = Generated.DiscoverResult & {
   source_url: string; metadata_tables: number; processed_hb?: Record<string, unknown>;
 };
+
+export async function listRawRecordings(projectId: string, signal: AbortSignal): Promise<string[]> {
+  const { data } = await api.get<string[]>(`/projects/${projectId}/raw-recordings`, { signal });
+  return data;
+}
+
+export async function getRecordingTimeline(projectId: string, recording: string, params: {
+  channel: number; start_s?: number; end_s?: number; smoothing_s?: number;
+}, signal: AbortSignal): Promise<Generated.RecordingTimeline> {
+  const { data } = await api.get<Generated.RecordingTimeline>(`/projects/${projectId}/raw-recordings/timeline`, {
+    params: { recording, ...params }, signal,
+  });
+  return data;
+}
+
+export async function listRecordingAnnotations(
+  projectId: string, recording: string, signal: AbortSignal,
+): Promise<Generated.RecordingAnnotation[]> {
+  const { data } = await api.get<Generated.RecordingAnnotation[]>(`/projects/${projectId}/raw-recordings/annotations`, {
+    params: { recording }, signal,
+  });
+  return data;
+}
+
+export async function clusterRecordingChannels(projectId: string, recording: string, window: {
+  start_s: number; end_s: number; k?: number;
+}, signal: AbortSignal): Promise<Generated.RecordingChannelClusters> {
+  const { data } = await api.get<Generated.RecordingChannelClusters>(`/projects/${projectId}/raw-recordings/clusters`, {
+    params: { recording, ...window }, signal,
+  });
+  return data;
+}
+
+export async function saveRecordingAnnotation(
+  projectId: string, recording: string, id: string, annotation: Generated.RecordingAnnotationWrite,
+): Promise<Generated.RecordingAnnotation> {
+  const { data } = await api.put<Generated.RecordingAnnotation>(
+    `/projects/${projectId}/raw-recordings/annotations/${id}`, annotation, { params: { recording } },
+  );
+  return data;
+}
+
+export async function deleteRecordingAnnotation(
+  projectId: string, recording: string, annotation: Generated.RecordingAnnotation,
+): Promise<void> {
+  await api.delete(`/projects/${projectId}/raw-recordings/annotations/${annotation.id}`, {
+    params: { recording, version: annotation.version },
+  });
+}
 
 export type ProjectDataFolder = Generated.FolderEntry;
 export type ProjectDataFolderList = Generated.ProjectDataFolderList & {
@@ -122,13 +181,30 @@ export async function getFlowState(projectId: string): Promise<{ flow: Record<st
   return { flow: data, version: tag.slice(1, -1) };
 }
 
-export async function updateFlow(projectId: string, flow: Record<string, unknown>, version: string): Promise<string> {
-  const { data } = await api.put(`/projects/${projectId}/flow`, { flow }, { headers: { 'If-Match': `"${version}"` } });
-  return data.flow_version;
+export async function updateFlow(
+  projectId: string, flow: Record<string, unknown>, version: string, updateValidation = false,
+): Promise<Omit<Generated.FlowWriteResult, 'validation'> & { validation?: ValidationResult | null }> {
+  const { data } = await api.put(`/projects/${projectId}/flow`, { flow, update_validation: updateValidation },
+    { headers: { 'If-Match': `"${version}"` } });
+  return data;
 }
 
 export async function validateFlow(projectId: string): Promise<ValidationResult> {
   const { data } = await api.post(`/projects/${projectId}/validate`);
+  return data;
+}
+
+export async function previewFlowValidation(
+  projectId: string, flow: Record<string, unknown>, signal: AbortSignal,
+): Promise<ValidationResult> {
+  const { data } = await api.post(`/projects/${projectId}/validate-preview`, { flow }, { signal });
+  return data;
+}
+
+export async function getSavedFlowValidation(projectId: string): Promise<
+  Omit<Generated.SavedFlowValidation, 'result'> & { result: ValidationResult | null }
+> {
+  const { data } = await api.get(`/projects/${projectId}/validate`);
   return data;
 }
 
@@ -196,6 +272,14 @@ export type ParticipantTableImportResult = Omit<Generated.ParticipantTableImport
   preview_rows: Array<Record<string, unknown>>;
 };
 
+export async function getDataWorkspace(projectId: string): Promise<{
+  discovery: DiscoverResult | null;
+  participant_table: ParticipantTableImportResult | null;
+}> {
+  const { data } = await api.get(`/projects/${projectId}/data-workspace`);
+  return data;
+}
+
 export async function importParticipantTable(
   projectId: string,
   payload: {
@@ -215,6 +299,7 @@ export async function importParticipantTable(
     participant_role_column?: string;
     delimiter?: string;
     encoding?: string;
+    ai_assistance?: Generated.AIAcceptedAdvice;
   },
 ): Promise<ParticipantTableImportResult> {
   const { data } = await api.post(`/projects/${projectId}/participant-table`, payload);
@@ -286,7 +371,12 @@ export async function executeProject(projectId: string): Promise<ExecutionJob> {
 }
 
 export async function getExecutionAttempt(projectId: string, attemptId: string, signal?: AbortSignal): Promise<ExecutionJob> {
-  const { data } = await api.get(`/projects/${projectId}/attempts/${attemptId}`, { signal });
+  const { data } = await api.get(`/projects/${projectId}/attempts/${encodeURIComponent(attemptId)}`, { signal });
+  return data;
+}
+
+export async function getGuidedExecutionAttempt(projectId: string, attemptId: string, signal?: AbortSignal): Promise<ExecutionJob> {
+  const { data } = await api.get(`/projects/${projectId}/guided-task/attempts/${encodeURIComponent(attemptId)}`, { signal });
   return data;
 }
 
@@ -377,34 +467,29 @@ export type ExportResult = Generated.ExportResult & {
   contents: string[];
 };
 
-export type PackageProfile = Generated.PackageProfile & { include_patterns: string[] };
+export type ExportPreview = Generated.ExportPreview;
+export type ExportOptions = Generated.ExportConfirmation;
+export type ConfirmedExport = ExportResult & Pick<Generated.ConfirmedExportResult, 'archive' | 'archive_error'>;
 
-export async function listPackageProfiles(): Promise<PackageProfile[]> {
-  const { data } = await api.get('/package-profiles');
+function packageEndpoint(projectId: string, guided: boolean) {
+  return `/projects/${projectId}${guided ? '/guided-task' : ''}/export-package`;
+}
+
+export async function previewExport(projectId: string, runId: string, signal: AbortSignal, guided = false): Promise<ExportPreview> {
+  const scope: Generated.ExportPreviewRequest = runId ? { run_id: runId } : {};
+  const { data } = await api.post<ExportPreview>(`${packageEndpoint(projectId, guided)}/preview`, scope, { signal });
+  if (data.project_id !== projectId || (data.run_id ?? '') !== runId || !data.review_id || !data.contents?.length) {
+    throw new Error('Could not verify the list of files for this selection.');
+  }
   return data;
 }
 
-export interface ExportOptions {
-  profile?: string;
-  snapshot_id?: string;
-  attempt_id?: string;
-  run_id?: string;
-  include_history?: boolean;
-}
-
-export async function exportPackage(projectId: string, options?: ExportOptions): Promise<ExportResult> {
-  const { data } = await api.post(`/projects/${projectId}/export-package`, options || {});
+export async function exportPackage(projectId: string, options: ExportOptions, guided = false): Promise<ConfirmedExport> {
+  const { data } = await api.post<ConfirmedExport>(`${packageEndpoint(projectId, guided)}/confirm`, options);
   return data;
 }
 
-export type RunArchiveResult = Generated.RunArchiveResult;
-
-export async function archiveFormalRun(projectId: string, attemptId: string): Promise<RunArchiveResult> {
-  const { data } = await api.post(`/projects/${projectId}/attempts/${encodeURIComponent(attemptId)}/archive`);
-  return data;
-}
-
-export type AtomTemplate = Generated.AtomTemplate & {
+export type AtomTemplate = Omit<Generated.AtomTemplate, 'variants'> & {
   input_ports: Generated.PortDescription[];
   output_ports: Generated.PortDescription[];
   evidence_refs: string[];
@@ -415,10 +500,61 @@ export type AtomTemplate = Generated.AtomTemplate & {
   reference?: string;
   tags?: string[];
   flow_atom_blueprint?: Record<string, unknown>;
+  variants?: AtomTemplate[];
 };
 
-export async function listAtomTemplates(): Promise<AtomTemplate[]> {
-  const { data } = await api.get('/atom-templates');
+export type AtomImportItem = Generated.AtomImportItem;
+
+export type AtomSource = Generated.AtomSource;
+export type AtomTestResult = Generated.AtomTestResult;
+
+export async function getLocalAtomTemplate(templateId: string, signal?: AbortSignal) {
+  const { data, headers } = await api.get<Record<string, unknown>>('/atom-templates/local', {
+    params: { template_id: templateId }, signal,
+  });
+  const version = headers.etag;
+  if (typeof version !== 'string' || !/^"[0-9a-f]{64}"$/.test(version)) {
+    throw new Error('The server did not return a template version.');
+  }
+  return { declaration: data, version };
+}
+
+export async function updateLocalAtomTemplate(templateId: string, declaration: unknown, version: string) {
+  await api.put('/atom-templates/local', declaration, {
+    params: { template_id: templateId }, headers: { 'If-Match': version },
+  });
+}
+
+export async function deleteLocalAtomTemplate(templateId: string, version: string) {
+  await api.delete('/atom-templates/local', {
+    params: { template_id: templateId }, headers: { 'If-Match': version },
+  });
+}
+
+export async function exportAtom(templateId: string): Promise<AtomSource> {
+  const { data } = await api.get<AtomSource>('/atom-templates/export', { params: { template_id: templateId } });
+  return data;
+}
+
+export async function testPythonAtom(projectId: string, content: string, recording: string): Promise<AtomTestResult> {
+  const request: Generated.AtomTestRequest = { content, recording: recording || null };
+  const { data } = await api.post<AtomTestResult>(`/projects/${projectId}/atom-templates/test`, request, { timeout: 50000 });
+  return data;
+}
+
+export async function importAtomFile(
+  filename: string, content: string, preview: boolean,
+  python?: { editing_id?: string; previous_sha256?: string },
+): Promise<AtomImportItem[]> {
+  const request: Generated.AtomImportRequest = { filename, content, preview, python_source: !!python, ...python };
+  const { data } = await api.post<AtomImportItem[]>('/atom-templates/import', request);
+  return data;
+}
+
+export async function listAtomTemplates(includeLegacy = false): Promise<AtomTemplate[]> {
+  const { data } = await api.get('/atom-templates', {
+    params: includeLegacy ? { include_legacy: true } : undefined,
+  });
   return data;
 }
 
@@ -517,8 +653,10 @@ export async function setBundleRevisionLabel(projectId: string, revision: number
   await api.put(`/projects/${projectId}/version-history/${revision}/label`, { label });
 }
 
-export async function restoreProjectRevision(projectId: string, revision: number): Promise<Project> {
-  const { data } = await api.post(`/projects/${projectId}/bundle/restore/${revision}`);
+export async function restoreProjectRevision(projectId: string, revision: number, baseRevision: number): Promise<Project> {
+  const { data } = await api.post(`/projects/${projectId}/bundle/restore/${revision}`, null, {
+    params: { base_revision: baseRevision },
+  });
   return data;
 }
 
@@ -647,6 +785,8 @@ export interface AIGenerationMetadata {
   confirmed_parameters: string[];
   confirmed_by: string;
   confirmed_at: string;
+  base_flow_version?: string | null;
+  confirmed_flow_sha256?: string | null;
   not_used_for_execution: boolean;
   settings?: {
     provider_id?: string;
@@ -703,14 +843,19 @@ export async function getAITaskEvents(projectId: string, signal?: AbortSignal): 
   return data;
 }
 
+export async function getProjectTaskEvents(projectId: string, signal: AbortSignal): Promise<Generated.AITaskEventCoverage> {
+  const { data } = await api.get(`/projects/${projectId}/task-events`, { signal });
+  return data;
+}
+
 export async function getAIProviderCatalog(signal?: AbortSignal): Promise<AIProviderCatalog> {
   const { data } = await api.get('/ai/provider', { signal });
   return data;
 }
 
-export async function importAIProviderFile(file: File, signal?: AbortSignal): Promise<AIProviderCatalog> {
+export async function importAIProviderFile(file: File, signal?: AbortSignal, preview = false): Promise<AIProviderCatalog> {
   const content = await file.text();
-  const { data } = await api.post('/ai/provider', content, {
+  const { data } = await api.post(preview ? '/ai/provider/preview' : '/ai/provider', content, {
     transformRequest: [(body: string) => body], signal,
   });
   return data;
@@ -720,7 +865,7 @@ export async function testAIEndpoint(
   request: Generated.AIEndpointTestRequest,
   signal?: AbortSignal,
 ): Promise<AIEndpointTestResult> {
-  const { data } = await api.post('/ai/test-endpoint', request, { signal, timeout: 125000 });
+  const { data } = await api.post('/ai/test-endpoint', request, { signal, timeout: 135000 });
   return data;
 }
 
@@ -728,11 +873,21 @@ export async function generateProjectAIDraft(
   projectId: string,
   request: GenerateAIDraftRequest,
 ): Promise<AIDraftFlow> {
-  // An external generation can use one additional request to repair the FlowGraph.
-  const timeout = request.ai_settings?.mode === 'openai-compatible' ? 245000 : 30000;
+  const timeout = request.ai_settings?.mode === 'openai-compatible' ? 135000 : 30000;
   const { data } = await api.post(`/projects/${projectId}/ai/draft-flow`, request, { timeout });
+  return readSavedCandidate(projectId, data.flow_id);
+}
+
+export async function reviewSavedAIFlow(projectId: string, version: string): Promise<AIDraftFlow> {
+  const { data } = await api.post(`/projects/${projectId}/ai/review-saved-flow`, null, {
+    headers: { 'If-Match': `"${version}"` },
+  });
+  return readSavedCandidate(projectId, data.flow_id);
+}
+
+async function readSavedCandidate(projectId: string, draftId: string): Promise<AIDraftFlow> {
   const draft = await getProjectAIDraft(projectId);
-  if (!draft || (data?.flow_id && draft.flow_id !== data.flow_id)) throw new Error('The pending draft changed. Reopen AI Assist to review it.');
+  if (!draft || draft.flow_id !== draftId) throw new Error('The pending draft changed. Reopen AI Assist to review it.');
   return draft;
 }
 
@@ -756,7 +911,7 @@ export async function confirmProjectAIDraft(
   confirmedParameters: string[],
   confirmedBy: string,
   draftId: string,
-): Promise<{ status: string; flow_id: string; confirmed_by: string; confirmed_count: number }> {
+): Promise<Partial<Generated.AIDraftConfirmed>> {
   const { data } = await api.post(`/projects/${projectId}/ai/confirm-draft`, {
     draft_id: draftId,
     confirmed_parameters: confirmedParameters,
@@ -765,19 +920,20 @@ export async function confirmProjectAIDraft(
   return data;
 }
 
-export async function discardProjectAIDraft(projectId: string): Promise<void> {
-  await api.delete(`/projects/${projectId}/ai/draft`);
+export async function discardProjectAIDraft(projectId: string, draftId: string): Promise<void> {
+  await api.delete(`/projects/${projectId}/ai/draft`, { params: { draft_id: draftId } });
 }
 
 export type AIParticipantAdvice = Generated.AIParticipantAdvice;
 export type AIAtomParameterAdvice = Generated.AIAtomParameterAdvice;
+export type AIAcceptedAdvice = Generated.AIAcceptedAdvice;
 
 export async function suggestParticipantMapping(
   projectId: string,
   request: Generated.AIParticipantMappingRequest,
   signal: AbortSignal,
 ): Promise<AIParticipantAdvice> {
-  const { data } = await api.post(`/projects/${projectId}/ai/participant-mapping`, request, { signal, timeout: 125000 });
+  const { data } = await api.post(`/projects/${projectId}/ai/participant-mapping`, request, { signal, timeout: 135000 });
   return data;
 }
 
@@ -786,7 +942,7 @@ export async function suggestAtomParameters(
   request: Generated.AIAtomParameterRequest,
   signal: AbortSignal,
 ): Promise<AIAtomParameterAdvice> {
-  const { data } = await api.post(`/projects/${projectId}/ai/atom-parameters`, request, { signal, timeout: 125000 });
+  const { data } = await api.post(`/projects/${projectId}/ai/atom-parameters`, request, { signal, timeout: 135000 });
   return data;
 }
 
@@ -844,7 +1000,9 @@ export async function confirmGuidedPlan(
     plan_id: plan.plan_id, preview_record_id: plan.preview_record_id,
     formal_record_ids: plan.formal_record_ids, approved_by: approvedBy,
   };
-  const { data } = await api.post(`/projects/${projectId}/guided-task/confirmation`, approval, { timeout: 90000 });
+  const { data } = await api.post(`/projects/${projectId}/guided-task/confirmation`, approval, {
+    timeout: 90000,
+  });
   return data;
 }
 

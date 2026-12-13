@@ -5,6 +5,8 @@ from __future__ import annotations
 from typing import Any
 
 from fnirs_flow.flow.models import FlowAtom, FlowGraph
+from fnirs_flow.flow.operation_parameters import canonical_operation
+from fnirs_flow.flow.research_parameters import observation_source
 from fnirs_flow.validation.models import RiskItem
 
 CATEGORY_ORDER: dict[str, int] = {
@@ -32,6 +34,19 @@ def _allowed_categories(contract: dict[str, Any], key: str) -> set[str]:
     if not isinstance(value, list):
         return set()
     return {str(item) for item in value}
+
+
+def has_order_exception(source: FlowAtom, target: FlowAtom) -> bool:
+    source_category = _category_value(source)
+    target_category = _category_value(target)
+    return (
+        target_category in _allowed_categories(_metadata_contract(source), "allowed_downstream_categories")
+        or source_category in _allowed_categories(_metadata_contract(target), "allowed_upstream_categories")
+        or (
+            target_category == "design" and source_category == "preprocessing"
+            and canonical_operation(target.operation or target.atom_type) == "build_design_matrix"
+        )
+    )
 
 
 def _risk_severity(allowed: bool, strict: str = "fatal") -> str:
@@ -90,6 +105,8 @@ def validate_empty_link_policy(flow: FlowGraph) -> list[RiskItem]:
         for port in atom.ports:
             if port.direction != "in" or not port.required:
                 continue
+            if port.name == "input_data" and observation_source(atom):
+                continue
             if (atom.id, port.name) in connected_inputs:
                 continue
             risks.append(
@@ -133,17 +150,13 @@ def validate_atom_order_contracts(flow: FlowGraph) -> list[RiskItem]:
         target_contract = _metadata_contract(target)
         source_downstream = _allowed_categories(source_contract, "allowed_downstream_categories")
         target_upstream = _allowed_categories(target_contract, "allowed_upstream_categories")
-        explicit_exception = (source_downstream and target_category in source_downstream) or (
-            target_upstream and source_category in target_upstream
-        )
-
         contract_violation = False
         if source_downstream and target_category not in source_downstream:
             contract_violation = True
         if target_upstream and source_category not in target_upstream:
             contract_violation = True
 
-        rank_violation = source_rank > target_rank and not explicit_exception
+        rank_violation = source_rank > target_rank and not has_order_exception(source, target)
         if not rank_violation and not contract_violation:
             continue
 

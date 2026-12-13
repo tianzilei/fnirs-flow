@@ -1,6 +1,8 @@
+import { countLabel } from '../../utils/wording.ts';
 import * as api from '../../api/client';
 import type { StoreGet, StoreSet, StoreState } from '../../store/types';
 import { projectRequestScope } from '../project/requestScope';
+import { withDiscoveredDatasetDefault } from '../flow/normalization';
 
 export const selectDiscoverResult = (state: StoreState) => state.discoverResult;
 export const selectParticipantTableResult = (state: StoreState) => state.participantTableResult;
@@ -13,14 +15,21 @@ export function createDataActions(set: StoreSet, get: StoreGet) {
     discover: async (datasetId: string, dataPath?: string) => {
       const { project } = get();
       if (!project) throw new Error('No project selected');
-      const request = scope.begin('data');
+      const request = scope.begin('data', false);
       set({ error: null });
       try {
         const result = await api.discoverData(project.id, datasetId, dataPath);
         if (!request.isCurrent()) return result;
         const readiness = await api.getProjectStatus(project.id);
-        if (request.isCurrent()) set({ discoverResult: result, readiness,
-          error: { message: 'Dataset discovered', detail: `${result.files} file(s), ${result.runs} run(s).` } });
+        if (request.isCurrent()) {
+          set({ discoverResult: result, participantTableResult: null, readiness,
+            error: { kind: 'success', message: 'Dataset discovered', detail: `${countLabel(result.files, 'file')}, ${countLabel(result.runs, 'run')}.` } });
+          const { flow, importStatus, setFlow } = get();
+          if (!importStatus?.read_only) {
+            const withDefault = withDiscoveredDatasetDefault(flow, result.dataset_id);
+            if (withDefault !== flow) setFlow(withDefault);
+          }
+        }
         return result;
       } catch (error: unknown) {
         if (request.isCurrent()) set({ error: { message: 'Data discovery failed', detail: api.formatApiError(error) } });
@@ -31,7 +40,7 @@ export function createDataActions(set: StoreSet, get: StoreGet) {
     importParticipantTable: async (path: string, idColumn = 'participant_id', includeColumn = '', roles = {}) => {
       const { project } = get();
       if (!project) throw new Error('No project selected');
-      const request = scope.begin('data');
+      const request = scope.begin('data', false);
       set({ error: null });
       try {
         const result = await api.importParticipantTable(project.id, {
@@ -59,7 +68,7 @@ export function createDataActions(set: StoreSet, get: StoreGet) {
         if (request.isCurrent()) set({
           importStatus: { ...importStatus,
             relinked: importStatus.relinked || relinkResult.status === 'relinked',
-            data_root: importStatus.data_root || String(relinkResult.data_root || dataRoot) },
+            data_root: importStatus.data_root || String(relinkResult.data_root || '') },
           readiness, loading: false,
         });
       } catch (error: unknown) {

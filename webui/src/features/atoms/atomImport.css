@@ -1,0 +1,216 @@
+.atom-library-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.atom-import-dialog {
+  inline-size: min(38rem, calc(100vw - 24px));
+  max-block-size: calc(100dvh - 24px);
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  color: var(--text);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
+.atom-import-dialog[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+
+.atom-import-dialog::backdrop {
+  background: rgb(15 23 42 / 45%);
+}
+
+.atom-import-dialog header,
+.atom-import-body,
+.atom-import-dialog footer {
+  padding: 16px 20px;
+}
+
+.atom-import-dialog header {
+  border-bottom: 1px solid var(--border);
+}
+
+.atom-import-dialog header h2 {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.atom-import-dialog footer {
+  border-top: 1px solid var(--border);
+}
+
+.atom-import-body {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  font-size: var(--type-control);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.atom-import-dialog p {
+  font-size: var(--type-control);
+  color: var(--text-secondary);
+}
+
+.atom-import-dialog .error-message {
+  color: var(--error);
+}
+
+.atom-import-body [role="status"]:empty {
+  display: none;
+}
+
+.atom-import-source,
+.atom-import-success {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.atom-import-item,
+.local-atom-info {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+}
+
+.atom-import-item h3 {
+  font-size: var(--type-section);
+}
+
+.atom-import-item dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 5px 16px;
+  margin-block-start: 12px;
+}
+
+.atom-import-defaults {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+}
+
+.atom-import-defaults code {
+  padding: 2px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--surface);
+}
+
+.atom-import-item dt {
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.atom-import-item code,
+.local-atom-info code {
+  font-size: var(--type-small);
+}
+
+.atom-import-success {
+  flex: none;
+  max-height: 6rem;
+  overflow: auto;
+  padding: 8px 12px;
+  background: #f0fdf4;
+  color: var(--success);
+  border: 1px solid #bbf7d0;
+  border-radius: 8px;
+  font-size: var(--type-control);
+}
+
+.atom-import-success button {
+  font: inherit;
+  color: var(--primary-dark);
+  background: none;
+  border: 0;
+  cursor: pointer;
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+}
+
+.atom-import-success button:last-child {
+  margin-inline-start: auto;
+  color: var(--text-secondary);
+}
+
+.atom-detail-panel,
+.atom-library-item .atom-info {
+  overflow-wrap: anywhere;
+}
+
+.local-atom-info .primary-button {
+  margin-block-start: 10px;
+}
+
+.atom-import-dialog.atom-template-dialog[open] {
+  display: block;
+  inline-size: min(42rem, calc(100vw - 24px));
+}
+
+.atom-template-dialog form {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  max-height: calc(100dvh - 26px);
+}
+
+.atom-template-dialog fieldset {
+  min-width: 0;
+  margin: 0;
+  border: 0;
+}
+
+.atom-template-dialog label,
+.atom-import-json {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.atom-template-dialog :is(input, select, textarea),
+.atom-import-json textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+
+.atom-template-dialog textarea,
+.atom-import-json textarea {
+  resize: vertical;
+}
+
+.atom-template-dialog .atom-template-json,
+.atom-import-json textarea {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+.atom-template-dialog summary {
+  cursor: pointer;
+}
+
+.atom-template-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 12px;
+}
+
+.atom-template-dialog details .atom-template-fields {
+  margin-top: 8px;
+}

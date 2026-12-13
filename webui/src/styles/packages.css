@@ -1,3 +1,35 @@
+.methods-panel {
+  min-inline-size: 0;
+}
+
+.methods-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.methods-preview {
+  min-inline-size: 0;
+  max-block-size: min(46vh, 30rem);
+  overflow: auto;
+  padding: 18px clamp(14px, 3vw, 32px);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--control-radius);
+  color: var(--text);
+  font-size: var(--type-body);
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.methods-preview::first-line {
+  font-weight: 650;
+}
+
 .import-content,
 .export-content {
   display: grid;
@@ -116,72 +148,23 @@
   color: var(--text);
 }
 
-.package-archive {
-  display: grid;
-  justify-items: start;
-  gap: 8px;
-  margin-block-start: 3px;
-  padding-block-start: 12px;
-  border-block-start: 1px solid var(--border);
-}
-
-.package-archive [role='group'] {
-  display: grid;
-  gap: 8px;
-}
-
-.profile-cards {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
-  gap: 10px;
-}
-
-.profile-card {
-  display: grid;
-  align-content: start;
-  justify-items: stretch;
-  gap: 7px;
-  padding: 12px 14px;
-  border: 1px solid var(--border-strong);
-  border-radius: 8px;
-  background: var(--surface);
-  color: var(--text);
-  text-align: start;
-  cursor: pointer;
-}
-
-.profile-card:hover:not(:disabled),
-.profile-card[aria-pressed='true'] {
-  border-color: var(--primary);
-}
-
-.profile-card[aria-pressed='true'] {
-  background: #eff6ff;
-}
-
-.profile-card:disabled {
-  cursor: not-allowed;
-}
-
-.profile-card-header {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) 16px;
-  align-items: start;
-  gap: 7px;
-  line-height: var(--line-heading);
-}
-
-.profile-card-header svg {
-  color: var(--primary-dark);
-}
-
-.profile-card strong {
+.package-panel,
+.package-panel header,
+.package-panel code,
+.package-panel p,
+.package-file-list li,
+.export-review header,
+.export-review-body {
+  min-inline-size: 0;
   overflow-wrap: anywhere;
 }
 
-.profile-description {
-  color: var(--text-secondary);
-  font-size: var(--type-control);
+.package-file-scroll {
+  min-inline-size: 0;
+  max-block-size: 46vh;
+  overflow: auto;
+  border-radius: 6px;
+  overscroll-behavior: contain;
 }
 
 .package-file-list {
@@ -205,16 +188,65 @@
   color: var(--text-secondary);
 }
 
-.package-more-files summary {
-  inline-size: fit-content;
-  padding: 4px 7px;
-  color: var(--primary-dark);
-  font-weight: 650;
-  cursor: pointer;
+.export-review {
+  inline-size: min(44rem, calc(100vw - 24px));
+  max-block-size: calc(100dvh - 24px);
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  color: var(--text);
+  background: var(--surface);
+  box-shadow: var(--shadow);
 }
 
-.package-more-files[open] summary {
-  margin-block-end: 8px;
+.export-review[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+
+.export-review::backdrop {
+  background: rgb(15 23 42 / 45%);
+}
+
+.export-review header,
+.export-review-body,
+.export-review footer {
+  padding: 14px clamp(12px, 3vw, 20px);
+}
+
+.export-review header {
+  border-block-end: 1px solid var(--border);
+}
+
+.export-review h2 {
+  margin-block-end: 5px;
+  font-size: 1.25rem;
+}
+
+.export-review p {
+  font-size: var(--type-control);
+  color: var(--text-secondary);
+}
+
+.export-review-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.export-review .package-file-scroll {
+  flex: 1 1 auto;
+  min-block-size: 6rem;
+  max-block-size: 38dvh;
+}
+
+.export-review footer {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  border-block-start: 1px solid var(--border);
 }
 
 .package-panel.export-success {
@@ -230,7 +262,7 @@
   font-weight: 700;
 }
 
-.export-success-header p {
+.export-success-header h3 {
   color: inherit;
 }
 
@@ -263,4 +295,14 @@
 
 .export-result-path code {
   overflow-wrap: anywhere;
+}
+
+.imported-package-links {
+  display: grid;
+  gap: 10px;
+}
+
+.imported-package-links .page-actions {
+  justify-content: flex-start;
+  flex-wrap: wrap;
 }

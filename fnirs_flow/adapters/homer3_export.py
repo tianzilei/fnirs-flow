@@ -20,6 +20,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from fnirs_flow.adapters.export_parameters import export_parameters
+
 
 class Homer3ProcessStep(BaseModel):
     """A single step in a Homer3 process stream."""
@@ -176,21 +178,19 @@ def _map_cbsi_params(flow_params: dict[str, Any]) -> tuple[dict[str, Any], list[
 def _map_bll_params(flow_params: dict[str, Any]) -> tuple[dict[str, Any], list[str], list[str]]:
     """Map Beer-Lambert law parameters.
 
-    Homer3 expects one DPF per wavelength.  fnirs-flow carries a single
-    partial-pathlength factor, so it is expanded to both entries and the loss
-    of per-wavelength specificity is reported explicitly.
+    Preserve per-wavelength factors and expand scalar inputs to both wavelengths.
     """
     params: dict[str, Any] = {"DPF": [6.0, 6.0]}
     consumed: set[str] = set()
     warnings: list[str] = []
     if flow_params.get("ppf") is not None:
-        ppf = float(flow_params["ppf"])
-        params["DPF"] = [ppf, ppf]
+        ppf = flow_params["ppf"]
+        if isinstance(ppf, (list, tuple)):
+            params["DPF"] = [float(value) for value in ppf]
+        else:
+            params["DPF"] = [float(ppf), float(ppf)]
+            warnings.append("LOSSY_PARAMETER_MAPPING: scalar ppf expanded to both DPF wavelengths")
         consumed.add("ppf")
-        warnings.append(
-            "LOSSY_PARAMETER_MAPPING: ppf mapped to DPF=[ppf, ppf]; "
-            "Homer3's DPF is per-wavelength and fnirs-flow stores a single factor"
-        )
     if "DPF" in flow_params and flow_params["DPF"] is not None:
         params["DPF"] = flow_params["DPF"]
         consumed.add("DPF")
@@ -372,8 +372,7 @@ def convert_flow_to_homer3(
     config = Homer3ProcessConfig()
 
     for atom in flow_atoms:
-        atom_type = str(atom.get("atom_type") or atom.get("type", ""))
-        params = (atom.get("config") or {}).get("parameters") or {}
+        atom_type, params = export_parameters(atom)
 
         mapping = ATOM_TO_HOMER3.get(atom_type)
         if mapping is None or mapping["func"] is None:

@@ -1,10 +1,10 @@
 # Public Repository Sync Specification
 
 This document defines how to sync the private development repository into the
-public `fnirs-flow` repository and what must be checked after every sync. The
-public repository is a code-oriented release tree. It must remain installable,
-testable, and free of private manuscript, literature, sample-data, output, cache,
-and platform metadata content.
+public `fnirs-flow` repository and what to check before syncing, committing,
+and pushing. The public repository is a code-oriented release tree. It must
+remain installable, testable, and free of private manuscript, literature,
+sample-data, output, cache, and platform metadata content.
 
 ## Source and commit history
 
@@ -17,6 +17,63 @@ Each public update is one synchronization commit. Include a `Source-Commit`
 trailer with the full development commit ID. Keep the generated files together
 with the copied files. Resolve review findings in development and rerun the
 sync before committing the public update.
+
+### Check the public history
+
+Run this check before starting each sync, before every commit to the public
+repository, and again before pushing. In the public checkout, fetch `main`
+from the public remote. A failed fetch blocks the gate because a cached
+remote-tracking ref may miss new commits.
+
+```bash
+(
+  git fetch origin refs/heads/main &&
+  public_tip=$(git rev-parse --verify FETCH_HEAD) &&
+  verified_tip=6e8ebb7446cc80d0deeda5d25eb8955c7c31e62e &&
+  git merge-base --is-ancestor "$verified_tip" "$public_tip" &&
+  git log --format='%H %s%n%b' "$verified_tip..$public_tip" &&
+  git log --format='%H %s%n%b' "$public_tip..HEAD"
+)
+```
+
+Use the audited tip shown above or the exact SHA of a later tip with a recorded
+audit. If that commit is missing or is no longer an ancestor of remote `main`,
+stop and audit the full `main` history before establishing a new verified tip.
+Inspect all commits in both ranges, including merge parents. A `sync` subject
+alone is insufficient evidence. For each new sync commit, check its
+`Source-Commit` against the committed development source and verify the public
+tree against the generated snapshot and the manifest. The audited baseline
+includes historical snapshots verified through their manifests and marked with
+`Original-Sync` trailers. Use `Source-Commit` for new syncs.
+
+Treat direct public edits, merge commits, and commits without verifiable
+sync provenance as non-sync commits. Record their SHAs and affected paths and
+review them using the procedure below. If a non-sync commit exists on the
+remote, pause publication until the public history is repaired through a
+separately approved operation. Build the candidate in a clean public checkout
+based on the verified remote tip. Before committing, its `HEAD` must equal that
+tip. Before pushing, the candidate must contain exactly one verified sync
+commit based directly on that tip. Use a fast-forward push for routine syncs.
+If remote `main` has moved, review the new commits and regenerate the candidate
+against the new verified tip.
+
+### Bring necessary public changes back to development
+
+Before generating the snapshot, inspect the diffs of public-only commits
+identified by the history check and compare their changes with the intended
+development branch. For each commit, record what is already in development,
+what needs to be brought back, and what is obsolete or out of scope. Use the
+actual changes to make this decision, since equivalent fixes may have different
+commit IDs or have been split across commits.
+
+Cherry-pick a commit with `git cherry-pick -x <public-commit>` when its entire
+patch belongs in development. For mixed commits, apply only the required
+changes and record the original public SHA in the development commit message.
+Avoid importing the public branch wholesale or carrying over generated release
+metadata. Review and test the recovered changes, commit them in development,
+then select a development commit that contains them as the source for the new
+snapshot. Record the reviewed public tip, the disposition of each public-only
+commit, and the resulting development SHA in the release record.
 
 ## Scope
 
@@ -38,6 +95,7 @@ Included content:
 - Public documentation: `docs/README.md`,
   `docs/specs/fnirs_flow_public_api.md`, `docs/specs/fnirs_flow_harness.md`,
   `docs/specs/method_atom_parameter_ui_contract.md`,
+  `docs/specs/research_atoms.md`,
   `docs/specs/package_profile_spec.md`,
   `docs/specs/mvp_task_glm_acceptance_checklist.md`, and
   `docs/specs/vendor_processed_hb_analysis.md`
@@ -127,6 +185,9 @@ public verification surface.
 
 ## Pre-Sync Checklist
 
+- The [public history check](#check-the-public-history) is complete and all
+  [necessary public changes](#bring-necessary-public-changes-back-to-development)
+  have been committed in development.
 - The development commit includes the intended source and documentation
   changes. Verify that an export checkout has no local changes before syncing.
 - `README.md`, `CHANGELOG.md`, `docs/README.md`, public specs, licenses, and
@@ -148,8 +209,7 @@ public verification surface.
 
 After the clean sync, inspect the candidate public tree before committing or
 publishing it. Compare the committed or staged bytes with the manifest.
-When merging a validated release branch, compare the merge tree with the
-validated candidate and investigate any difference before publication.
+Compare the final commit tree with the validated candidate before publication.
 
 ```bash
 git status --short
@@ -208,6 +268,10 @@ intentionally excluded.
 
 Commit or push the public repository only when:
 
+- The [public history check](#check-the-public-history) was repeated against
+  the freshly fetched remote tip. The staged update will create one sync
+  commit, or the branch being pushed contains exactly that one verified sync
+  commit.
 - The post-sync audit is complete.
 - The staged public files match the generated snapshot and the manifest
   records their hashes. The synchronization commit identifies the development

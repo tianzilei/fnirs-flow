@@ -49,9 +49,9 @@ _PREVIEW_OPERATIONS = {
 
 class TaskPreviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    record_id: str = Field(min_length=1)
-    confirmation_id: str = ""
-    idempotency_key: str = Field(default="", max_length=200)
+    record_id: str = Field(min_length=1, pattern=r"\S")
+    confirmation_id: str = Field(min_length=1, pattern=r"\S")
+    idempotency_key: str = Field(min_length=1, max_length=200, pattern=r"\S")
 
 
 class TaskPreviewScope(BaseModel):

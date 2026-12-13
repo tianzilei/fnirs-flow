@@ -2,6 +2,12 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
+import pytest
+
+from fnirs_flow.compiler.compiler import compile_flow
 from fnirs_flow.flow.models import (
     AdapterDefinition,
     FlowEdge,
@@ -11,6 +17,8 @@ from fnirs_flow.flow.models import (
     NodePort,
 )
 from fnirs_flow.validation.adapters import validate_adapters
+from fnirs_flow.validation.api import validate_flow
+from fnirs_flow.validation.graph import validate_atom_slot_contracts
 
 
 class TestAdapterValidation:
@@ -80,3 +88,23 @@ class TestAdapterValidation:
         risks = validate_adapters(flow)
         assert any("No adapter found" in r.message for r in risks)
         assert any(r.severity == "fatal" for r in risks)
+
+
+    def test_slot_risk_requires_unique_compatible_adapter(self):
+        registry = [AdapterDefinition(adapter_id="a", name="A", source_type="X", target_type="Y")]
+        for adapter, expected in [(None, False), ("a", False), ("unknown", True)]:
+            flow = self._make_flow("X", "Y", adapter_id=adapter, registry=registry)
+            assert bool(validate_atom_slot_contracts(flow)) == expected
+        assert validate_atom_slot_contracts(self._make_flow("X", "Y"))
+        registry.append(AdapterDefinition(adapter_id="b", name="B", source_type="X", target_type="Y"))
+        assert validate_atom_slot_contracts(self._make_flow("X", "Y", registry=registry))
+
+
+@pytest.mark.parametrize("name", ["demo_resting_state_flow", "demo_ml_validation_flow"])
+def test_demo_adapter_validation(name, tmp_path):
+    demo = json.loads((Path(__file__).parents[1] / "configs" / f"{name}.json").read_text())
+    result = validate_flow(demo)
+    assert not result.errors
+    assert not [risk for risk in result.risks if risk.severity in ("high", "fatal")]
+    assert any(risk.code == "ADAPTER_AUTO_RESOLVED" for risk in result.risks)
+    compile_flow(demo, tmp_path)

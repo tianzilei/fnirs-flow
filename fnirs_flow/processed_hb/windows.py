@@ -460,6 +460,7 @@ def extract_processed_hb_channel_window_features(
                                 float(
                                     np.sum(
                                         np.diff(t)
+                                        * (np.diff(np.flatnonzero(valid_sel)) == 1)
                                         * (np.abs(x[:-1]) + np.abs(x[1:]))
                                         * 0.5
                                     )

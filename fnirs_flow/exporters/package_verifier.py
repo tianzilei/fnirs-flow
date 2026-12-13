@@ -10,9 +10,11 @@ from pathlib import Path, PurePosixPath
 
 from pydantic import BaseModel, Field
 
+from fnirs_flow.execution.method_files import METHODS_FILE, PROCESSED_MANIFEST, PROCESSED_METHODS_FILE, REPORT_MEMBERS
 from fnirs_flow.exporters.package_policy import (
     ABSOLUTE_MAX_PACKAGE_BYTES,
     MAX_MANIFEST_BYTES,
+    required_package_files,
     validate_archive_size,
 )
 from fnirs_flow.infrastructure.filesystem import is_macos_metadata_path
@@ -119,7 +121,7 @@ def verify_package(
                 result.warnings.append(f"Profile mismatch: expected {expected_profile}, got {profile}")
 
             # Check required files based on profile
-            required_files = _get_required_files(profile)
+            required_files = required_package_files(profile)
             manifest_files = manifest_data.get("files", {})
 
             for req_file in required_files:
@@ -135,7 +137,7 @@ def verify_package(
                         actual_checksum = _compute_file_hash(zf, file_path)
                         if actual_checksum != expected_checksum:
                             result.checksum_mismatches.append(file_path)
-                elif file_path in required_files:
+                elif file_path in required_files or file_path in REPORT_MEMBERS or file_path == "methods.txt":
                     # A manifest entry is not proof that the member exists.
                     if file_path not in result.missing_files:
                         result.missing_files.append(file_path)
@@ -158,11 +160,32 @@ def verify_package(
                     if not uri.startswith(prefix):
                         continue
                     member = uri.removeprefix(prefix)
-                    if not is_checksummed_atom_output(member) or member in excluded:
+                    if (not is_checksummed_atom_output(member) and member not in REPORT_MEMBERS) or member in excluded:
                         continue
                     if member not in archive_files or member not in manifest_files:
                         result.missing_files.append(member)
                     elif not artifact.get("sha256") or artifact["sha256"] != manifest_files[member].get("sha256"):
+                        result.checksum_mismatches.append(member)
+
+            excluded = {item["name"] for item in manifest_data.get("excluded_members", [])}
+            for log, member in (("execution_summary.json", METHODS_FILE), (PROCESSED_MANIFEST, PROCESSED_METHODS_FILE)):
+                if log not in archive_files or member in excluded:
+                    continue
+                data = json.loads(zf.read(log))
+                if log == "execution_summary.json" and data.get("data_branch") == "vendor_processed_hb":
+                    member = PROCESSED_METHODS_FILE
+                    if member in excluded:
+                        continue
+                receipt = data.get("methods", {})
+                digests = []
+                if receipt.get("status") == "published":
+                    digests.append(receipt.get("sha256"))
+                if log == PROCESSED_MANIFEST and "methods.txt" in data.get("output_artifact_sha256", {}):
+                    digests.append(data["output_artifact_sha256"]["methods.txt"])
+                if digests:
+                    if member not in archive_files or member not in manifest_files:
+                        result.missing_files.append(member)
+                    elif set(digests) != {manifest_files[member].get("sha256")}:
                         result.checksum_mismatches.append(member)
 
             # Update validity
@@ -177,37 +200,6 @@ def verify_package(
         result.errors.append(f"Verification error: {e}")
 
     return result
-
-
-def _get_required_files(profile: str) -> list[str]:
-    """Get required files for a package profile."""
-    # Base required files
-    required = [
-        "plan.json",
-        "manifest.json",
-    ]
-
-    # Profile-specific requirements
-    if profile == "reproducibility_package":
-        required.extend([
-            "execution_dag.json",
-            "adapter_manifest.json",
-            "risk_register.json",
-            "reproducibility_manifest.json",
-        ])
-    elif profile == "reviewer_package":
-        required.extend([
-            "execution_dag.json",
-            "adapter_manifest.json",
-            "risk_register.json",
-            "reproducibility_manifest.json",
-        ])
-    elif profile == "submission_package":
-        required.extend([
-            "risk_register.json",
-        ])
-
-    return required
 
 
 def _is_safe_member_path(name: str) -> bool:

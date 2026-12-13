@@ -12,12 +12,13 @@ from typing import Any
 from fnirs_flow.domain.errors import ProjectBundleError
 from fnirs_flow.domain.project_flow import assert_project_editable
 from fnirs_flow.domain.project_models import ProjectRead
+from fnirs_flow.infrastructure.store.access import StoreAccess
 from fnirs_flow.infrastructure.transaction import ProjectTransaction, recover_staging_directories
 
 logger = logging.getLogger(__name__)
 
 
-class ProjectBundleMixin:
+class ProjectBundleMixin(StoreAccess):
     """Bundle lifecycle: loading, workspace materialization, status, and revision restore."""
 
     def _load_all(self, *, lazy: bool = True) -> None:
@@ -150,12 +151,13 @@ class ProjectBundleMixin:
             "lock_owner": lock_owner,
         }
 
-    def restore_bundle_revision(self, project_id: str, revision: int) -> ProjectRead | None:
+    def restore_bundle_revision(self, project_id: str, revision: int, *, base_revision: int) -> ProjectRead | None:
         if self._find_project(project_id) is None:
             return None
 
         with ProjectTransaction(
             self, project_id, reason=f"restored_revision_{revision}", restore_unreadable=True,
+            base_revision=base_revision,
         ) as tx:
             assert_project_editable(self, project_id)
             # Extract retained version to staging instead of workspace

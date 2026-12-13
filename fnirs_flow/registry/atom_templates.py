@@ -27,6 +27,27 @@ ALL_METHOD_ATOM_TEMPLATES = ALL_ATOM_TEMPLATES
 LOCAL_METHOD_ATOM_TEMPLATES: list[MethodAtomTemplate] = []
 _LOCAL_LIBRARY_STATE: dict[str, object] | None = None
 
+# A shared dispatcher alone is insufficient: for example, notch and band-pass
+# filters use the same dispatcher but represent different methods.
+_EVIDENCE_VARIANTS = {
+    "optical_density": ("atom_optical_density",),
+    "short_channel_regression": ("atom_short_channel_regression",),
+    "first_level_glm": ("atom_first_level_glm",),
+    "multiple_comparison_correction": ("atom_multiple_comparison_correction",),
+    "combat_harmonization": ("atom_combat_harmonization",),
+    "beer_lambert_law": ("atom_mbll_conversion",),
+    "block_averaging": ("atom_block_average",),
+    "graph_theory": ("atom_graph_theory_metrics",),
+    "connectivity_analysis": ("atom_resting_connectivity",),
+}
+_SELECTABLE_VARIANTS = {
+    "snirf_reader": ("cedalion_snirf_reader", "atom_hardware_import"),
+    "optical_density": ("cedalion_optical_density",),
+    "beer_lambert_law": ("cedalion_beer_lambert",),
+    "bandpass_filter": ("atom_bandpass_filter",),
+    "feature_extraction": ("atom_ml_feature_extraction",),
+}
+
 
 def _merge_compatible_operation_templates(
     templates: list[MethodAtomTemplate],
@@ -46,7 +67,7 @@ def _merge_compatible_operation_templates(
         operation = str(template.operation or template.atom_type)
         key = (operation, template.category)
         canonical_index = canonical_by_operation.get(key)
-        if canonical_index is None or template.backend_binding is not None:
+        if canonical_index is None or template.backend_binding is not None or template.origin.value == "imported":
             canonical_by_operation.setdefault(key, len(consolidated))
             consolidated.append(template)
             continue
@@ -71,6 +92,44 @@ def _merge_compatible_operation_templates(
         canonical.tags = list(dict.fromkeys([*canonical.tags, *template.tags]))
         merged_ids[template.template_id] = canonical.template_id
     return consolidated, merged_ids
+
+
+def method_atom_catalog(
+    templates: list[MethodAtomTemplate],
+) -> tuple[list[MethodAtomTemplate], dict[str, str], dict[str, tuple[str, ...]]]:
+    """Project the registry into one catalog entry per method with known variants."""
+    consolidated, aliases = _merge_compatible_operation_templates(templates)
+    by_id = {template.template_id: template for template in consolidated}
+    selectable = {}
+    for template_id in dict.fromkeys([*_EVIDENCE_VARIANTS, *_SELECTABLE_VARIANTS]):
+        primary = by_id.get(template_id)
+        if primary is None:
+            continue
+        evidence_ids = tuple(item for item in _EVIDENCE_VARIANTS.get(template_id, ()) if item in by_id)
+        variant_ids = tuple(item for item in _SELECTABLE_VARIANTS.get(template_id, ()) if item in by_id)
+        if variant_ids:
+            selectable[template_id] = variant_ids
+        aliases.update(dict.fromkeys(evidence_ids, template_id))
+        if evidence_ids or variant_ids:
+            primary.evidence_refs = list(dict.fromkeys([
+                *primary.evidence_refs,
+                *(ref for item in (*evidence_ids, *variant_ids) for ref in by_id[item].evidence_refs),
+            ]))
+            primary.metadata["evidence_template_ids"] = [
+                item for item in (*evidence_ids, *variant_ids) if by_id[item].evidence_refs
+            ]
+    # A local preset using an existing operation belongs under its method.
+    # Keep each declaration addressable by its own ID for saved Flows.
+    hidden = set(aliases) | {item for items in selectable.values() for item in items}
+    primary_ids: dict[tuple[object, str], str] = {}
+    for template in consolidated:
+        if template.template_id in hidden:
+            continue
+        key = (template.category, template.operation or template.atom_type)
+        primary_id = primary_ids.setdefault(key, template.template_id)
+        if template.origin.value == "imported" and template.template_id != primary_id:
+            selectable[primary_id] = (*selectable.get(primary_id, ()), template.template_id)
+    return consolidated, aliases, selectable
 
 
 def refresh_method_atom_templates(
@@ -128,7 +187,8 @@ def refresh_method_atom_templates(
         *LITERATURE_METHOD_ATOM_TEMPLATES,
         *LOCAL_METHOD_ATOM_TEMPLATES,
     ]
-    combined, merged_template_ids = _merge_compatible_operation_templates(raw_combined)
+    _, merged_template_ids, _ = method_atom_catalog(raw_combined)
+    combined = [template.model_copy(deep=True) for template in raw_combined]
     operation_groups: dict[str, list[str]] = {}
     for template in combined:
         operation_groups.setdefault(str(template.operation or template.atom_type), []).append(template.template_id)

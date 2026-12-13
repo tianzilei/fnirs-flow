@@ -86,7 +86,8 @@ def build_processed_hb_manifest(
             status, reason = "excluded", "COMPANION_MISSING" if not matches else "COMPANION_AMBIGUOUS"
         else:
             companion_path = matches[0].relative_to(base).as_posix()
-        seen_ids.add(fnirs_id)
+        if role in allowed:
+            seen_ids.add(fnirs_id)
         companion_obj = matches[0] if companion_path else None
         out.append(
             {

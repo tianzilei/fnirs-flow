@@ -17,6 +17,7 @@ import fnirs_flow
 from fnirs_flow.adapters.vendor_processed_hb import PARSER_VERSION
 from fnirs_flow.analysis.design_models import DESIGN_IMPLEMENTATION_VERSION
 from fnirs_flow.data.processed_hb_models import DataManifest
+from fnirs_flow.execution.method_files import publish_processed_methods
 from fnirs_flow.execution.processed_hb_outputs import write_processed_hb_derivatives
 from fnirs_flow.execution.processed_hb_runtime import _git_commit, _portable_execution_command
 from fnirs_flow.infrastructure.filesystem import sha256_file
@@ -42,6 +43,7 @@ class PublishContext:
     requested_estimands: set[tuple[str, str, str]]
     eligible_pairs: set[str]
     successful_pairs: set[str]
+    successful_records: set[str]
     started: datetime
     resolved_mapping_path: Path | None
     fnirs_record_ids: list[str] | None
@@ -67,6 +69,16 @@ def publish_run(ctx: PublishContext) -> dict[str, Any]:
     record_pair_ids = ctx.record_pair_ids
 
     finished = datetime.now(timezone.utc)
+    # A secondary window failure is auditable without invalidating a successful primary fit.
+    statuses = {
+        row["fnirs_record_id"]: (
+            "completed" if row["fnirs_record_id"] in ctx.successful_records else
+            "skipped" if not row["analysis_included"] or not row.get("event_primary_eligible", True) else "failed"
+        )
+        for row in rows["runs"]
+    }
+    failed_ids = {record_id for record_id, status in statuses.items() if status == "failed"}
+    counts = Counter(statuses.values())
     summary = Counter(row.get("reason_code", "") for row in rows["exclusions"])
     contrast_counts = {}
     for model_id, contrast_id, chromophore in sorted(requested_estimands):
@@ -107,6 +119,7 @@ def publish_run(ctx: PublishContext) -> dict[str, Any]:
         "solver_config": preset["solver_config"],
         "covariance_config": preset["covariance_config"],
         "design_gates": preset["design_gates"],
+        "record_status_counts": dict(counts),
         "expected_counts": {
             "runs": len(rows["runs"]),
             "local_inputs": sum(r.get("discovery_status") == "available" for r in rows["runs"]),
@@ -215,10 +228,11 @@ def publish_run(ctx: PublishContext) -> dict[str, Any]:
             approval_status="pending",
             freeze_id=analysis_manifest.get("analysis_version", preset.get("analysis_version", "v1")),
         )
+    report = publish_processed_methods(analysis_manifest, rows, preset, compiled, derivatives, paths)
     analysis_manifest["output_artifact_sha256"] = {
         path.relative_to(derivatives).as_posix(): sha256_file(path)
         for path in sorted(derivatives.rglob("*"))
-        if path.is_file() and path != paths["analysis_manifest"]
+        if path.is_file() and path != paths["analysis_manifest"] and (path != report or "methods" in paths)
     }
     dag_path = compiled / "execution_dag.json"
     if dag_path.is_file() and successful_pairs:
@@ -246,16 +260,18 @@ def publish_run(ctx: PublishContext) -> dict[str, Any]:
             and atom.get("operation") in outputs_by_operation
             and all(name in digests for name in outputs_by_operation[atom["operation"]])
         ]
-    # ``Path.replace`` is not reliable here on Windows when the destination
-    # was created earlier in the same pipeline run (it can fail with
-    # ``WinError 5`` despite both files being writable).  The manifest is a
-    # generated derivative and this is its final write, so write the complete
-    # payload directly rather than leaving a stale, unhashed manifest behind.
+    # Write directly to avoid Windows replacement failures on the existing manifest.
     paths["analysis_manifest"].write_text(
         json.dumps(analysis_manifest, indent=2, ensure_ascii=False, allow_nan=False), encoding="utf-8"
     )
     return {
         "derivatives": str(derivatives),
+        "record_statuses": statuses,
+        "total_runs": len(statuses),
+        "successful_runs": counts["completed"],
+        "failed_runs": counts["failed"],
+        "skipped_runs": counts["skipped"],
+        "failure_ids": sorted(failed_ids),
         "successful_record_pairs": len(successful_pairs),
         "exclusions": len(rows["exclusions"]),
         "artifacts": {key: str(value) for key, value in paths.items()},

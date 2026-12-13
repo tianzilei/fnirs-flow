@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
@@ -151,7 +152,8 @@ def dry_run(
         dag_path = plan_dir / "execution_dag.json"
         if not dag_path.exists():
             raise FileNotFoundError(f"execution_dag.json not found in {plan_dir}")
-    dag = json.loads(dag_path.read_text(encoding="utf-8"))
+    dag_bytes = dag_path.read_bytes()
+    dag = json.loads(dag_bytes)
     atoms = execution_atoms(dag)
     run_scoped_steps = [
         str(atom.get("atom_id", ""))
@@ -213,6 +215,8 @@ def dry_run(
         total_runs=len(runs),
         planned_runs=runs,
         summary={
+            "dag_relative_path": dag_path.relative_to(plan_dir).as_posix(),
+            "dag_sha256": sha256(dag_bytes).hexdigest(),
             "dag_nodes": len(atoms),
             "dag_atoms": len(atoms),
             "execution_layers": len(dag.get("execution_layers", [])),
@@ -226,8 +230,9 @@ def dry_run(
         dirs = ensure_derivatives_layout(outdir)
 
         # Write to derivatives/reports/
-        _write_run_report(dirs["reports"], result, plan_dir)
-        _write_run_json(dirs["reports"], result, plan_dir)
+        plan_uri = "project://outputs/compiled" if dag_path.parent == compiled_dir else "project://outputs"
+        _write_run_report(dirs["reports"], result, plan_uri)
+        _write_run_json(dirs["reports"], result, plan_uri)
 
         # Write run_history.jsonl to logs/
         _append_run_history(dirs["logs"], result)
@@ -235,13 +240,15 @@ def dry_run(
     return result
 
 
-def _write_run_report(outdir: Path, result: DryRunResult, plan_dir: Path) -> None:
+def _write_run_report(outdir: Path, result: DryRunResult, plan_uri: str) -> None:
     """Write run_report.md with summary stats and planned runs table."""
 
     lines = [
         "# Dry-Run Report",
         "",
-        "**Plan directory:** `project://outputs/compiled`",
+        f"**Plan directory:** `{plan_uri}`",
+        f"**DAG:** `{result.summary['dag_relative_path']}`",
+        f"**DAG SHA-256:** `{result.summary['dag_sha256']}`",
         f"**Generated:** {datetime.now(timezone.utc).isoformat()}",
         "",
         "## Summary",
@@ -268,7 +275,7 @@ def _write_run_report(outdir: Path, result: DryRunResult, plan_dir: Path) -> Non
     (outdir / "run_report.md").write_text("\n".join(lines), encoding="utf-8")
 
 
-def _write_run_json(outdir: Path, result: DryRunResult, plan_dir: Path) -> None:
+def _write_run_json(outdir: Path, result: DryRunResult, plan_uri: str) -> None:
     """Write run_report.json with full DryRunResult."""
     data = result.model_dump()
     for run in data.get("planned_runs", []):
@@ -278,7 +285,7 @@ def _write_run_json(outdir: Path, result: DryRunResult, plan_dir: Path) -> None:
             run["data_path"] = Path(str(run["data_path"])).name
         if Path(str(run.get("events_path", ""))).is_absolute():
             run["events_path"] = Path(str(run["events_path"])).name
-    data["plan_dir"] = "project://outputs/compiled"
+    data["plan_dir"] = plan_uri
     data["generated_at"] = datetime.now(timezone.utc).isoformat()
     (outdir / "run_report.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
 

@@ -73,8 +73,10 @@ def join_channel_annotation_table_handler(context):
     p = {k: v for k, v in context.parameters.items() if not k.startswith("_")}
     return join_channel_annotation_table(
         p.get("path") or p.get("mapping") or context.raw,
-        p.get("channels", []),
+        context.parameters.get("_inputs", {}).get("channels", p.get("channels", [])),
         expected_channel_count=p.get("expected_channel_count"),
+        allowed_probe_roles=p.get("allowed_probe_roles", ("subject_re",)),
+        mapping_version=p.get("mapping_version", ""),
     )
 
 

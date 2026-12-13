@@ -15,6 +15,8 @@ from typing import TYPE_CHECKING, Any
 
 from fastapi import Request
 
+from fnirs_flow.settings import Settings
+
 if TYPE_CHECKING:
     from fnirs_flow.api.jobs import ExecutionJobManager
 
@@ -23,6 +25,7 @@ _service_context: ContextVar[Any] = ContextVar("fnirs_flow_api_service")
 _jobs_context: ContextVar[ExecutionJobManager] = ContextVar("fnirs_flow_api_jobs")
 _validation_context: ContextVar[Callable[[Any, str], bool]] = ContextVar("fnirs_flow_api_validation")
 _path_resolver_context: ContextVar[Callable[[str, str, str], Path]] = ContextVar("fnirs_flow_api_path_resolver")
+_settings_context: ContextVar[Settings] = ContextVar("fnirs_flow_api_settings")
 
 
 async def bind_router_context(request: Request) -> AsyncIterator[None]:
@@ -34,6 +37,7 @@ async def bind_router_context(request: Request) -> AsyncIterator[None]:
         (_jobs_context, _jobs_context.set(state.job_manager_provider())),
         (_validation_context, _validation_context.set(state.validation_provider)),
         (_path_resolver_context, _path_resolver_context.set(state.path_resolver)),
+        (_settings_context, _settings_context.set(state.settings)),
     ]
     try:
         yield
@@ -44,6 +48,10 @@ async def bind_router_context(request: Request) -> AsyncIterator[None]:
 
 def current_store() -> Any:
     return _store_context.get()
+
+
+def current_settings() -> Settings:
+    return _settings_context.get()
 
 
 def current_service() -> Any:

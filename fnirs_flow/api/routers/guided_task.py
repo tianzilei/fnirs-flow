@@ -7,12 +7,13 @@ import os
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import FileResponse
 
 from fnirs_flow.api.error_responses import api_error, project_capacity_error
+from fnirs_flow.api.guided_access import require_guided_operator, resolve_authorized_data_root
 from fnirs_flow.api.guided_actions import (
     GUIDED_READ_VERSION_HEADER,
     GUIDED_WRITE_CONTRACT_HEADER,
@@ -25,9 +26,15 @@ from fnirs_flow.api.jobs import (
     TaskSubmissionConflict,
     status_read_request,
 )
-from fnirs_flow.api.router_dependencies import bind_router_context, current_job_manager, current_store
-from fnirs_flow.api.routers.execution import get_execution_attempt
-from fnirs_flow.api.routers.packages import read_export_package_endpoint
+from fnirs_flow.api.router_dependencies import bind_router_context, current_job_manager, current_settings, current_store
+from fnirs_flow.api.routers.packages import (
+    archive_run_response,
+    download_export_package_endpoint,
+    export_package_response,
+    prepare_export_response,
+    read_export_package_response,
+)
+from fnirs_flow.api.routers.projects import _CREATION_KEY_PATTERN, ProjectCreateReceipt, create_project
 from fnirs_flow.application.data_use_cases import discover_project_data
 from fnirs_flow.application.errors import (
     ProjectDataNotReadyError,
@@ -35,7 +42,9 @@ from fnirs_flow.application.errors import (
     ProjectRevisionConflictError,
     StaleCompiledPlanError,
 )
+from fnirs_flow.application.guided_contract import GUIDED_ATTEMPT_ID_PATTERN, has_guided_formal_scope
 from fnirs_flow.application.guided_task import (
+    GUIDED_DATASETS,
     GUIDED_SHORT_CHANNEL_ID,
     GuidedBatchPreflight,
     GuidedBindingMismatchError,
@@ -47,7 +56,6 @@ from fnirs_flow.application.guided_task import (
     GuidedTaskRecordUnavailableError,
     GuidedTaskStart,
     GuidedTaskStatus,
-    configure_guided_task,
     get_guided_task,
     guided_snapshot_design,
     preflight_guided_records,
@@ -55,11 +63,20 @@ from fnirs_flow.application.guided_task import (
     start_guided_task,
 )
 from fnirs_flow.application.models import (
+    ConfirmedExportResult,
     ExecutionJobDetail,
     ExecutionJobRead,
     ExecutionJobReceipt,
     ExecutionJobView,
     ExecutionPreviewReceipt,
+    ExportConfirmation,
+    ExportPreview,
+    ExportPreviewRequest,
+    ExportRequest,
+    ExportResult,
+    ProjectCreate,
+    RunArchiveRequest,
+    RunArchiveResult,
     RunExportLookup,
 )
 from fnirs_flow.application.task_confirmation import (
@@ -86,16 +103,30 @@ from fnirs_flow.infrastructure.project_store import ProjectStore
 router = APIRouter(dependencies=[Depends(bind_router_context)])
 _HISTORY_PAGE_SIZE = 6
 _HISTORY_RECORD_IDS_BYTES = 512
+GuidedRunIdQuery = Annotated[str, Query(min_length=1, max_length=200, pattern=GUIDED_ATTEMPT_ID_PATTERN)]
 
 
 def _mark_guided_read_v1(response: Response) -> None:
     response.headers[GUIDED_READ_VERSION_HEADER] = "1"
 
 
+def _accept_query(*names: str, repeated: tuple[str, ...] = ()):
+    allowed = frozenset(names)
+
+    async def check(request: Request) -> None:
+        unexpected = sorted(set(request.query_params) - allowed)
+        if unexpected:
+            raise HTTPException(status_code=422, detail="The request has unsupported query parameters.")
+        if any(len(request.query_params.getlist(name)) > 1 for name in names if name not in repeated):
+            raise HTTPException(status_code=422, detail="A query parameter appears more than once.")
+
+    return Depends(check)
+
+
 def _check_guided_write(action: str):
     async def require_contract(request: Request, response: Response) -> None:
         _require_guided_enabled()
-        definition = guided_action_catalog(request.app.openapi(), only=action)
+        definition = guided_action_catalog(request.app.openapi(), only=action, include_host=True)
         supplied = request.headers.get(GUIDED_WRITE_CONTRACT_HEADER)
         if not definition or not supplied or supplied != guided_write_contract(definition[0]):
             raise HTTPException(status_code=412, detail={"code": "GUIDED_WRITE_CONTRACT_MISMATCH"})
@@ -106,8 +137,11 @@ def _check_guided_write(action: str):
 
 class GuidedBindRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    data_path: str | None = None
     revision: int = Field(ge=0)
+
+
+class GuidedProjectCreate(ProjectCreate):
+    model_config = ConfigDict(extra="forbid")
 
 
 class GuidedPrepareRequest(GuidedTaskChoice):
@@ -116,9 +150,27 @@ class GuidedPrepareRequest(GuidedTaskChoice):
 
 class GuidedRunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    preview_id: str = Field(min_length=1)
+    preview_id: str = Field(min_length=1, max_length=200, pattern=GUIDED_ATTEMPT_ID_PATTERN)
     confirmation_id: str = Field(min_length=1)
     idempotency_key: str = Field(min_length=1, max_length=200)
+
+
+class GuidedExportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    run_id: str = Field(min_length=1, max_length=200, pattern=GUIDED_ATTEMPT_ID_PATTERN)
+
+
+class GuidedExportConfirmation(ExportConfirmation):
+    run_id: str = Field(min_length=1, max_length=200, pattern=GUIDED_ATTEMPT_ID_PATTERN)
+
+
+class GuidedEmptyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+def _approved_preview(job: ExecutionJobRead) -> bool:
+    return bool(job.confirmation_id and job.submission_scope.startswith("preview:")
+                and job.submission_scope.removeprefix("preview:"))
 
 
 class GuidedHistoryAttempt(BaseModel):
@@ -153,6 +205,7 @@ ConfirmationStatus = Literal["missing", "stale", "current"]
 class GuidedConfirmationStatus(BaseModel):
     status: ConfirmationStatus
     revision: int
+    plan_revision: int | None
     next_action: Literal["preview"] | None = None
     next_request: dict[str, Any] | None = None
 
@@ -208,6 +261,7 @@ ConfirmationNextAction = Literal["preview", "read_confirmation"]
 class GuidedConfirmationReceipt(BaseModel):
     confirmation: TaskConfirmation
     revision: int
+    plan_revision: int
     next_action: ConfirmationNextAction
     next_request: dict[str, Any]
 
@@ -217,6 +271,7 @@ class GuidedConfirmationSummaryReceipt(BaseModel):
     details_url: str
     confirmation: TaskConfirmationSummary
     revision: int
+    plan_revision: int
     next_action: ConfirmationNextAction
     next_request: dict[str, Any]
 
@@ -296,12 +351,19 @@ async def guided_task_capability() -> dict[str, bool]:
 
 
 @router.get("/api/guided-task/actions")
-async def guided_task_actions(request: Request, only: str | None = None) -> dict[str, object]:
+async def guided_task_actions(
+    request: Request, only: str | None = None, audience: Literal["model", "host"] = "model",
+) -> dict[str, object]:
     enabled = os.environ.get("FNIRS_GUIDED_TASK", "1") == "1"
+    if enabled and audience == "host":
+        require_guided_operator(request)
+    actions = (
+        guided_action_catalog(request.app.openapi(), only=only, include_host=audience == "host") if enabled else []
+    )
     result: dict[str, object] = {
-        "enabled": enabled, "actions": guided_action_catalog(request.app.openapi(), only=only) if enabled else [],
+        "enabled": enabled, "actions": actions,
     }
-    if enabled and only == "create_project":
+    if actions and only == "create_project":
         result["creation_receipt"] = "/api/projects/creation/receipt"
     if enabled and only in {"start_preview", "start_formal", "read_preview", "read_formal"}:
         result["status_wait_max_seconds"] = STATUS_WAIT_MAX_SECONDS
@@ -313,10 +375,27 @@ def _require_guided_enabled() -> None:
         raise HTTPException(status_code=404, detail="Guided task is disabled.")
 
 
+@router.post("/api/guided-task/projects", dependencies=[Depends(require_guided_operator), _accept_query()])
+async def guided_create_project(
+    data: GuidedProjectCreate, request: Request,
+    idempotency_key: str | None = Header(None, alias="Idempotency-Key", pattern=_CREATION_KEY_PATTERN),
+) -> ProjectCreateReceipt:
+    _require_guided_enabled()
+    return await create_project(data, request, idempotency_key)
+
+
 def _guided_store_and_revision(project_id: str) -> tuple[ProjectStore, int]:
     _require_guided_enabled()
     store = cast(ProjectStore, current_store())
-    return store, _read_project_revision(store, project_id)
+    revision = _read_project_revision(store, project_id)
+    root = store.get_project_data_root(project_id)
+    if root:
+        resolve_authorized_data_root(root, current_settings())
+    for dataset_id in GUIDED_DATASETS.values():
+        binding = store.get_dataset_binding(dataset_id, project_id=project_id, legacy_fallback=False)
+        if binding is not None:
+            resolve_authorized_data_root(str(binding), current_settings())
+    return store, revision
 
 
 def _guided_store(project_id: str) -> ProjectStore:
@@ -337,9 +416,11 @@ async def _read_committed_setup(store: ProjectStore, project_id: str, base_revis
     return state
 
 
-@router.get("/api/projects/{project_id}/guided-task")
+@router.get("/api/projects/{project_id}/guided-task",
+            dependencies=[_accept_query("record_id", "record_ids", repeated=("record_ids",))])
 @router.get("/api/projects/{project_id}/guided-task/read/v1/state", include_in_schema=False,
-            dependencies=[Depends(_mark_guided_read_v1)])
+            dependencies=[Depends(_mark_guided_read_v1),
+                          _accept_query("record_id", "record_ids", repeated=("record_ids",))])
 async def guided_task_status(
     project_id: str, record_id: str = "", record_ids: list[str] = Query(default_factory=list),
 ) -> GuidedTaskStatus | GuidedBatchPreflight:
@@ -402,9 +483,10 @@ async def guided_binding_preflight(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@router.post("/api/projects/{project_id}/guided-task", response_model=GuidedTaskStatus)
+@router.post("/api/projects/{project_id}/guided-task", response_model=GuidedTaskStatus,
+             dependencies=[_accept_query()])
 @router.post("/api/projects/{project_id}/guided-task/write/v1/start", response_model=GuidedTaskStatus,
-             include_in_schema=False, dependencies=[_check_guided_write("start_guided_task")])
+             include_in_schema=False, dependencies=[_check_guided_write("start_guided_task"), _accept_query()])
 async def guided_task_start(project_id: str, request: GuidedTaskStart) -> GuidedTaskStatus:
     store = _guided_store(project_id)
     try:
@@ -416,21 +498,10 @@ async def guided_task_start(project_id: str, request: GuidedTaskStart) -> Guided
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@router.put("/api/projects/{project_id}/guided-task", response_model=GuidedTaskStatus)
-async def guided_task_save(project_id: str, choice: GuidedTaskChoice) -> GuidedTaskStatus:
-    store = _guided_store(project_id)
-    try:
-        await run_in_threadpool(configure_guided_task, store, project_id, choice)
-        return await run_in_threadpool(get_guided_task, store, project_id, choice.record_id)
-    except ProjectRevisionConflictError as exc:
-        raise HTTPException(status_code=409, detail="The project changed. Reload the guided task.") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@router.post("/api/projects/{project_id}/guided-task/bind", response_model=GuidedTaskStatus)
+@router.post("/api/projects/{project_id}/guided-task/bind", response_model=GuidedTaskStatus,
+             dependencies=[_accept_query()])
 @router.post("/api/projects/{project_id}/guided-task/write/v1/bind", response_model=GuidedTaskStatus,
-             include_in_schema=False, dependencies=[_check_guided_write("bind_task_data")])
+             include_in_schema=False, dependencies=[_check_guided_write("bind_task_data"), _accept_query()])
 async def guided_bind(project_id: str, request: GuidedBindRequest) -> GuidedTaskStatus:
     store = _guided_store(project_id)
     try:
@@ -439,8 +510,9 @@ async def guided_bind(project_id: str, request: GuidedBindRequest) -> GuidedTask
             raise api_error(409, "TASK_NOT_STARTED", "Start the guided task before binding data.", "guided_task",
                             recoverable=True, suggested_action="Read the current state and use its start request",
                             next_request=state.next_request)
+        root = resolve_authorized_data_root(store.get_project_data_root(project_id), current_settings())
         await run_in_threadpool(discover_project_data, store, project_id, state.dataset_id,
-                                data_path=request.data_path, base_revision=request.revision, guided_bind=True)
+                                data_root=root, base_revision=request.revision, guided_bind=True)
         return await _read_committed_setup(store, project_id, request.revision)
     except ProjectRevisionConflictError as exc:
         raise _conflict(project_id, exc) from exc
@@ -448,9 +520,9 @@ async def guided_bind(project_id: str, request: GuidedBindRequest) -> GuidedTask
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@router.post("/api/projects/{project_id}/guided-task/prepare")
+@router.post("/api/projects/{project_id}/guided-task/prepare", dependencies=[_accept_query("view")])
 @router.post("/api/projects/{project_id}/guided-task/write/v1/prepare", include_in_schema=False,
-             dependencies=[_check_guided_write("prepare_task")])
+             dependencies=[_check_guided_write("prepare_task"), _accept_query("view")])
 async def guided_prepare(
     project_id: str, choice: GuidedPrepareRequest, view: Literal["full", "receipt"] = "full",
 ) -> GuidedPlanReceipt | GuidedPlanReviewReceipt:
@@ -480,9 +552,9 @@ async def guided_prepare(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@router.get("/api/projects/{project_id}/guided-task/plan")
+@router.get("/api/projects/{project_id}/guided-task/plan", dependencies=[_accept_query("view")])
 @router.get("/api/projects/{project_id}/guided-task/read/v1/plan", include_in_schema=False,
-            dependencies=[Depends(_mark_guided_read_v1)])
+            dependencies=[Depends(_mark_guided_read_v1), _accept_query("view")])
 async def guided_plan(
     project_id: str, view: Literal["full", "receipt"] = "full",
 ) -> GuidedPlanReceipt | GuidedPlanReviewReceipt:
@@ -537,9 +609,9 @@ async def guided_preparation(
                                  request_sha256=request_sha256, plan=_plan_receipt(plan, project_id, view=view))
 
 
-@router.get("/api/projects/{project_id}/guided-task/confirmation")
+@router.get("/api/projects/{project_id}/guided-task/confirmation", dependencies=[_accept_query("view")])
 @router.get("/api/projects/{project_id}/guided-task/read/v1/confirmation", include_in_schema=False,
-            dependencies=[Depends(_mark_guided_read_v1)])
+            dependencies=[Depends(_mark_guided_read_v1), _accept_query("view")])
 async def guided_confirmation(
     project_id: str, view: Literal["full", "receipt"] = "full",
 ) -> GuidedConfirmationRead | GuidedConfirmationStatusReceipt:
@@ -570,19 +642,22 @@ async def guided_confirmation(
         return GuidedConfirmationStatusReceipt(
             confirmation=summary,
             status=status, revision=revision, details_url=f"/api/projects/{project_id}/guided-task/confirmation",
+            plan_revision=confirmation.plan.revision if confirmation else None,
             next_action="preview" if next_request else None, next_request=next_request,
         )
     return GuidedConfirmationRead(
         confirmation=confirmation, status=status, revision=revision,
+        plan_revision=confirmation.plan.revision if confirmation else None,
         next_action="preview" if next_request else None, next_request=next_request,
     )
 
 
-@router.post("/api/projects/{project_id}/guided-task/confirmation")
+@router.post("/api/projects/{project_id}/guided-task/confirmation", dependencies=[_accept_query("view")])
 @router.post("/api/projects/{project_id}/guided-task/write/v1/confirmation", include_in_schema=False,
-             dependencies=[_check_guided_write("confirm_task")])
+             dependencies=[_check_guided_write("confirm_task"), _accept_query("view")])
 async def guided_confirm(
-    project_id: str, request: TaskApprovalRequest, view: Literal["full", "receipt"] = "full",
+    project_id: str, request: TaskApprovalRequest,
+    view: Literal["full", "receipt"] = "full",
 ) -> GuidedConfirmationReceipt | GuidedConfirmationSummaryReceipt:
     store = _guided_store(project_id)
     try:
@@ -599,10 +674,12 @@ async def guided_confirm(
             return GuidedConfirmationSummaryReceipt(
                 view="receipt", details_url=f"{task_path}/confirmation",
                 confirmation=TaskConfirmationSummary.model_validate(confirmation, from_attributes=True),
-                revision=revision, next_action=next_action, next_request=next_request,
+                revision=revision, plan_revision=confirmation.plan.revision,
+                next_action=next_action, next_request=next_request,
             )
         return GuidedConfirmationReceipt(
-            confirmation=confirmation, revision=revision, next_action=next_action, next_request=next_request,
+            confirmation=confirmation, revision=revision, plan_revision=confirmation.plan.revision,
+            next_action=next_action, next_request=next_request,
         )
     except GuidedTaskDataUnboundError as exc:
         raise _unbound_data(exc) from exc
@@ -610,9 +687,9 @@ async def guided_confirm(
         raise _confirmation_error(exc, project_id=project_id) from exc
 
 
-@router.post("/api/projects/{project_id}/guided-task/previews", status_code=202)
+@router.post("/api/projects/{project_id}/guided-task/previews", status_code=202, dependencies=[_accept_query("view")])
 @router.post("/api/projects/{project_id}/guided-task/write/v1/preview", status_code=202, include_in_schema=False,
-             dependencies=[_check_guided_write("start_preview")])
+             dependencies=[_check_guided_write("start_preview"), _accept_query("view")])
 async def guided_preview_start(
     project_id: str, request: TaskPreviewRequest, view: ExecutionJobView = "full",
 ) -> TaskPreviewRead | ExecutionJobReceipt:
@@ -620,24 +697,20 @@ async def guided_preview_start(
     jobs = current_job_manager()
     submission_scope = f"preview:{request.record_id}"
     try:
-        if bool(request.confirmation_id) != bool(request.idempotency_key):
-            raise ValueError("Provide the confirmation and idempotency key together.")
-        if request.confirmation_id:
-            prior = _existing_submission(
-                jobs, project_id, request.idempotency_key, request.confirmation_id, submission_scope,
-                resolve_artifacts=view == "full",
-            )
-            if prior is not None:
-                return jobs.describe_receipt(prior) if view == "receipt" else jobs.describe_preview(prior)
-            _, plan, _ = await run_in_threadpool(check_confirmation, store, project_id, request.confirmation_id)
-            if request.record_id != plan.preview_record_id:
-                raise TaskConfirmationError("The preview record is outside the confirmed scope.")
+        prior = _existing_submission(
+            jobs, project_id, request.idempotency_key, request.confirmation_id, submission_scope,
+            resolve_artifacts=view == "full",
+        )
+        if prior is not None:
+            return jobs.describe_receipt(prior) if view == "receipt" else jobs.describe_preview(prior)
+        _, plan, _ = await run_in_threadpool(check_confirmation, store, project_id, request.confirmation_id)
+        if request.record_id != plan.preview_record_id:
+            raise TaskConfirmationError("The preview record is outside the confirmed scope.")
         scope = await run_in_threadpool(prepare_task_preview, store, project_id, request.record_id)
         job = await run_in_threadpool(
             jobs.create, project_id, preview_scope=scope, confirmation_id=request.confirmation_id,
             idempotency_key=request.idempotency_key,
-            submission_scope=submission_scope if request.confirmation_id else "",
-            checked_confirmation_revision=initial_revision if request.confirmation_id else None,
+            submission_scope=submission_scope, checked_confirmation_revision=initial_revision,
         )
         return jobs.describe_receipt(job) if view == "receipt" else jobs.describe_preview(job)
     except TaskConfirmationError as exc:
@@ -652,9 +725,9 @@ async def guided_preview_start(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@router.post("/api/projects/{project_id}/guided-task/runs", status_code=202)
+@router.post("/api/projects/{project_id}/guided-task/runs", status_code=202, dependencies=[_accept_query("view")])
 @router.post("/api/projects/{project_id}/guided-task/write/v1/formal", status_code=202, include_in_schema=False,
-             dependencies=[_check_guided_write("start_formal")])
+             dependencies=[_check_guided_write("start_formal"), _accept_query("view")])
 async def guided_run(
     project_id: str, request: GuidedRunRequest, view: ExecutionJobView = "full",
 ) -> ExecutionJobDetail | ExecutionJobReceipt:
@@ -668,9 +741,12 @@ async def guided_run(
     if prior is not None:
         return jobs.describe_receipt(prior) if view == "receipt" else jobs.describe_detail(prior)
     try:
-        await run_in_threadpool(check_confirmation, store, project_id, request.confirmation_id)
+        _, plan, _ = await run_in_threadpool(check_confirmation, store, project_id, request.confirmation_id)
         preview = jobs.get(project_id, request.preview_id, preview=True, resolve_artifacts=False)
-        if preview is None or preview.confirmation_id != request.confirmation_id:
+        if (
+            preview is None or preview.confirmation_id != request.confirmation_id
+            or preview.submission_scope != f"preview:{plan.preview_record_id}"
+        ):
             raise api_error(
                 409, "TASK_PREVIEW_REQUIRED", "Complete a successful preview under this confirmation before the batch.",
                 "guided_task", recoverable=True,
@@ -695,16 +771,19 @@ async def guided_run(
         raise _confirmation_error(exc, project_id=project_id) from exc
 
 
-@router.get("/api/projects/{project_id}/guided-task/submission")
+@router.get("/api/projects/{project_id}/guided-task/submission",
+            dependencies=[_accept_query("idempotency_key", "view")])
 @router.get("/api/projects/{project_id}/guided-task/read/v1/submission", include_in_schema=False,
-            dependencies=[Depends(_mark_guided_read_v1)])
+            dependencies=[Depends(_mark_guided_read_v1), _accept_query("idempotency_key", "view")])
 async def guided_submission(
     project_id: str, idempotency_key: str = Query(min_length=1, max_length=200), view: ExecutionJobView = "full",
 ) -> ExecutionJobDetail | ExecutionJobReceipt:
     _guided_store(project_id)
     jobs = current_job_manager()
     job = jobs.find_submission(project_id, idempotency_key, resolve_artifacts=view == "full")
-    if job is None:
+    if job is None or not (
+        _approved_preview(job) or has_guided_formal_scope(job.confirmation_id, job.submission_scope)
+    ):
         raise api_error(404, "TASK_SUBMISSION_NOT_FOUND", "No receipt was found for this submission.",
                         "guided_task", recoverable=True,
                         suggested_action="Check the project and the original submission key",
@@ -715,9 +794,9 @@ async def guided_submission(
 def _guided_history(
     store: ProjectStore, jobs: ExecutionJobManager, project_id: str, before: str | None,
 ) -> GuidedHistoryPage:
-    previews = {job.attempt_id: job for job in jobs.list(project_id, preview=True)}
+    previews = {job.attempt_id: job for job in jobs.list(project_id, preview=True) if _approved_preview(job)}
     formal = [job for job in jobs.list(project_id, resolve_artifacts=False)
-              if job.confirmation_id and job.submission_scope.startswith("formal:")]
+              if has_guided_formal_scope(job.confirmation_id, job.submission_scope)]
     ordered = sorted([*previews.values(), *formal], key=lambda job: (job.created_at, job.attempt_id), reverse=True)
     if before is not None:
         cursor = next((i for i, job in enumerate(ordered) if job.attempt_id == before), None)
@@ -771,7 +850,7 @@ def _guided_history(
     )
 
 
-@router.get("/api/projects/{project_id}/guided-task/history")
+@router.get("/api/projects/{project_id}/guided-task/history", dependencies=[_accept_query("before")])
 async def guided_history(
     project_id: str, before: str | None = Query(None, min_length=1, max_length=200),
 ) -> GuidedHistoryPage:
@@ -784,12 +863,13 @@ async def guided_history(
 async def guided_preview_list(project_id: str) -> list[TaskPreviewRead]:
     _guided_store(project_id)
     jobs = current_job_manager()
-    return [jobs.describe_preview(job) for job in jobs.list(project_id, preview=True)]
+    return [jobs.describe_preview(job) for job in jobs.list(project_id, preview=True) if _approved_preview(job)]
 
 
-@router.get("/api/projects/{project_id}/guided-task/previews/{attempt_id}")
+@router.get("/api/projects/{project_id}/guided-task/previews/{attempt_id}",
+            dependencies=[_accept_query("view", "wait_seconds")])
 @router.get("/api/projects/{project_id}/guided-task/read/v1/previews/{attempt_id}", include_in_schema=False,
-            dependencies=[Depends(_mark_guided_read_v1)])
+            dependencies=[Depends(_mark_guided_read_v1), _accept_query("view", "wait_seconds")])
 async def guided_preview_status(
     project_id: str, attempt_id: str, view: ExecutionJobView = "full",
     wait_seconds: Annotated[
@@ -801,42 +881,107 @@ async def guided_preview_status(
     job = await jobs.wait_for_status(
         project_id, attempt_id, preview=True, seconds=wait_seconds, resolve_artifacts=view == "full",
     )
-    if job is None:
+    if job is None or not _approved_preview(job):
         raise HTTPException(status_code=404, detail="Preview not found.")
     return jobs.describe_receipt(job) if view == "receipt" else jobs.describe_preview(job)
 
 
+@router.get("/api/projects/{project_id}/guided-task/attempts/{attempt_id}",
+            dependencies=[_accept_query("view", "wait_seconds")])
 @router.get("/api/projects/{project_id}/guided-task/read/v1/attempts/{attempt_id}", include_in_schema=False,
-            dependencies=[Depends(_mark_guided_read_v1)])
+            dependencies=[Depends(_mark_guided_read_v1), _accept_query("view", "wait_seconds")])
 async def guided_formal_status_read(
     project_id: str, attempt_id: str, view: ExecutionJobView = "full",
     wait_seconds: Annotated[float, Query(ge=0, le=STATUS_WAIT_MAX_SECONDS)] = 0.0,
 ) -> ExecutionJobDetail | ExecutionJobReceipt:
-    _require_guided_enabled()
-    return await get_execution_attempt(project_id, attempt_id, view, wait_seconds)
-
-
-@router.get("/api/projects/{project_id}/guided-task/read/v1/export-package", include_in_schema=False,
-            dependencies=[Depends(_mark_guided_read_v1)])
-async def guided_export_read(project_id: str, run_id: str = Query(min_length=1, max_length=200)) -> RunExportLookup:
-    _require_guided_enabled()
-    return await read_export_package_endpoint(project_id, run_id, include_history=False)
-
-
-@router.post("/api/projects/{project_id}/guided-task/previews/{attempt_id}/cancel", response_model=TaskPreviewRead)
-async def guided_preview_cancel(project_id: str, attempt_id: str) -> TaskPreviewRead:
     _guided_store(project_id)
-    job = current_job_manager().cancel(project_id, attempt_id, preview=True)
+    jobs = current_job_manager()
+    job = jobs.get(project_id, attempt_id, resolve_artifacts=False)
+    if job is None or not has_guided_formal_scope(job.confirmation_id, job.submission_scope):
+        raise api_error(404, "GUIDED_FORMAL_RUN_NOT_FOUND", "Guided formal run not found.", "guided_task",
+                        recoverable=True, suggested_action="Choose a run from this project's Guided Task history")
+    job = await jobs.wait_for_status(project_id, attempt_id, seconds=wait_seconds, resolve_artifacts=view == "full")
+    if job is None:
+        raise HTTPException(status_code=404, detail="Guided formal run not found.")
+    return jobs.describe_receipt(job) if view == "receipt" else jobs.describe_detail(job)
+
+
+@router.post("/api/projects/{project_id}/guided-task/export-package", response_model=ExportResult,
+             dependencies=[_accept_query()])
+async def guided_export(project_id: str, request: GuidedExportRequest) -> ExportResult:
+    _guided_store(project_id)
+    return await export_package_response(project_id, ExportRequest(run_id=request.run_id), guided_only=True)
+
+
+@router.post("/api/projects/{project_id}/guided-task/export-package/preview", response_model=ExportPreview,
+             dependencies=[_accept_query()])
+async def guided_package_preview(project_id: str, request: GuidedExportRequest) -> Any:
+    _guided_store(project_id)
+    return await prepare_export_response(
+        project_id, ExportRequest(run_id=request.run_id), guided_only=True,
+        review=ExportPreviewRequest(run_id=request.run_id),
+    )
+
+
+@router.post("/api/projects/{project_id}/guided-task/export-package/confirm", response_model=ConfirmedExportResult,
+             dependencies=[_accept_query()])
+async def guided_package_confirm(project_id: str, request: GuidedExportConfirmation) -> ExportResult:
+    _guided_store(project_id)
+    return await export_package_response(
+        project_id, ExportRequest(run_id=request.run_id), guided_only=True, confirmation=request,
+    )
+
+
+@router.get("/api/projects/{project_id}/guided-task/export-package", dependencies=[_accept_query("run_id")])
+@router.get("/api/projects/{project_id}/guided-task/read/v1/export-package", include_in_schema=False,
+            dependencies=[Depends(_mark_guided_read_v1), _accept_query("run_id")])
+async def guided_export_read(project_id: str, run_id: GuidedRunIdQuery) -> RunExportLookup:
+    _guided_store(project_id)
+    return await read_export_package_response(project_id, run_id, guided_only=True)
+
+
+@router.get("/api/projects/{project_id}/guided-task/export-package/download", response_class=FileResponse,
+            dependencies=[_accept_query("run_id")])
+async def guided_export_download(project_id: str, run_id: GuidedRunIdQuery) -> FileResponse:
+    store = _guided_store(project_id)
+    receipt = await read_export_package_response(project_id, run_id, guided_only=True)
+    try:
+        relative_file = Path(receipt.package_path).relative_to(store.get_run_package_dir(project_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Package not found.") from exc
+    return await run_in_threadpool(download_export_package_endpoint, project_id, relative_file.as_posix())
+
+
+@router.post("/api/projects/{project_id}/guided-task/attempts/{attempt_id}/archive",
+             dependencies=[_accept_query()])
+async def guided_archive(
+    project_id: str, attempt_id: str, request: RunArchiveRequest,
+) -> RunArchiveResult:
+    _guided_store(project_id)
+    return await archive_run_response(project_id, attempt_id, request, guided_only=True)
+
+
+@router.post("/api/projects/{project_id}/guided-task/previews/{attempt_id}/cancel", response_model=TaskPreviewRead,
+             dependencies=[_accept_query()])
+async def guided_preview_cancel(
+    project_id: str, attempt_id: str, request: GuidedEmptyRequest | None = None,
+) -> TaskPreviewRead:
+    _guided_store(project_id)
+    jobs = current_job_manager()
+    job = jobs.get(project_id, attempt_id, preview=True, resolve_artifacts=False)
+    if job is None or not _approved_preview(job):
+        raise HTTPException(status_code=404, detail="Preview not found.")
+    job = jobs.cancel(project_id, attempt_id, preview=True)
     if job is None:
         raise HTTPException(status_code=404, detail="Preview not found.")
-    return current_job_manager().describe_preview(job)
+    return jobs.describe_preview(job)
 
 
 def _completed_preview_artifact(project_id: str, attempt_id: str, path: str) -> Path:
     _guided_store(project_id)
     jobs = current_job_manager()
     job = jobs.get(project_id, attempt_id, preview=True)
-    if job is None or job.status != "completed" or job.result is None:
+    if job is None or not _approved_preview(job) or job.status != "completed" or job.result is None:
         raise HTTPException(status_code=404, detail="Completed preview not found.")
     if not any(
         artifact.relative_path == path for run in job.result.runs for artifact in run.artifacts

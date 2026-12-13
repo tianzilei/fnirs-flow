@@ -19,15 +19,22 @@ interface SelectMenuProps {
   value: string;
   onChange: (value: string) => void;
   'aria-label': string;
+  'aria-disabled'?: boolean;
+  'aria-describedby'?: string;
+  'aria-invalid'?: boolean;
   id?: string;
   className?: string;
   disabled?: boolean;
+  placeholder?: string;
 }
 
 const MENU_GAP = 6;
 const MAX_MENU_HEIGHT = 272;
 
-export function SelectMenu({ options, value, onChange, id, className, disabled, 'aria-label': label }: SelectMenuProps) {
+export function SelectMenu({
+  options, value, onChange, id, className, disabled, placeholder = 'Select…', 'aria-label': label, 'aria-disabled': ariaDisabled,
+  'aria-describedby': describedBy, 'aria-invalid': invalid,
+}: SelectMenuProps) {
   const listId = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -41,7 +48,8 @@ export function SelectMenu({ options, value, onChange, id, className, disabled, 
   const available = entries.filter((option) => !option.disabled);
   const selected = entries.find((option) => option.value === value);
   const active = available[activeIndex];
-  const menuDisabled = disabled || available.length === 0;
+  const triggerDisabled = disabled || available.length === 0;
+  const menuDisabled = triggerDisabled || ariaDisabled;
   const expanded = open && !menuDisabled;
   const optionIds = new Map(entries.map((option, index) => [option, `${listId}-${index}`]));
 
@@ -110,18 +118,23 @@ export function SelectMenu({ options, value, onChange, id, className, disabled, 
   }, [expanded, activeIndex, placement.height]);
 
   function openAt(index: number) {
+    if (menuDisabled) return;
     setActiveIndex(index);
     setOpen(true);
   }
 
   function select(option: Option) {
-    if (option.disabled) return;
+    if (menuDisabled || option.disabled) return;
     if (option.value !== value) onChange(option.value);
     setOpen(false);
     triggerRef.current?.focus();
   }
 
   function handleKey(event: KeyboardEvent<HTMLButtonElement>) {
+    if (menuDisabled) {
+      setOpen(false);
+      return;
+    }
     const selectedIndex = Math.max(0, available.findIndex((option) => option.value === value));
     switch (event.key) {
       case 'ArrowDown':
@@ -199,14 +212,17 @@ export function SelectMenu({ options, value, onChange, id, className, disabled, 
         className="select-menu-trigger"
         role="combobox"
         aria-label={label}
+        aria-disabled={ariaDisabled || undefined}
+        aria-describedby={describedBy}
+        aria-invalid={invalid}
         aria-controls={expanded ? listId : undefined}
         aria-expanded={expanded}
         aria-activedescendant={expanded && active ? optionIds.get(active) : undefined}
-        disabled={menuDisabled}
+        disabled={triggerDisabled}
         onKeyDown={handleKey}
         onClick={() => expanded ? setOpen(false) : openAt(Math.max(0, available.findIndex((option) => option.value === value)))}
       >
-        <span>{selected?.label ?? 'Select…'}</span>
+        <span>{selected?.label ?? placeholder}</span>
         <ChevronDown size={16} aria-hidden="true" />
       </button>
       {expanded && createPortal(

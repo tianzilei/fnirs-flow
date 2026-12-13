@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from fnirs_flow.flow.models import FlowGraph
-from fnirs_flow.validation.adapters import schema_accepts
+from fnirs_flow.flow.port_schemas import schema_accepts
+from fnirs_flow.flow.research_parameters import observation_source, validate_research_config
+from fnirs_flow.validation.adapters import matching_adapters
 from fnirs_flow.validation.models import RiskItem
 from fnirs_flow.validation.order import validate_order_and_empty_policy
 
@@ -38,6 +40,11 @@ def validate_atom_slot_contracts(flow: FlowGraph) -> list[RiskItem]:
             source_schema = source_port.port_schema
             target_schema = target_port.port_schema
             if not schema_accepts(source_schema, target_schema):
+                matches = matching_adapters(flow, source_schema, target_schema)
+                if edge.adapter_id:
+                    matches = [adapter for adapter in matches if adapter.adapter_id == edge.adapter_id]
+                if len(matches) == 1:
+                    continue
                 risks.append(
                     RiskItem(
                         risk_id=f"slot-schema-mismatch-{edge.id}",
@@ -94,6 +101,7 @@ def validate_graph(flow: FlowGraph) -> tuple[list[str], list[str], list[RiskItem
 
     # Check source/target ports exist
     node_map = {n.id: n for n in flow.flow_atoms}
+    input_links: set[tuple[str, str]] = set()
     for edge in flow.edges:
         source_node = node_map.get(edge.source)
         target_node = node_map.get(edge.target)
@@ -111,12 +119,24 @@ def validate_graph(flow: FlowGraph) -> tuple[list[str], list[str], list[RiskItem
                     f"Edge '{edge.id}' target_handle '{edge.target_handle}' not found "
                     f"on atom '{edge.target}' (available: {in_ports})"
                 )
+            else:
+                target = (edge.target, edge.target_handle)
+                if target in input_links:
+                    errors.append(f"Atom '{edge.target}' input port '{edge.target_handle}' has multiple incoming edges")
+                input_links.add(target)
 
     # Check required inputs are connected
     for node in flow.flow_atoms:
         required_in = [p for p in node.ports if p.direction == "in" and p.required]
         connected_targets = {e.target_handle for e in flow.edges if e.target == node.id}
+        source = next((e.source for e in flow.edges if e.target == node.id and e.target_handle == "input_data"), None)
+        try:
+            validate_research_config(node, connected_targets, node_map.get(source) if source else None)
+        except ValueError as exc:
+            errors.append(f"Atom '{node.id}' {exc}")
         for port in required_in:
+            if port.name == "input_data" and observation_source(node):
+                continue
             if port.name not in connected_targets:
                 warnings.append(f"Atom '{node.id}' required input port '{port.name}' is not connected")
 

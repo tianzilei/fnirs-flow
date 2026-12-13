@@ -173,7 +173,7 @@ class TestProjectPersistence:
         store.update_flow(project.id, {"flow_id": "v1", "nodes": [], "edges": []})
         store.update_flow(project.id, {"flow_id": "v2", "nodes": [], "edges": []})
 
-        restored = store.restore_bundle_revision(project.id, 2)
+        restored = store.restore_bundle_revision(project.id, 2, base_revision=store.read_current_revision(project.id))
 
         assert restored is not None
         assert restored.revision == 4
@@ -340,7 +340,7 @@ class TestProjectPersistence:
         with pytest.raises(ProjectBundleError):
             store.update_flow(project_id, {"flow_id": "must not overwrite"})
         assert bundle.read_bytes() == b"damaged"
-        assert store.restore_bundle_revision(project_id, 2) is not None
+        assert store.restore_bundle_revision(project_id, 2, base_revision=0) is not None
         assert ProjectStore(tmp_path).get_flow(project_id)["flow_id"] == "first"
 
     def test_bundle_header_read_is_size_bounded(self, tmp_path, monkeypatch):

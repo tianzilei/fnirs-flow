@@ -7,11 +7,19 @@ export function SystemDiagnostics() {
   const [backends, setBackends] = useState<api.BackendDescription[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [httpStatus, setHttpStatus] = useState<number>();
 
   useEffect(() => {
     setLoading(true);
     Promise.all([
-      api.getHealth().catch((e) => { setError(e.message || 'Backend unavailable'); return null; }),
+      api.getHealth().catch((e) => {
+        const status = e.response?.status;
+        setHttpStatus(status);
+        setError(status
+          ? `The server returned an error (${status}). Check the service and reload this page.`
+          : 'Cannot reach the server. Check that it is running and reload this page.');
+        return null;
+      }),
       api.getBackends().catch(() => null),
     ])
       .then(([healthData, backendsData]) => {
@@ -24,10 +32,10 @@ export function SystemDiagnostics() {
   const isHealthy = health?.status === 'ok' || health?.status === 'healthy';
 
   return (
-    <div className="page system-diagnostics work-page">
+    <div className="page system-diagnostics work-page" role="region" aria-labelledby="system-heading" tabIndex={0}>
       <section className="page-header">
         <div>
-          <h2>System</h2>
+          <h2 id="system-heading">System</h2>
           <p>Connection, version and execution backend diagnostics.</p>
         </div>
       </section>
@@ -49,12 +57,12 @@ export function SystemDiagnostics() {
 
         <div className="diagnostic-card">
           <div className="diagnostic-icon" aria-hidden="true">
-            {loading || health ? <Wifi size={24} /> : <WifiOff size={24} />}
+            {loading || health || httpStatus ? <Wifi size={24} /> : <WifiOff size={24} />}
           </div>
           <div className="diagnostic-body">
             <h3>Connection</h3>
             <span className="diagnostic-status">
-              {loading ? 'Checking…' : health ? 'API responded' : 'No connection'}
+              {loading ? 'Checking…' : health || httpStatus ? 'API responded' : 'No connection'}
             </span>
             <span className="diagnostic-detail">API Base: /api</span>
           </div>
@@ -85,9 +93,15 @@ export function SystemDiagnostics() {
         </div>
       </section>
 
+      {!loading && !backends && (
+        <section className="workflow-panel" role="alert">
+          <h3>Execution backends</h3>
+          <p>Could not load the execution backends. Check the service and reload this page.</p>
+        </section>
+      )}
       {backends && (
         <section className="backends-section">
-          <h3>Execution Backends</h3>
+          <h3>Execution backends</h3>
           <div className="diagnostics-grid">
             {backends.map((info) => (
               <div key={info.backend_id} className={`diagnostic-card ${info.is_available ? 'healthy' : 'unhealthy'}`}>
@@ -97,7 +111,7 @@ export function SystemDiagnostics() {
                 <div className="diagnostic-body">
                   <h3>{info.display_name || info.backend_id}</h3>
                   <span className="diagnostic-status">
-                    {info.is_available ? 'Available' : 'Not Available'}
+                    {info.is_available ? 'Available' : 'Unavailable'}
                   </span>
                   {info.description && <span className="diagnostic-detail">{info.description}</span>}
                   {info.dependency_profile_id && (
@@ -113,7 +127,7 @@ export function SystemDiagnostics() {
 
       {health && (
         <section className="health-raw">
-          <h3>Health Response</h3>
+          <h3>Health response</h3>
           <pre>{JSON.stringify(health, null, 2)}</pre>
         </section>
       )}

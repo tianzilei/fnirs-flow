@@ -13,6 +13,24 @@ from fnirs_flow.exporters.package_verifier import verify_and_print, verify_packa
 class TestPackageVerifier:
     """Test package verification."""
 
+    def test_historical_packages_keep_their_original_requirements(self, tmp_path: Path) -> None:
+        for profile in ("submission_package", "reviewer_package"):
+            path = tmp_path / f"{profile}.fnirsflow.zip"
+            files = ["plan.json", "risk_register.json"]
+            if profile == "reviewer_package":
+                files.extend(["execution_dag.json", "adapter_manifest.json", "reproducibility_manifest.json"])
+            manifest = {
+                "schema_version": "1.0.0", "profile": profile,
+                "files": {name: {"sha256": self._compute_hash_bytes(b"{}")} for name in files},
+            }
+            manifest["files"]["manifest.json"] = {"sha256": ""}
+            with zipfile.ZipFile(path, "w") as archive:
+                for name in files:
+                    archive.writestr(name, b"{}")
+                archive.writestr("manifest.json", json.dumps(manifest))
+            result = verify_package(path, expected_profile=profile)
+            assert result.valid and result.profile == profile
+
     def test_verify_valid_package(self, tmp_path: Path) -> None:
         """Test verification of a valid package."""
         # Create a valid package with all required files for reproducibility_package

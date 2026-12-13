@@ -1,4 +1,5 @@
-import { type CSSProperties, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { countLabel } from '../utils/wording';
+import { type CSSProperties, type ReactNode, forwardRef, useImperativeHandle, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactFlow, {
   Background,
   Controls,
@@ -31,21 +32,24 @@ import {
   Gauge,
   Play,
   ShieldCheck,
+  X,
 } from 'lucide-react';
-import { useSearchParams } from 'react-router-dom';
 import 'reactflow/dist/style.css';
 import { listAtomTemplates, listEmptyMarkerSpecs, listProjectDataFolders, type AtomTemplate, type EmptyMarkerSpec } from '../api/client';
+import type { AIAcceptedAdvice } from '../api/client';
 import {
   addMissingEmptyMarkerAtoms,
   addTemplateAtomToFlow,
   atomCollectionKey,
   asRecords,
   connectionProblem,
+  displayedAtomPorts,
   findPort,
   flowAtoms as getFlowAtoms,
   getAtomInputStatuses,
   getAtomPorts,
   getOrderPolicy,
+  nextEdgeId,
   previewEmptyRiskRemoval,
   removeUnconnectedAutoEmptyMarkerAtoms,
   withChecklistChoice,
@@ -55,11 +59,13 @@ import { useModalDialog } from '../utils/useModalDialog';
 import { ParameterPanel } from './ParameterPanel';
 import { useStore } from '../store';
 import {
+  canvasPositions,
   shouldSyncNodeChanges,
   syncCanvasFlow as syncFlow,
 } from '../features/flow/canvasModel';
 import { shouldSyncEdgeChanges, toCanvasEdges as toEdges } from '../features/flow/edgeModel';
 import {
+  atomDisplayName,
   atomToDetailWithDefaults,
   type NodeDetail,
   parameterOptionsForNode,
@@ -69,6 +75,8 @@ import {
 } from '../features/flow/nodeModel';
 import { deleteAtomCommand } from '../features/flow/commands';
 import { selectAtomDetail } from '../features/flow/selectionModel';
+import { StudyDesignEditor } from '../features/flow/StudyDesignEditor';
+import { updateStudyDesignOverlays } from '../features/flow/studyDesignModel';
 
 interface FlowCanvasProps {
   flow: Record<string, unknown>;
@@ -76,9 +84,12 @@ interface FlowCanvasProps {
   graphLabel?: string;
   readOnly?: boolean;
   focusedAtomId?: string | null;
+  linkedAtomId?: string | null;
   activeChecklistStep?: { scenarioId: string; slotId: string; label?: string; templateIds: string[] } | null;
   onInspectingChange?: (inspecting: boolean) => void;
 }
+
+const fitOptions = { minZoom: 0.1, padding: 0.25 };
 
 const nodeColors: Record<string, string> = {
   data: '#0f766e',
@@ -134,8 +145,7 @@ function edgeTargetHandle(edge: Record<string, unknown>): string {
 }
 
 function atomTypeLabel(atom: Record<string, unknown> | undefined, fallbackId: string): string {
-  if (!atom) return fallbackId;
-  return String(atom.atom_type || atom.operation || atom.id || fallbackId);
+  return atom ? atomDisplayName(atom) : fallbackId;
 }
 
 function atomCategory(atom: Record<string, unknown> | undefined): string {
@@ -236,8 +246,8 @@ function NodeLabel({
   portConnectionHints: PortConnectionHints;
 }) {
   const category = String(atom.category || 'node');
-  const atomType = String(atom.atom_type || atom.id || 'Atom');
-  const operation = String(atom.operation || atomType);
+  const label = atomDisplayName(atom);
+  const operation = String(atom.operation || atom.atom_type || '');
   const Icon = categoryIcons[category] || CircleDot;
   const inputPorts = getAtomPorts(atom).filter((port) => port.direction === 'in');
   const outputPorts = getAtomPorts(atom).filter((port) => port.direction === 'out');
@@ -268,10 +278,10 @@ function NodeLabel({
         </span>
         <span className="flow-node-category">{category}</span>
       </div>
-      <div className="flow-node-title" title={atomType}>
-        {atomType.split(/(?<=_)/).map((part, index) => <span key={index}>{part}<wbr /></span>)}
+      <div className="flow-node-title" title={label}>
+        {label.split(/(?<=_)/).map((part, index) => <span key={index}>{part}<wbr /></span>)}
       </div>
-      {operation && operation !== atomType && <div className="flow-node-operation" title={operation}>{operation}</div>}
+      {operation && operation !== label && <div className="flow-node-operation" title={operation}>{operation}</div>}
       <div className="flow-node-meta">
         <span>{portCount(atom, 'input_ports', 'inputs')} in</span>
         <span>{portCount(atom, 'output_ports', 'outputs')} out</span>
@@ -304,26 +314,27 @@ function NodeLabel({
   );
 }
 
-function toNodes(flow: Record<string, unknown>, focusedAtomId?: string | null): Node[] {
+function toNodes(flow: Record<string, unknown>, selectedAtomId?: string, checklistAtomId?: string | null): Node[] {
   const flowAtoms = asRecords(flow.flow_atoms);
   const connectionHints = buildPortConnectionHints(flowAtoms, asRecords(flow.edges));
-  return flowAtoms.map((atom) => ({
+  const positions = canvasPositions(flowAtoms);
+  return flowAtoms.map((atom, index) => ({
     ...(() => {
       const metadata = (atom.metadata as Record<string, unknown>) || {};
       const emptyAtom = atom.operation === 'empty_marker' || atom.atom_type === 'empty_marker' || metadata.empty_atom === true;
       const missingInputs = getAtomInputStatuses(flow, atom).some((input) => input.required && !input.connected);
-      const focused = String(atom.id) === String(focusedAtomId || '');
+      const focused = String(atom.id) === selectedAtomId;
       return {
         id: String(atom.id),
         type: 'flowAtom',
-        position: (atom.position as { x: number; y: number }) ?? { x: 0, y: 0 },
+        position: positions[index],
         data: {
           label: (
             <NodeLabel
-              atom={atom}
+              atom={{ ...atom, ports: displayedAtomPorts(flow, atom) }}
               missingInputs={missingInputs}
               emptyAtom={emptyAtom}
-              focused={focused}
+              focused={String(atom.id) === checklistAtomId && focused}
               portConnectionHints={connectionHints.get(String(atom.id)) || { upstream: {}, downstream: {} }}
             />
           ),
@@ -343,15 +354,20 @@ function toNodes(flow: Record<string, unknown>, focusedAtomId?: string | null): 
   }));
 }
 
-export function FlowCanvas({
+export interface FlowCanvasHandle {
+  addTemplate: (template: AtomTemplate) => void;
+}
+
+export const FlowCanvas = forwardRef<FlowCanvasHandle, FlowCanvasProps>(function FlowCanvas({
   flow,
   onChange,
   graphLabel,
   readOnly = false,
   focusedAtomId,
+  linkedAtomId,
   activeChecklistStep,
   onInspectingChange,
-}: FlowCanvasProps) {
+}, ref) {
   const project = useStore((s) => s.project);
   const processedHb = ((flow.data_semantics as Record<string, unknown>) || {}).branch === 'vendor_processed_hb';
   const [nodes, setNodes] = useNodesState([]);
@@ -365,7 +381,12 @@ export function FlowCanvas({
   const [emptyRemovalPreview, setEmptyRemovalPreview] = useState<ReturnType<typeof previewEmptyRiskRemoval> | null>(null);
   const closeEmptyRemovalPreview = useCallback(() => setEmptyRemovalPreview(null), []);
   const emptyRemovalDialogRef = useModalDialog(emptyRemovalPreview !== null, closeEmptyRemovalPreview);
-  const [searchParams] = useSearchParams();
+  const stageRef = useRef<HTMLDivElement>(null);
+  const autoFit = useRef(true);
+  const inspectionTitle = useRef<HTMLHeadingElement>(null);
+  const handledFocus = useRef<string | null>(null);
+  const requestedAtomId = focusedAtomId ?? linkedAtomId ?? null;
+  const focusInOverview = Boolean(graphLabel && linkedAtomId && !focusedAtomId);
   const nodesRef = useRef<Node[]>([]);
   const edgesRef = useRef<Edge[]>([]);
   const nodeCount = nodes.length;
@@ -377,13 +398,31 @@ export function FlowCanvas({
   }, [project?.id]);
 
   useEffect(() => {
-    const nextNodes = toNodes(flow, focusedAtomId);
+    const nextNodes = toNodes(flow, selectedNode?.id, focusedAtomId);
     const nextEdges = toEdges(flow);
     nodesRef.current = nextNodes;
     edgesRef.current = nextEdges;
     setNodes(nextNodes);
     setEdges(nextEdges);
-  }, [flow, focusedAtomId, setNodes, setEdges]);
+  }, [flow, focusedAtomId, selectedNode?.id, setNodes, setEdges]);
+
+  // The plan banner and inspectors can resize the stage after the initial fit.
+  // Leave an explicitly panned, zoomed or focused viewport alone.
+  useEffect(() => {
+    if (!reactFlowInstance || !stageRef.current) return;
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (autoFit.current) reactFlowInstance.fitView(fitOptions);
+      });
+    });
+    observer.observe(stageRef.current);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [reactFlowInstance]);
 
   useEffect(() => {
     listEmptyMarkerSpecs()
@@ -392,7 +431,7 @@ export function FlowCanvas({
   }, []);
 
   useEffect(() => {
-    listAtomTemplates()
+    listAtomTemplates(true)
       .then(setAtomTemplates)
       .catch(() => setAtomTemplates([]));
   }, []);
@@ -412,39 +451,44 @@ export function FlowCanvas({
   const orderPolicy = useMemo(() => getOrderPolicy(flow), [flow]);
 
   useEffect(() => {
-    const nodeId = searchParams.get('node');
-    if (!nodeId) return;
-    const detail = selectAtomDetail(flow, nodeId, atomTemplates);
-    if (detail) {
-      setSelectedNode(detail);
-      onInspectingChange?.(true);
+    if (!requestedAtomId) {
+      handledFocus.current = null;
+      return;
     }
-  }, [atomTemplates, flow, onInspectingChange, searchParams]);
-
-  useEffect(() => {
-    if (!focusedAtomId) return;
-    const atom = flowAtoms.find((item) => String(item.id) === focusedAtomId);
-    const detail = selectAtomDetail(flow, focusedAtomId, atomTemplates);
-    if (!atom || !detail) return;
+    if (handledFocus.current === requestedAtomId) return;
+    const detail = selectAtomDetail(flow, requestedAtomId, atomTemplates);
+    if (!detail) return;
+    handledFocus.current = requestedAtomId;
     setSelectedNode(detail);
     onInspectingChange?.(true);
-    const position = (atom.position as { x: number; y: number }) || undefined;
-    if (position && reactFlowInstance) {
-      reactFlowInstance.setCenter(position.x + 90, position.y + 40, { zoom: 1, duration: 300 });
+    autoFit.current = focusInOverview;
+  }, [atomTemplates, flow, focusInOverview, onInspectingChange, requestedAtomId]);
+
+  const focusedNodeReady = Boolean(requestedAtomId && selectedNode?.id === requestedAtomId
+    && nodes.some((node) => node.id === requestedAtomId));
+  useEffect(() => {
+    if (focusInOverview || !requestedAtomId || !focusedNodeReady || !reactFlowInstance) return;
+    const frame = requestAnimationFrame(() => {
+      const node = reactFlowInstance.getNode(requestedAtomId);
+      if (!node) return;
+      const { x, y } = node.position;
+      reactFlowInstance.setCenter(x + (node.width ?? 180) / 2, y + (node.height ?? 80) / 2, { zoom: 1 });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focusInOverview, focusedNodeReady, reactFlowInstance, requestedAtomId]);
+
+  const selectedAtomId = selectedNode?.id;
+  useEffect(() => {
+    if (linkedAtomId && selectedAtomId === linkedAtomId) {
+      inspectionTitle.current?.focus({ preventScroll: true });
     }
-  }, [atomTemplates, flow, flowAtoms, focusedAtomId, onInspectingChange, reactFlowInstance]);
+  }, [linkedAtomId, selectedAtomId]);
 
   useEffect(() => {
-    if (!selectedNode || atomTemplates.length === 0) return;
-    const atom = flowAtoms.find((item) => String(item.id) === selectedNode.id);
-    if (!atom) return;
-    const nextDetail = atomToDetailWithDefaults(atom, atomTemplates);
-    const currentKeys = Object.keys(selectedNode.config);
-    const nextKeys = Object.keys(nextDetail.config);
-    if (currentKeys.length === 0 && nextKeys.length > 0) {
-      setSelectedNode(nextDetail);
-    }
-  }, [atomTemplates, flowAtoms, selectedNode]);
+    if (!selectedAtomId) return;
+    const atom = flowAtoms.find((item) => String(item.id) === selectedAtomId);
+    if (atom) setSelectedNode(atomToDetailWithDefaults(atom, atomTemplates));
+  }, [atomTemplates, flowAtoms, selectedAtomId]);
 
   const onConnect = useCallback(
     (params: Connection) => {
@@ -469,7 +513,7 @@ export function FlowCanvas({
       const targetAtom = flowAtoms.find((atom) => String(atom.id) === target);
       const sourcePort = findPort(sourceAtom, params.sourceHandle, 'out');
       const targetPort = findPort(targetAtom, params.targetHandle, 'in');
-      const edgeId = `edge-${source}-${target}-${edgesRef.current.length + 1}`;
+      const edgeId = nextEdgeId(edgesRef.current, source, target);
       const nextEdges = addEdge(
         {
           ...params,
@@ -610,38 +654,13 @@ export function FlowCanvas({
     event.dataTransfer.dropEffect = 'copy';
   }, []);
 
-  const onDrop = useCallback(
-    (event: React.DragEvent) => {
-      event.preventDefault();
+  const insertTemplate = useCallback(
+    (template: AtomTemplate, position: Node['position']) => {
       if (readOnly) return;
-      if (!reactFlowInstance) return;
-
-      const payload = event.dataTransfer.getData('application/atom-template');
-      if (!payload) return;
-
-      let template: AtomTemplate;
-      try {
-        const parsed = JSON.parse(payload) as unknown;
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-          throw new Error('Atom template payload must be an object.');
-        }
-        template = parsed as AtomTemplate;
-      } catch {
-        setCanvasNotice('The dropped atom template is invalid. Refresh the library and try again.');
-        return;
-      }
-      if (!template.id || !template.atom_type) {
-        setCanvasNotice('The dropped atom template is missing its identifier or atom type.');
-        return;
-      }
       if (processedHb && !['frozen_manifest_discovery', 'read_vendor_processed_hb', 'ingest_frozen_events', 'regularize_processed_hb_time', 'compile_processed_hb_designs', 'fit_processed_hb_first_level', 'estimate_full_contrasts', 'write_processed_hb_derivatives'].includes(template.operation || template.id)) {
         setCanvasNotice('This atom is incompatible with the vendor processed-Hb branch.');
         return;
       }
-      const position = reactFlowInstance.screenToFlowPosition({
-        x: event.clientX,
-        y: event.clientY,
-      });
       const added = addTemplateAtomToFlow(flow, template, position);
       let nextFlow = added.flow;
       const matchesActiveStep = activeChecklistStep?.templateIds.includes(template.id) ||
@@ -666,13 +685,86 @@ export function FlowCanvas({
         });
       }
       onChange(nextFlow);
+      return added.atom.id;
     },
-    [activeChecklistStep, flow, onChange, processedHb, reactFlowInstance, readOnly]
+    [activeChecklistStep, flow, onChange, processedHb, readOnly]
   );
+
+  useImperativeHandle(ref, () => ({
+    addTemplate(template) {
+      // Keep additions outside existing cards and bring them into view.
+      const x = nodesRef.current.reduce((right, node) => Math.max(right, node.position.x + 240), 0);
+      if (insertTemplate(template, { x, y: 0 })) {
+        autoFit.current = false;
+        reactFlowInstance?.setCenter(x + 95, 60, { zoom: 1 });
+      }
+    },
+  }), [insertTemplate, reactFlowInstance]);
+
+  const onDrop = useCallback(
+    (event: React.DragEvent) => {
+      event.preventDefault();
+      if (readOnly) return;
+      if (!reactFlowInstance) return;
+
+      const payload = event.dataTransfer.getData('application/atom-template');
+      if (!payload) return;
+
+      let template: AtomTemplate;
+      try {
+        const parsed = JSON.parse(payload) as unknown;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('Atom template payload must be an object.');
+        }
+        template = parsed as AtomTemplate;
+      } catch {
+        setCanvasNotice('The dropped atom template is invalid. Refresh the library and try again.');
+        return;
+      }
+      if (!template.id || !template.atom_type) {
+        setCanvasNotice('The dropped atom template is missing its identifier or atom type.');
+        return;
+      }
+      const position = reactFlowInstance.screenToFlowPosition({
+        x: event.clientX,
+        y: event.clientY,
+      });
+      insertTemplate(template, position);
+    },
+    [insertTemplate, reactFlowInstance, readOnly]
+  );
+
+  const isStudyDesign = selectedNode?.operation === 'study_design' || selectedNode?.template_id === 'study_design'
+    || selectedNode?.atom_type === 'study_design';
+  const studyDesign = {
+    ...selectedNode?.parameters, ...selectedNode?.config, ...(flow.study_design as Record<string, unknown> | undefined),
+  };
+
+  function updateParameters(values: Record<string, unknown>, acceptance?: AIAcceptedAdvice) {
+    if (readOnly || !selectedNode) return;
+    const config = { ...selectedNode.config, ...values };
+    const readiness_status = selectedNode.readiness_status === 'not_configured'
+      ? 'configured' : selectedNode.readiness_status;
+    setSelectedNode({ ...selectedNode, config, readiness_status });
+    const flow_atoms = asRecords(flow.flow_atoms).map((atom) => {
+      if (String(atom.id) !== selectedNode.id) return atom;
+      const metadata = { ...(atom.metadata as Record<string, unknown>) };
+      const sources = { ...(metadata.ai_parameter_sources as Record<string, AIAcceptedAdvice>) };
+      for (const name of Object.keys(values)) {
+        if (acceptance) sources[name] = acceptance;
+        else delete sources[name];
+      }
+      if (Object.keys(sources).length) metadata.ai_parameter_sources = sources;
+      else delete metadata.ai_parameter_sources;
+      return { ...atom, metadata, config, readiness_status };
+    });
+    const updatedFlow = { ...flow, flow_atoms };
+    onChange(isStudyDesign ? updateStudyDesignOverlays(updatedFlow, studyDesign, values) : updatedFlow);
+  }
 
   return (
     <div className="flow-canvas-shell">
-      <div className="flow-canvas-stage" onDragOver={onDragOver} onDrop={onDrop}>
+      <div ref={stageRef} className="flow-canvas-stage" onDragOver={onDragOver} onDrop={onDrop}>
         <ReactFlow
           nodes={nodes}
           edges={edges}
@@ -684,45 +776,54 @@ export function FlowCanvas({
           onNodeClick={onNodeClick}
           onPaneClick={onPaneClick}
           onInit={setReactFlowInstance}
+          onMoveStart={(event) => { if (event) autoFit.current = false; }}
           nodesDraggable={!readOnly}
           nodesConnectable={!readOnly}
           edgesUpdatable={!readOnly}
           deleteKeyCode={readOnly ? null : ['Backspace', 'Delete']}
           minZoom={0.1}
-          fitView
-          fitViewOptions={{ minZoom: 0.1 }}
+          fitView={!requestedAtomId || focusInOverview}
+          fitViewOptions={fitOptions}
         >
           <Background color="#d7dee8" gap={18} />
-          <Controls className="canvas-controls" />
+          <Controls
+            className="canvas-controls"
+            fitViewOptions={fitOptions}
+            onFitView={() => { autoFit.current = true; }}
+            onZoomIn={() => { autoFit.current = false; }}
+            onZoomOut={() => { autoFit.current = false; }}
+          />
           <MiniMap className="canvas-minimap" pannable zoomable />
         </ReactFlow>
-        <div className="canvas-status-pill">
+        <div className="canvas-status-pill" role="status">
           {graphLabel && <strong>{graphLabel}</strong>}
           <Play size={14} />
-          <span>{nodeCount} atoms</span>
+          <span>{countLabel(nodeCount, 'atom')}</span>
           <Cable size={14} />
-          <span>{edgeCount} links</span>
+          <span>{countLabel(edgeCount, 'link')}</span>
         </div>
         <div className="canvas-risk-controls">
           <button
             className={orderPolicy.allow_order_violations ? 'active' : ''}
             onClick={toggleOrderRisk}
             disabled={readOnly}
-            title="Allow order violations as reviewed risks"
+            aria-pressed={orderPolicy.allow_order_violations}
+            title="Allow out-of-order links and flag them for review"
             type="button"
           >
             <AlertTriangle size={14} />
-            <span>Order risk</span>
+            <span>Allow out-of-order links</span>
           </button>
           <button
             className={orderPolicy.allow_empty_edges ? 'active' : ''}
             onClick={toggleEmptyRisk}
             disabled={readOnly || (!orderPolicy.allow_empty_edges && emptyMarkerSpecs.length === 0)}
-            title="Allow empty links as reviewed risks"
+            aria-pressed={orderPolicy.allow_empty_edges}
+            title="Allow empty links and add any missing empty markers for review"
             type="button"
           >
             <CircleDot size={14} />
-            <span>Empty risk</span>
+            <span>Allow empty links</span>
           </button>
         </div>
         {connectionError && (
@@ -747,13 +848,13 @@ export function FlowCanvas({
             aria-describedby="empty-removal-description"
             tabIndex={-1}
           >
-            <strong id="empty-removal-title">Disable Empty risk?</strong>
+            <strong id="empty-removal-title">Remove empty atoms and turn off empty links?</strong>
             <span id="empty-removal-description">
               Remove {emptyRemovalPreview.removed_atoms.length} empty atom{emptyRemovalPreview.removed_atoms.length === 1 ? '' : 's'}
               {emptyRemovalPreview.cleared_slots.length > 0 ? ` and clear ${emptyRemovalPreview.cleared_slots.length} skip marker${emptyRemovalPreview.cleared_slots.length === 1 ? '' : 's'}` : ''}.
             </span>
             <div>
-              <button className="ghost-button compact" onClick={applyEmptyRemoval} type="button">Apply</button>
+              <button className="ghost-button compact" onClick={applyEmptyRemoval} type="button">Remove and turn off</button>
               <button className="ghost-button compact" onClick={closeEmptyRemovalPreview} type="button">Cancel</button>
             </div>
           </div>
@@ -761,15 +862,18 @@ export function FlowCanvas({
         {nodeCount === 0 && (
           <div className="canvas-empty-hint">
             <CircleDot size={18} aria-hidden="true" />
-            <span className="canvas-editing-hint">Drag Method Atoms from the library onto the canvas.</span>
+            <span className="canvas-editing-hint">Select a Method Atom or drag it onto the canvas.</span>
           </div>
         )}
       </div>
       {selectedNode && (
         <aside className="inspection-panel">
           <div className="inspection-header">
+            <button type="button" className="icon-button compact" onClick={onPaneClick} aria-label="Close inspector">
+              <X size={16} aria-hidden="true" />
+            </button>
             <span className="inspection-kicker">{selectedNode.category || 'atom'}</span>
-            <h3>{selectedNode.atom_type}</h3>
+            <h3 ref={inspectionTitle} tabIndex={-1}>{selectedNode.display_name}</h3>
             <p>{selectedNode.operation || 'No operation assigned'}</p>
           </div>
           <dl className="inspection-facts">
@@ -798,19 +902,25 @@ export function FlowCanvas({
           <ParameterPanel
             aiProjectId={readOnly ? undefined : project?.id}
             title="Parameters"
-            parameters={visibleParameterEntries(selectedNode).map(([name, value]) => {
+            parameters={visibleParameterEntries(selectedNode)
+              .filter(([name]) => !isStudyDesign || !['conditions', 'contrasts', 'excluded_event_conditions'].includes(name))
+              .map(([name, value]) => {
               const spec = parameterSpecForNode(name, selectedNode, atomTemplates);
               return {
                 name,
                 type: String(spec.type || parameterTypeForValue(value)),
                 value,
+                unit: typeof spec.unit === 'string' ? spec.unit : undefined,
                 control: typeof spec.control === 'string' ? spec.control : undefined,
                 description: typeof spec.description === 'string' ? spec.description : undefined,
                 placeholder: typeof spec.placeholder === 'string' ? spec.placeholder : undefined,
+                optional: spec.required === false || (spec.required !== true && spec.optional === true),
                 advanced: spec.advanced === true,
                 source: typeof spec.source === 'string' ? spec.source : undefined,
                 options: parameterOptionsForNode(name, value, selectedNode, atomTemplates),
                 enum: Array.isArray(spec.enum) ? spec.enum : undefined,
+                exclusiveMinimum: typeof spec.exclusiveMinimum === 'number' ? spec.exclusiveMinimum : undefined,
+                step: typeof spec.step === 'number' ? spec.step : undefined,
                 minimum: typeof spec.minimum === 'number' ? spec.minimum : undefined,
                 maximum: typeof spec.maximum === 'number' ? spec.maximum : undefined,
                 min: typeof spec.min === 'number' ? spec.min : undefined,
@@ -820,40 +930,8 @@ export function FlowCanvas({
                   : undefined,
               };
             })}
-            onChange={(name, value) => {
-              if (readOnly) return;
-              const updatedConfig = { ...selectedNode.config, [name]: value };
-              const nextReadiness = selectedNode.readiness_status === 'not_configured'
-                ? 'configured'
-                : selectedNode.readiness_status;
-              setSelectedNode({ ...selectedNode, config: updatedConfig, readiness_status: nextReadiness });
-              const nextAtoms = asRecords(flow.flow_atoms).map((atom) =>
-                String(atom.id) === selectedNode.id
-                  ? { ...atom, config: updatedConfig, readiness_status: nextReadiness }
-                  : atom
-              );
-              onChange({
-                ...flow,
-                flow_atoms: nextAtoms,
-              });
-            }}
-            onBulkChange={(values) => {
-              if (readOnly) return;
-              const updatedConfig = { ...selectedNode.config, ...values };
-              const nextReadiness = selectedNode.readiness_status === 'not_configured'
-                ? 'configured'
-                : selectedNode.readiness_status;
-              setSelectedNode({ ...selectedNode, config: updatedConfig, readiness_status: nextReadiness });
-              const nextAtoms = asRecords(flow.flow_atoms).map((atom) =>
-                String(atom.id) === selectedNode.id
-                  ? { ...atom, config: updatedConfig, readiness_status: nextReadiness }
-                  : atom
-              );
-              onChange({
-                ...flow,
-                flow_atoms: nextAtoms,
-              });
-            }}
+            onChange={(name, value) => updateParameters({ [name]: value })}
+            onBulkChange={updateParameters}
             atomInfo={{
               atom_id: selectedNode.id,
               atom_type: selectedNode.atom_type,
@@ -862,9 +940,19 @@ export function FlowCanvas({
               readiness_status: selectedNode.readiness_status,
             }}
             loadProjectFolders={project?.data_root ? loadProjectFolders : undefined}
-          />
+          >
+            {isStudyDesign && (
+              <StudyDesignEditor key={selectedNode.id} projectId={project?.id} values={studyDesign}
+                readOnly={readOnly} onChange={updateParameters} />
+            )}
+          </ParameterPanel>
+          {!readOnly && selectedNode.readiness_status === 'not_configured' && (
+            <button className="ghost-button" type="button" onClick={() => updateParameters({})}>
+              Confirm settings
+            </button>
+          )}
         </aside>
       )}
     </div>
   );
-}
+});

@@ -1,6 +1,6 @@
 import { useExecutionProgress } from '../features/execution/useExecutionProgress';
 import { useEffect, useCallback, useMemo, useRef, useState } from 'react';
-import { Outlet, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { Link, Outlet, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useShallow } from 'zustand/react/shallow';
 import {
   AlertTriangle,
@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '../store';
 import { AISettingsDialog } from './AISettingsDialog';
-import { getGuidedTask, type Project } from '../api/client';
+import { getGuidedTask } from '../api/client';
 import { selectProjectStatus } from '../features/project/projectStatus';
 import { useAsyncResource } from '../utils/useAsyncResource';
 
@@ -58,6 +58,9 @@ export function AppShell() {
 
   const project = useStore((s) => s.project);
   const loading = useStore((s) => s.loading);
+  const validating = useStore((s) => s.validating);
+  const validation = useStore((s) => s.validation);
+  const validationRefresh = useStore((s) => s.validationRefresh);
   const error = useStore((s) => s.error);
   const clearError = useStore((s) => s.clearError);
   const status = useStore(useShallow(selectProjectStatus));
@@ -65,23 +68,9 @@ export function AppShell() {
   const validate = useStore((s) => s.validate);
   const compile = useStore((s) => s.compile);
   const execute = useStore((s) => s.execute);
-  useExecutionProgress();
   const readOnly = useStore((s) => s.importStatus?.read_only ?? false);
   const loadGuide = useMemo(() => projectId ? (signal: AbortSignal) => getGuidedTask(projectId, '', signal) : null, [projectId]);
   const { data: guide } = useAsyncResource(loadGuide);
-
-  // Auto-load project when URL has :id
-  const selectProject = useStore((s) => s.selectProject);
-  const projects = useStore((s) => s.projects);
-
-  useEffect(() => {
-    if (projectId && (!project || project.id !== projectId)) {
-      const found = projects.find((p: Project) => p.id === projectId);
-      if (found) {
-        selectProject(found);
-      }
-    }
-  }, [projectId, project, projects, selectProject]);
 
   useEffect(() => {
     const query = window.matchMedia('(min-width: 1200px)');
@@ -112,23 +101,20 @@ export function AppShell() {
 
   const activeNav = getActiveNav();
   const inGuide = activeNav === 'task';
+  const executionActive = useExecutionProgress(loading || inGuide);
   const showExpertControls = Boolean(project && !inGuide && activeNav !== 'projects');
   const aiProjectId = projectId || project?.id;
   const aiFlowPath = aiProjectId ? `/projects/${aiProjectId}/flow` : '';
   const aiAssistOpen = location.pathname === aiFlowPath && new URLSearchParams(location.search).get('ai') === '1';
-  const isSuccessNotice = error
-    ? [
-        'Fork created',
-        'Flow saved',
-        'AI draft applied',
-        'Execution cancelled',
-        'Validation passed',
-        'Validation completed',
-        'Compile complete',
-        'Dataset discovered',
-        'Example flow loaded',
-      ].includes(error.message)
-    : false;
+  const isSuccessNotice = error?.kind === 'success';
+  const validateLabel = status.dirty && !readOnly ? 'Save and validate' : 'Validate';
+  const compileLabel = status.dirty && !readOnly ? 'Save and compile' : 'Compile';
+  const fatalRisks = validation?.risks.filter((risk) => risk.severity === 'fatal').length ?? 0;
+  const validationIssues = validation ? validation.errors.length + validation.warnings.length + validation.risks.length : 0;
+  const checksUpdating = validationRefresh?.status === 'pending';
+  const checksFailed = validationRefresh?.status === 'failed';
+  const showValidation = !error && !validating && !checksUpdating && !checksFailed && validation;
+  const checksPath = project ? `/projects/${project.id}/checks` : '';
 
   const handleNavClick = (navId: NavId) => {
     if (drawerOpen) closeDrawer();
@@ -242,14 +228,15 @@ export function AppShell() {
           {showExpertControls && (
             <div className="toolbar-status-row">
               <div className="workflow-steps" role="group" aria-label="Workflow status">
-                <Step label="Flow" done={status.flowSaved} />
+                <Step label={status.dirty ? "Unsaved changes" : "Flow"} done={status.flowSaved} />
                 <Step label="Validated" done={status.validated} />
                 <Step label="Compiled" done={status.compiled} />
                 <Step label="Data" done={status.dataDiscovered} />
                 <Step label="Saved results" done={status.executed} />
               </div>
               <div className="toolbar-feedback">
-                <div className="toolbar-notice" aria-live="polite" aria-atomic="true">
+                <div className={`toolbar-notice ${showValidation && !validation.is_valid ? 'needs-attention' : ''}`}
+                  role="status" aria-atomic="true">
                   {isSuccessNotice && error && (
                     <>
                       <CheckCircle2 size={17} aria-hidden="true" />
@@ -257,7 +244,19 @@ export function AppShell() {
                       {error.detail && <span className="visually-hidden">{error.detail}</span>}
                     </>
                   )}
+                  {validating && <strong>Validating Flow…</strong>}
+                  {!validating && checksUpdating && <strong>Updating checks…</strong>}
+                  {!validating && checksFailed && <strong>Checks could not update</strong>}
+                  {showValidation && (
+                    <>
+                      {validation.is_valid ? <CheckCircle2 size={17} aria-hidden="true" /> : <AlertTriangle size={17} aria-hidden="true" />}
+                      <strong>{validation.is_valid ? 'Validation passed' : fatalRisks ? 'Validation blocked' : 'Validation needs attention'}</strong>
+                      {validationIssues > 0 && <span>{validationIssues} issue{validationIssues === 1 ? '' : 's'}
+                        {fatalRisks > 0 && ` · ${fatalRisks} fatal risk${fatalRisks === 1 ? '' : 's'}`}</span>}
+                    </>
+                  )}
                 </div>
+                {validation && activeNav !== 'checks' && <Link to={checksPath}>View checks</Link>}
                 {isSuccessNotice && (
                   <button type="button" className="icon-button compact" onClick={clearError} aria-label="Dismiss" title="Dismiss">
                     <X size={16} aria-hidden="true" />
@@ -269,23 +268,23 @@ export function AppShell() {
           <div className="toolbar-actions">
             {showExpertControls && (
               <>
-                <button className="ghost-button" onClick={saveFlow} disabled={loading || readOnly} title={readOnly ? 'Fork the imported package before editing' : 'Save flow'}>
+                <button className="ghost-button" onClick={saveFlow} disabled={loading || readOnly} title={readOnly ? 'Create an editable copy in Import before editing' : 'Save flow'}>
                   <Save size={16} aria-hidden="true" /> Save
                 </button>
-                <button className="ghost-button" onClick={validate} disabled={loading} title="Validate flow" aria-label="Validate flow">
-                  {loading ? <Loader2 size={16} className="spin" aria-hidden="true" /> : <FileCheck2 size={16} aria-hidden="true" />}
-                  Validate
+                <button className="ghost-button" onClick={validate} disabled={loading} title={validateLabel} aria-label={`${validateLabel} Flow`}>
+                  {validating ? <Loader2 size={16} className="spin" aria-hidden="true" /> : <FileCheck2 size={16} aria-hidden="true" />}
+                  {validateLabel}
                 </button>
-                <button className="ghost-button" onClick={compile} disabled={loading || readOnly} title={readOnly ? 'Fork the imported package before compiling' : 'Compile flow'} aria-label="Compile flow">
-                  <Save size={16} aria-hidden="true" /> Compile
+                <button className="ghost-button" onClick={compile} disabled={loading || readOnly} title={readOnly ? 'Create an editable copy in Import before compiling' : compileLabel} aria-label={`${compileLabel} Flow`}>
+                  <Save size={16} aria-hidden="true" /> {compileLabel}
                 </button>
                 <button
                   className="primary-button"
                   onClick={runAndMonitor}
-                  disabled={loading || !status.compiled || !status.dataDiscovered || status.hasFatalRisk}
-                  title={status.hasFatalRisk ? 'Cannot execute: fatal validation risks detected' : 'Run analysis and open Run Monitor'}
+                  disabled={loading || executionActive || Boolean(status.runBlocker)}
+                  title={status.runBlocker || 'Run analysis and open Run Monitor'}
                 >
-                  <Play size={16} aria-hidden="true" /> Run
+                  <Play size={16} aria-hidden="true" /> Run analysis
                 </button>
               </>
             )}
@@ -351,23 +350,16 @@ export function ProjectLoader() {
   const { id } = useParams();
   const project = useStore((s) => s.project);
   const projects = useStore((s) => s.projects);
+  const targetProject = projects.find((item) => item.id === id);
   const selectProject = useStore((s) => s.selectProject);
   const loadProjects = useStore((s) => s.loadProjects);
 
   useEffect(() => {
-    if (!id) return;
-    if (project && project.id === id) return;
-
-    if (projects.length === 0) {
-      loadProjects().then(() => {
-        const found = useStore.getState().projects.find((p: Project) => p.id === id);
-        if (found) selectProject(found);
-      });
-    } else {
-      const found = projects.find((p: Project) => p.id === id);
-      if (found) selectProject(found);
-    }
-  }, [id, project, projects, selectProject, loadProjects]);
+    if (!id || project?.id === id) return;
+    // Select once when the catalog arrives. A second selection invalidates the live progress subscription.
+    if (targetProject) void selectProject(targetProject);
+    else if (!projects.length) void loadProjects();
+  }, [id, project?.id, targetProject, projects.length, selectProject, loadProjects]);
 
   return <Outlet />;
 }

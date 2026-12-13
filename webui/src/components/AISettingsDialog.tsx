@@ -36,7 +36,8 @@ export function AISettingsDialog({ onClose }: { onClose: () => void }) {
   const [loading, setLoading] = useState(true);
   const [catalogError, setCatalogError] = useState('');
   const [importing, setImporting] = useState(false);
-  const [importedFile, setImportedFile] = useState('');
+  const [stagedFile, setStagedFile] = useState<File | null>(null);
+  const [saving, setSaving] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [result, setResult] = useState<AIEndpointTestResult | null>(null);
   const [testError, setTestError] = useState('');
@@ -44,7 +45,7 @@ export function AISettingsDialog({ onClose }: { onClose: () => void }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const pending = useRef<AbortController | null>(null);
-  const busy = loading || importing || testing;
+  const busy = loading || importing || testing || saving;
   const provider = selection.mode === 'openai-compatible'
     ? catalog.providers.find((entry) => entry.id === selection.provider_id)
     : undefined;
@@ -106,7 +107,6 @@ export function AISettingsDialog({ onClose }: { onClose: () => void }) {
 
   async function importFile(files: FileList | null) {
     if (busy || !files?.length) return;
-    setImportedFile('');
     setCatalogError('');
     if (files.length !== 1) {
       setCatalogError('Choose one JSON file containing all providers.');
@@ -119,10 +119,10 @@ export function AISettingsDialog({ onClose }: { onClose: () => void }) {
     setResult(null);
     setTestError('');
     try {
-      const imported = await importAIProviderFile(file, controller.signal);
+      const imported = await importAIProviderFile(file, controller.signal, true);
       if (controller.signal.aborted) return;
       setCatalog(imported);
-      setImportedFile(file.name);
+      setStagedFile(file);
       const firstProvider = imported.providers[0];
       const firstModel = firstProvider?.models[0];
       if (firstProvider && firstModel) {
@@ -136,7 +136,7 @@ export function AISettingsDialog({ onClose }: { onClose: () => void }) {
   }
 
   async function handleTest() {
-    if (!provider || !model || busy) return;
+    if (!provider || !model || busy || stagedFile) return;
     const controller = new AbortController();
     pending.current = controller;
     setTesting(true);
@@ -152,11 +152,24 @@ export function AISettingsDialog({ onClose }: { onClose: () => void }) {
     }
   }
 
-  function handleSave(event: FormEvent<HTMLFormElement>) {
+  async function handleSave(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy || selectionMissing) return;
-    save(selection);
-    onClose();
+    setCatalogError('');
+    setSaving(true);
+    const controller = new AbortController();
+    pending.current = controller;
+    try {
+      if (stagedFile) await importAIProviderFile(stagedFile, controller.signal);
+      if (!controller.signal.aborted) {
+        save(selection);
+        onClose();
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) setCatalogError(formatApiError(error));
+    } finally {
+      if (!controller.signal.aborted) setSaving(false);
+    }
   }
 
   return (
@@ -167,14 +180,14 @@ export function AISettingsDialog({ onClose }: { onClose: () => void }) {
       onCancel={(event) => {
         if (event.target !== event.currentTarget) return;
         event.preventDefault();
-        if (!importing) onClose();
+        if (!saving) onClose();
       }}
     >
       <form onSubmit={handleSave}>
         <header className="ai-settings-heading">
           <Settings size={20} aria-hidden="true" />
           <h2 id="ai-settings-title">AI Settings</h2>
-          <button type="button" className="icon-button" onClick={onClose} disabled={importing}
+          <button type="button" className="icon-button" onClick={onClose} disabled={importing || saving}
             aria-label="Close AI Settings" title="Close AI Settings">
             <X size={16} aria-hidden="true" />
           </button>
@@ -193,7 +206,7 @@ export function AISettingsDialog({ onClose }: { onClose: () => void }) {
             <FileUp size={24} aria-hidden="true" />
             <div>
               <h3>Provider JSON</h3>
-              <p>Drop a JSON file here to replace the server’s provider list.</p>
+              <p>Choose or drop a JSON file to preview its providers.</p>
             </div>
             <input
               ref={fileInput}
@@ -217,7 +230,7 @@ export function AISettingsDialog({ onClose }: { onClose: () => void }) {
           </div>
 
           {catalogError && <p className="ai-settings-alert" role="alert">{catalogError}</p>}
-          {importedFile && <p className="ai-settings-imported" role="status">Imported {importedFile}</p>}
+          {stagedFile && <p className="ai-settings-imported" role="status"><strong>Ready to save {stagedFile.name}</strong> Saving replaces the server’s entire provider list.</p>}
 
           <label className="ai-model-select">
             <span>Model</span>
@@ -249,9 +262,10 @@ export function AISettingsDialog({ onClose }: { onClose: () => void }) {
               <section className="ai-endpoint-test" aria-label="Endpoint test">
                 <div>
                   <strong>Endpoint test</strong>
-                  <p>Sends one short request with the selected model and no project data.</p>
+                  <p>{stagedFile ? 'Save settings before testing the imported provider.'
+                    : 'Sends one short request with the selected model and no project data.'}</p>
                 </div>
-                <button type="button" className="ghost-button" onClick={handleTest} disabled={busy}>
+                <button type="button" className="ghost-button" onClick={handleTest} disabled={busy || Boolean(stagedFile)}>
                   {testing ? <Loader2 size={16} className="spin" aria-hidden="true" /> : <Plug size={16} aria-hidden="true" />}
                   {testing ? 'Testing…' : 'Test endpoint'}
                 </button>
@@ -267,7 +281,7 @@ export function AISettingsDialog({ onClose }: { onClose: () => void }) {
           )}
         </div>
         <footer className="ai-settings-footer">
-          <button type="button" className="ghost-button" onClick={onClose} disabled={importing}>Cancel</button>
+          <button type="button" className="ghost-button" onClick={onClose} disabled={saving}>Cancel</button>
           <button type="submit" className="primary-button" disabled={busy || selectionMissing}>Save settings</button>
         </footer>
       </form>

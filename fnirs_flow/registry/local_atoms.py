@@ -46,20 +46,25 @@ def local_atom_library_state(directory: str | Path) -> dict[str, Any]:
         ),
         key=lambda path: path.as_posix().lower(),
     ) if root.is_dir() else []
+    fingerprint = []
+    for path in files:
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            continue
+        fingerprint.append([str(path), info.st_size, info.st_mtime_ns, info.st_ino])
     return {
         "local_atoms_dir": str(root),
-        "local_atom_files": [str(path) for path in files],
-        "local_atom_fingerprint": [
-            [str(path), path.stat().st_size, path.stat().st_mtime_ns] for path in files
-        ],
+        "local_atom_files": [entry[0] for entry in fingerprint],
+        "local_atom_fingerprint": fingerprint,
     }
 
 
-def _python_declarations(path: Path) -> Any:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+def _python_declarations(path: Path, content: str) -> Any:
+    tree = ast.parse(content, filename=str(path))
     declarations: list[Any] = []
     for node in tree.body:
-        if not isinstance(node, (ast.Assign, ast.AnnAssign)):
+        if not isinstance(node, ast.Assign | ast.AnnAssign):
             continue
         targets = node.targets if isinstance(node, ast.Assign) else [node.target]
         if not any(
@@ -94,10 +99,15 @@ def _template_records(value: Any, path: Path) -> list[dict[str, Any]]:
 
 def load_local_method_atom_file(path: str | Path) -> list[MethodAtomTemplate]:
     source = Path(path)
+    return parse_local_method_atoms(source, source.read_text(encoding="utf-8-sig"))
+
+
+def parse_local_method_atoms(source: Path, content: str) -> list[MethodAtomTemplate]:
+    """Read declarations from text without importing or executing the source."""
     if source.suffix.lower() == ".json":
-        value = json.loads(source.read_text(encoding="utf-8"))
+        value = json.loads(content)
     elif source.suffix.lower() == ".py":
-        value = _python_declarations(source)
+        value = _python_declarations(source, content)
     else:
         raise ValueError(f"Unsupported local MethodAtom file: {source}")
 

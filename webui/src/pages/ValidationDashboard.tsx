@@ -4,8 +4,9 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useStore } from '../store';
 import { SelectMenu } from '../components/SelectMenu';
 import { selectProjectStatus } from '../features/project/projectStatus';
+import { flowAtoms } from '../flow/atomFactory';
 
-type IssueKind = 'connection' | 'configuration' | 'ai' | 'schema' | 'other';
+type IssueKind = 'adapter' | 'connection' | 'configuration' | 'ai' | 'schema' | 'other';
 
 interface ValidationIssue {
   id: string;
@@ -21,17 +22,20 @@ function extractNodeId(message: string): string {
   return message.match(/Atom '([^']+)'/)?.[1] || message.match(/atom:([^'"\s]+)/)?.[1] || '';
 }
 
-function classifyIssue(message: string, severity = '', domain = ''): IssueKind {
-  const text = `${message} ${severity} ${domain}`.toLowerCase();
-  if (text.includes('not connected') || text.includes('source_handle') || text.includes('target_handle')) return 'connection';
-  if (text.includes('not_configured') || text.includes('configure atom')) return 'configuration';
-  if (text.includes('ai') || text.includes('confirmation')) return 'ai';
-  if (text.includes('schema') || text.includes('parsing')) return 'schema';
+function classifyIssue(message: string, code = '', domain = ''): IssueKind {
+  if (domain === 'adapter') return 'adapter';
+  if (domain === 'ai' || /^AI_/i.test(code)) return 'ai';
+  if (domain === 'schema' || domain === 'configuration' || domain === 'connection') return domain;
+  if (/not connected|source_handle|target_handle/i.test(message)) return 'connection';
+  if (/not_configured|configure atom/i.test(message)) return 'configuration';
+  if (/\bAI\b/i.test(message)) return 'ai';
+  if (/schema|parsing/i.test(message)) return 'schema';
   return 'other';
 }
 
 function kindLabel(kind: IssueKind): string {
   return {
+    adapter: 'Adapter compatibility',
     connection: 'Connections',
     configuration: 'Configuration',
     ai: 'AI Review',
@@ -41,14 +45,20 @@ function kindLabel(kind: IssueKind): string {
 }
 
 export function ValidationDashboard() {
+  const { id: projectId } = useParams();
   const result = useStore((s) => s.validation);
   const compiled = useStore((s) => selectProjectStatus(s).compiled);
-  const loading = useStore((s) => s.loading);
+  const willSave = useStore((s) => selectProjectStatus(s).dirty && !s.importStatus?.read_only);
+  const loading = useStore((s) => s.loading || s.project?.id !== projectId);
+  const validating = useStore((s) => s.validating);
+  const refresh = useStore((s) => s.validationRefresh);
+  const retryRefresh = useStore((s) => s.retryValidationRefresh);
   const validate = useStore((s) => s.validate);
+  const flow = useStore((s) => s.flow);
   const navigate = useNavigate();
-  const { id: projectId } = useParams();
   const [severityFilter, setSeverityFilter] = useState<string>('all');
   const [domainFilter, setDomainFilter] = useState<string>('all');
+  const nodeIds = useMemo(() => new Set(flowAtoms(flow).map((atom) => String(atom.id))), [flow]);
 
   const issues = useMemo<ValidationIssue[]>(() => {
     if (!result) return [];
@@ -58,12 +68,14 @@ export function ValidationDashboard() {
       severity: 'warning',
       domain: 'graph',
       message,
-      action: 'Open the affected node and connect the missing required input.',
+      action: classifyIssue(message) === 'connection'
+        ? 'Check the required connections and validate again.'
+        : 'Review this warning before running the analysis.',
       nodeId: extractNodeId(message),
     }));
     const errors = result.errors.map((message, index) => ({
       id: `error-${index}`,
-      kind: classifyIssue(message, 'error'),
+      kind: classifyIssue(message),
       severity: 'error',
       domain: 'schema',
       message,
@@ -74,12 +86,12 @@ export function ValidationDashboard() {
       const message = String(risk.message || '');
       return {
         id: `risk-${index}`,
-        kind: classifyIssue(message, String(risk.severity), String(risk.domain)),
+        kind: classifyIssue(message, String(risk.code ?? ''), String(risk.domain ?? '')),
         severity: String(risk.severity || 'risk'),
         domain: String(risk.domain || 'risk'),
         message,
         action: String(risk.suggested_action || 'Review this item and validate again.'),
-        nodeId: extractNodeId(message) || extractNodeId(String(risk.affected_object || '')),
+        nodeId: extractNodeId(String(risk.affected_object || '')) || extractNodeId(message),
       };
     });
     return [...errors, ...warnings, ...risks];
@@ -119,7 +131,7 @@ export function ValidationDashboard() {
         </div>
         <div className="page-actions">
           <button className="primary-button" onClick={validate} disabled={loading}>
-            {loading ? 'Validating...' : 'Run Validation'}
+            {validating ? 'Validating…' : willSave ? 'Save and validate' : result ? 'Run validation again' : 'Run validation'}
           </button>
         </div>
       </section>
@@ -132,12 +144,25 @@ export function ValidationDashboard() {
               <span className={`status-badge ${result.is_valid ? 'valid' : 'invalid'}`}>
                 {result.is_valid ? 'VALID' : 'INVALID'}
               </span>
-              <h3>{result.is_valid ? 'Flow passed validation' : `${issues.length} issue${issues.length === 1 ? '' : 's'} need attention`}</h3>
+              <h3>{issues.length > 0
+                ? `${issues.length} ${issues.length === 1 ? 'issue needs' : 'issues need'} attention`
+                : result.is_valid ? 'Flow passed validation' : 'Flow needs attention'}</h3>
               <p>
-                {result.is_valid
-                  ? 'No blocking validation issues were found.'
-                  : 'Use the grouped fixes below to jump directly to affected nodes.'}
+                {issues.length > 0
+                  ? 'Checks update automatically as you edit the Flow.'
+                  : result.is_valid ? 'All validation issues are resolved.' : 'Review the Flow and run validation again.'}
               </p>
+              <div role="status" aria-atomic="true">
+                {refresh?.status === 'pending' && 'Updating checks… Showing the previous result.'}
+                {refresh?.status === 'preview' && 'Checks reflect your current draft. Save the Flow to keep this report.'}
+              </div>
+              {refresh?.status === 'failed' && (
+                <div className="warning" role="alert">
+                  <p>Checks could not update. The previous report is still shown.</p>
+                  <p>{refresh.detail}</p>
+                  <button className="ghost-button compact" onClick={retryRefresh}>Retry update</button>
+                </div>
+              )}
             </div>
           </section>
 
@@ -152,7 +177,7 @@ export function ValidationDashboard() {
                     value={severityFilter}
                     onChange={setSeverityFilter}
                     options={[
-                      { value: 'all', label: 'All Severity' },
+                      { value: 'all', label: 'All severities' },
                       { value: 'error', label: 'Error' },
                       { value: 'warning', label: 'Warning' },
                       { value: 'fatal', label: 'Fatal' },
@@ -167,14 +192,14 @@ export function ValidationDashboard() {
                       value={domainFilter}
                       onChange={setDomainFilter}
                       options={[
-                        { value: 'all', label: 'All Domains' },
+                        { value: 'all', label: 'All domains' },
                         ...domains.map((domain) => ({ value: domain, label: domain })),
                       ]}
                     />
                   )}
                 </div>
               </div>
-              {(['connection', 'configuration', 'ai', 'schema', 'other'] as IssueKind[]).map((kind) => {
+              {(['connection', 'configuration', 'adapter', 'ai', 'schema', 'other'] as IssueKind[]).map((kind) => {
                 const group = groupedIssues[kind] || [];
                 if (group.length === 0) return null;
                 return (
@@ -192,7 +217,7 @@ export function ValidationDashboard() {
                         </div>
                         <p>{issue.message}</p>
                         <small>{issue.action}</small>
-                        {issue.nodeId && (
+                        {nodeIds.has(issue.nodeId) && (
                           <button className="ghost-button compact" onClick={() => openNode(issue.nodeId)}>
                             Open node
                           </button>
@@ -210,7 +235,7 @@ export function ValidationDashboard() {
             </section>
           )}
 
-          {issues.length === 0 && result.is_valid && (
+          {issues.length === 0 && result.is_valid && !refresh && (
             <div className="notice-panel">
               <CheckCircle2 size={20} aria-hidden="true" />
               <div><strong>No issues found</strong><span>{compiled
@@ -224,7 +249,7 @@ export function ValidationDashboard() {
 
       {!result && (
         <section className="workflow-panel">
-          <h3>{loading ? 'Checking the Flow…' : 'Ready to validate'}</h3>
+          <h3>{validating ? 'Checking the Flow…' : loading ? 'Loading the Flow…' : 'Ready to validate'}</h3>
           <p>Run Validation to identify missing inputs, disconnected Atoms and review items.</p>
           {projectId && <Link className="ghost-button" to={`/projects/${projectId}/flow`}>Open Flow</Link>}
         </section>

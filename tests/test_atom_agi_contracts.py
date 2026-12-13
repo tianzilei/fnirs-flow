@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,11 @@ from fastapi.testclient import TestClient
 
 from fnirs_flow.api.app import app
 from fnirs_flow.compiler.compiler import compile_flow
+from fnirs_flow.flow.migrations.legacy_glm import resolve_legacy_glm_ports
 from fnirs_flow.flow.operation_parameters import resolve_builtin_parameters
+from fnirs_flow.flow.serialization import load_canonical_flow
+from fnirs_flow.registry.atom_templates import create_method_atom_library
+from fnirs_flow.validation.api import validate_flow
 
 _ROOT = Path(__file__).resolve().parents[1]
 
@@ -104,6 +109,137 @@ def test_catalogue_inventory_and_ui_contracts():
     candidate = next(item for item in catalogue if item["id"] == "atom_stratified_channel_qc_audit")
     assert candidate["operation_contract"]["execution_route"] == "literature_candidate"
     assert candidate["default_config"] == {}
+
+
+def test_catalog_merges_evidence_and_keeps_distinct_variants_selectable():
+    client = TestClient(app)
+    catalog = {item["id"]: item for item in client.get("/api/atom-templates").json()}
+    legacy = {item["id"]: item for item in client.get("/api/atom-templates?include_legacy=true").json()}
+    assert len({item["operation"] for item in catalog.values()}) == len(catalog)
+
+    for primary_id, legacy_id in (
+        ("first_level_glm", "atom_first_level_glm"),
+        ("optical_density", "atom_optical_density"),
+        ("short_channel_regression", "atom_short_channel_regression"),
+        ("multiple_comparison_correction", "atom_multiple_comparison_correction"),
+        ("combat_harmonization", "atom_combat_harmonization"),
+        ("beer_lambert_law", "atom_mbll_conversion"),
+        ("block_averaging", "atom_block_average"),
+    ):
+        primary = catalog[primary_id]
+        assert legacy_id not in catalog
+        assert legacy_id in primary["legacy_template_ids"]
+        assert primary["input_ports"] == legacy[primary_id]["input_ports"]
+        assert primary["output_ports"] == legacy[primary_id]["output_ports"]
+        expected_refs = legacy[primary_id]["evidence_refs"] + legacy[legacy_id]["evidence_refs"]
+        assert set(primary["evidence_refs"]) == set(expected_refs)
+        assert primary["flow_atom_blueprint"]["evidence_refs"] == primary["evidence_refs"]
+
+    glm = catalog["first_level_glm"]
+    assert len(glm["evidence_refs"]) == 23
+    assert [port["name"] for port in glm["input_ports"]] == ["haemoglobin", "design_matrix"]
+    assert [port["name"] for port in glm["output_ports"]] == ["glm_results"]
+    assert [port["name"] for port in legacy["atom_first_level_glm"]["output_ports"]] == ["output_data"]
+
+    for primary_id, variant_id in (
+        ("snirf_reader", "cedalion_snirf_reader"),
+        ("optical_density", "cedalion_optical_density"),
+        ("beer_lambert_law", "cedalion_beer_lambert"),
+        ("bandpass_filter", "atom_bandpass_filter"),
+        ("feature_extraction", "atom_ml_feature_extraction"),
+    ):
+        assert variant_id not in catalog
+        variant = next(item for item in catalog[primary_id]["variants"] if item["id"] == variant_id)
+        assert variant["flow_atom_blueprint"] == legacy[variant_id]["flow_atom_blueprint"]
+    assert catalog.keys() >= {"bandpass_filter", "notch_filter", "atom_hpf_lpf_filter", "read_run"}
+
+
+@pytest.fixture
+def legacy_glm_flow():
+    flow = json.loads((_ROOT / "configs/demo_task_glm_real.json").read_text(encoding="utf-8"))
+    node_index = next(index for index, node in enumerate(flow["nodes"]) if node["id"] == "first_level_glm")
+    legacy = create_method_atom_library().create_atom(
+        "atom_first_level_glm", atom_id="first_level_glm", config_override={"hrf_model": "spm", "noise_model": "ar1"},
+    )
+    assert legacy is not None
+    flow["nodes"][node_index] = {
+        "type": legacy.atom_type,
+        **legacy.model_dump(mode="json", by_alias=True, exclude_none=True),
+    }
+    contrast = next(node for node in flow["nodes"] if node["id"] == "estimate_contrast")
+    port = next(port for port in contrast["ports"] if port["name"] == "glm_results")
+    port.update(name="glm_result", schema="GLMResult")
+    for edge in flow["edges"]:
+        if edge["target"] == legacy.id:
+            edge["target_handle"] = "input_data"
+        if edge["source"] == legacy.id:
+            edge["source_handle"] = "output_data"
+            edge["target_handle"] = "glm_result"
+    return flow
+
+
+def test_legacy_glm_preserves_saved_nodes_and_compiles_typed_edges(legacy_glm_flow, tmp_path):
+    original = deepcopy(legacy_glm_flow)
+    saved = load_canonical_flow(legacy_glm_flow)
+    assert [edge.target_handle for edge in saved.edges if edge.target == "first_level_glm"] == ["input_data"] * 2
+
+    report = validate_flow(legacy_glm_flow)
+    assert report.is_valid and not report.has_fatal_risks
+    assert not any(risk.affected_object == "edge:e-glm-contrast" for risk in report.risks)
+    compiled = compile_flow(legacy_glm_flow, tmp_path)
+    glm = compiled.execution_dag.atom_map()["first_level_glm"]
+    assert glm.template_id == "atom_first_level_glm"
+    assert glm.parameters["hrf_model"] == "spm"
+    assert glm.parameters["noise_model"] == "ar1"
+    edges = compiled.flow_graph.edges
+    assert {edge.id: edge.target_handle for edge in edges if edge.target == glm.atom_id} == {
+        "e-mbll-glm": "haemoglobin",
+        "e-design-glm": "design_matrix",
+    }
+    assert [(edge.id, edge.source_handle, edge.target_handle) for edge in edges if edge.source == glm.atom_id] == [
+        ("e-glm-contrast", "glm_results", "glm_result"),
+    ]
+    assert resolve_legacy_glm_ports(compiled.flow_graph) == (compiled.flow_graph, [])
+    assert legacy_glm_flow == original
+
+
+def test_bandpass_variant_updates_downstream_port_type_without_changing_saved_flow(tmp_path):
+    flow = json.loads((_ROOT / "configs/demo_task_glm_real.json").read_text(encoding="utf-8"))
+    variant = create_method_atom_library().create_atom("atom_bandpass_filter", atom_id="hb-bandpass")
+    assert variant is not None
+    flow["nodes"].append(
+        {"type": variant.atom_type, **variant.model_dump(mode="json", by_alias=True, exclude_none=True)}
+    )
+    edge = next(edge for edge in flow["edges"] if edge["id"] == "e-mbll-glm")
+    flow["edges"].append({
+        **edge, "id": "e-mbll-hb-bandpass", "target": variant.id, "target_handle": "input_data",
+    })
+    edge.update(source=variant.id, source_handle="output_data")
+
+    report = validate_flow(flow)
+    assert report.is_valid and not report.has_fatal_risks
+    result = compile_flow(flow, tmp_path)
+    assert any(
+        link["id"] == "e-mbll-glm" and link["source_handle"] == "output_data" for link in result.execution_dag.edges
+    )
+    compiled_variant = next(atom for atom in result.flow_graph.flow_atoms if atom.id == variant.id)
+    assert compiled_variant.ports[-1].port_schema == "HaemoglobinData"
+    assert flow["nodes"][-1]["ports"][-1]["schema"] == "same as input"
+
+
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_legacy_glm_requires_review_for_missing_or_ambiguous_inputs(legacy_glm_flow, tmp_path, duplicate):
+    edges = legacy_glm_flow["edges"]
+    if duplicate:
+        haemoglobin = next(edge for edge in edges if edge["id"] == "e-mbll-glm")
+        edges.append({**haemoglobin, "id": "another-haemoglobin"})
+    else:
+        edges[:] = [edge for edge in edges if edge["id"] != "e-design-glm"]
+    report = validate_flow(legacy_glm_flow)
+    assert not report.is_valid
+    assert any("legacy First-Level GLM input that needs review" in error for error in report.errors)
+    with pytest.raises(ValueError, match="legacy First-Level GLM input that needs review"):
+        compile_flow(legacy_glm_flow, tmp_path)
 
 
 def test_dag_scheduler_rejects_unscheduled_edge_endpoints():

@@ -16,7 +16,11 @@ from fnirs_flow.api.error_responses import api_error
 from fnirs_flow.api.models import ProjectResults
 from fnirs_flow.api.router_dependencies import bind_router_context, current_store
 from fnirs_flow.api.svg_sanitizer import sanitize_svg
-from fnirs_flow.application.run_exports import RunExportError, open_run_export, validate_formal_run_id
+from fnirs_flow.application.execution_receipts import load_run_receipt
+from fnirs_flow.application.project_flow import get_import_metadata
+from fnirs_flow.application.run_exports import RunExportError, open_run_results, validate_formal_run_id
+from fnirs_flow.execution.analysis_methods import plan_methods_text, saved_methods_file
+from fnirs_flow.execution.method_files import has_execution
 from fnirs_flow.infrastructure.filesystem import is_macos_metadata_path
 from fnirs_flow.infrastructure.project_bundle import ProjectBundleError
 from fnirs_flow.infrastructure.qc_artifacts import iter_recording_qc_files
@@ -40,6 +44,8 @@ def _read_result_file(path: Path, logical_name: str, row_limit: int) -> dict[str
             "size_bytes": size_bytes,
             "rows_truncated": True,
         }
+    if path.suffix == ".txt":
+        return {"path": logical_name, "data": path.read_bytes().decode("utf-8"), "size_bytes": size_bytes}
     if path.suffix == ".csv":
         with path.open(newline="", encoding="utf-8-sig") as stream:
             rows = list(itertools.islice(csv.DictReader(stream), row_limit + 1))
@@ -65,6 +71,7 @@ def _load_project_results(
     *,
     row_limit: int,
     file_limit: int,
+    run_id: str | None = None,
 ) -> dict[str, Any]:
     paths: list[Path] = []
     processed_root = outdir / "derivatives" / "processed_hb_first_level"
@@ -77,12 +84,18 @@ def _load_project_results(
             path = processed_root / name
             if path.exists():
                 paths.append(path)
-    if kind == "qc":
+    if kind == "methods":
+        if report := saved_methods_file(outdir, run_id=run_id):
+            paths.append(report)
+    elif kind == "qc":
         paths.extend(iter_recording_qc_files(outdir))
     else:
         for base in (outdir / "derivatives" / kind, outdir / "compiled" / "derivatives" / kind):
             if base.is_dir():
+                # Prefer the structured view of each table, keeping CSV-only
+                # recordings from older packages in the same directory.
                 paths.extend(base.glob("*.json"))
+                paths.extend(path for path in base.glob("*.csv") if not path.with_suffix(".json").is_file())
     figure_paths: list[Path] = []
     if kind == "group":
         for base in (outdir / "derivatives" / "group", outdir / "compiled" / "derivatives" / "group"):
@@ -100,7 +113,7 @@ def _load_project_results(
             continue
         try:
             files.append(_read_result_file(path, logical_name, row_limit))
-        except (OSError, json.JSONDecodeError):
+        except (OSError, json.JSONDecodeError, UnicodeError, csv.Error):
             continue
     figures: list[dict[str, str]] = []
     seen_figures: set[str] = set()
@@ -140,14 +153,16 @@ def _load_formal_results(
         manifest = store.extract_committed_project(project_id, committed)
         job = committed / "outputs" / "attempts" / run_id / "job.json"
         if not job.is_file():
-            raise HTTPException(status_code=404, detail="Guided run not found")
-        attempt = json.loads(job.read_text(encoding="utf-8"))
-        if not str(attempt.get("submission_scope", "")).startswith("formal:"):
-            raise HTTPException(status_code=404, detail="Guided run not found")
-        with open_run_export(
-            store, project_id, run_id, None, attempt, committed=committed, committed_reason=manifest.get("reason", ""),
-        ) as (outdir, _, _):
-            return _load_project_results(outdir, kind, row_limit=row_limit, file_limit=file_limit)
+            raise HTTPException(status_code=404, detail="Execution not found")
+        attempt = load_run_receipt(job.read_bytes())
+        if (attempt.get("project_id") != project_id or attempt.get("attempt_id") != run_id
+                or str(attempt.get("submission_scope", "")).startswith("preview:")):
+            raise HTTPException(status_code=404, detail="Execution not found")
+        with open_run_results(
+            store, project_id, run_id, attempt, committed=committed, committed_reason=manifest.get("reason", ""),
+            methods_only=kind == "methods",
+        ) as outdir:
+            return _load_project_results(outdir, kind, row_limit=row_limit, file_limit=file_limit, run_id=run_id)
 
 
 @router.get("/api/projects/{project_id}/results/{kind}", response_model=ProjectResults)
@@ -158,11 +173,26 @@ async def project_results_endpoint(
     file_limit: int = Query(default=50, ge=1, le=100),
     run_id: str | None = Query(default=None, min_length=1, max_length=200),
 ) -> dict[str, Any]:
-    if kind not in {"qc", "channel", "roi", "group"}:
+    if kind not in {"qc", "channel", "roi", "group", "methods"}:
         raise HTTPException(status_code=404, detail="Unknown result type")
     store = _store()
     if store.get(project_id) is None:
         raise HTTPException(status_code=404, detail="Project not found")
+    if kind == "methods" and run_id is None:
+        compiled = store.get_output_dir(project_id) / "compiled"
+        if get_import_metadata(store, project_id).get("read_only") and (
+            has_execution(compiled) or (compiled / "derivatives").is_dir()
+        ):
+            try:
+                return cast(dict[str, Any], await run_in_threadpool(
+                    _load_project_results, compiled, kind, row_limit=row_limit, file_limit=file_limit,
+                ))
+            except (ValueError, OSError) as exc:
+                message = "The imported methods report could not be verified."
+                raise HTTPException(status_code=409, detail=message) from exc
+        text = await run_in_threadpool(plan_methods_text, compiled)
+        files = [{"path": "methods.txt", "data": text, "size_bytes": len(text.encode("utf-8"))}] if text else []
+        return {"kind": kind, "file_count": len(files), "returned_file_count": len(files), "files": files}
     if run_id is not None:
         try:
             return await run_in_threadpool(_load_formal_results, store, project_id, run_id, kind, row_limit, file_limit)
@@ -175,11 +205,16 @@ async def project_results_endpoint(
             raise api_error(409, "RUN_EVIDENCE_UNREADABLE", "The selected run evidence could not be read.",
                             "results", recoverable=True,
                             suggested_action="Verify the project bundle and the saved run archive.") from exc
+    root = store.get_output_dir(project_id)
+    if get_import_metadata(store, project_id).get("read_only"):
+        # Project imports unpack the package under compiled/, including results.
+        # Never combine results from the destination project and the imported ZIP.
+        root = root / "compiled"
     return cast(
         dict[str, Any],
         await run_in_threadpool(
             _load_project_results,
-            store.get_output_dir(project_id),
+            root,
             kind,
             row_limit=row_limit,
             file_limit=file_limit,

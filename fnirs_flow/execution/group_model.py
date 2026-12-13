@@ -18,7 +18,7 @@ def clear_group_model_outputs(group_dir: Path) -> None:
         "contrast_results.csv", "contrast_results.json", "effect_sizes.csv", "effect_sizes.json",
         "multiple_comparison_results.csv", "multiple_comparison_results.json", "sensitivity_analysis_results.csv",
         "sensitivity_analysis_results.json", "cluster_inference_results.csv", "group_contrasts.json",
-        "contrast_effects.svg",
+        "contrast_effects.svg", "group_feature_summary.json",
     ):
         (group_dir / name).unlink(missing_ok=True)
 
@@ -35,13 +35,20 @@ def write_group_model_outputs(
     clear_group_model_outputs(group_dir)
     if not analysis_rows:
         return
+    group_column = str(group_config.get("group_column") or group_column)
+    correction = str(group_config.get("correction_method", "fdr_bh"))
     analysis_path = group_dir / "analysis_table.csv"
-    fieldnames = list(dict.fromkeys(key for row in analysis_rows for key in row))
+    selected = {"participant_id", "source_atom_id", "roi", "channel", "chromophore", "source_contrast", "beta",
+                group_column, str(group_config.get("condition_column", "condition")),
+                str(group_config.get("pair_id_column", "participant_id"))}
+    for field in ("factors", "covariates", "within_subject_factors", "random_effects"):
+        selected.update(group_config.get(field, []))
+    fieldnames = list(dict.fromkeys(key for row in analysis_rows for key in row if key in selected))
     with analysis_path.open("w", newline="", encoding="utf-8") as stream:
-        writer = csv.DictWriter(stream, fieldnames=fieldnames)
+        writer = csv.DictWriter(stream, fieldnames=fieldnames, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(analysis_rows)
-    if not any(row.get(group_column, "") for row in analysis_rows):
+    if "design_type" not in group_config and not any(row.get(group_column, "") for row in analysis_rows):
         return
     design_type = str(group_config.get("design_type", "two_sample_t"))
     covariates = [str(value) for value in group_config.get("covariates", [])]
@@ -69,6 +76,7 @@ def write_group_model_outputs(
             random_effects=random_effects,
             condition_column=condition_column,
             pair_id_column=pair_id_column,
+            paired_levels=group_config.get("paired_levels"),
         )
     except ValueError as exc:
         (group_dir / "group_design_validation.json").write_text(
@@ -85,6 +93,10 @@ def write_group_model_outputs(
             {
                 "design_type": design_type,
                 "configured_design_type": design_type,
+                "estimator": "subject_fixed_effect_proxy" if design_type in {"mixed_effects", "repeated_measures"}
+                else "linear_model",
+                "paired_contrast": design.analysis_table[0].get("paired_contrast", ""),
+                "correction_method": correction,
                 "group_column": group_column,
                 "covariates": covariates,
                 "factors": factors,
@@ -109,6 +121,10 @@ def write_group_model_outputs(
     )
     contrast_specs = None
     try:
+        if "contrasts" in group_config and (
+            not isinstance(group_config["contrasts"], list) or not group_config["contrasts"]
+        ):
+            raise ValueError("CONTRAST_NOT_ESTIMABLE: empty or invalid group contrasts")
         if isinstance(group_config.get("contrasts"), list):
             from fnirs_flow.data.group_analysis import compile_group_contrasts
 
@@ -117,6 +133,7 @@ def write_group_model_outputs(
         glm = fit_group_glm(
             design,
             contrasts=effective_contrasts,
+            correction_method=correction,
             covariance=covariance,
             cluster_column=cluster_column,
             permutation_count=permutation_count,
@@ -128,6 +145,19 @@ def write_group_model_outputs(
     except ValueError as exc:
         (group_dir / "group_glm_validation.json").write_text(
             json.dumps({"status": "blocked", "error": str(exc)}, indent=2),
+            encoding="utf-8",
+        )
+        return
+    estimated = glm.total_features - len(glm.excluded_features)
+    summary = {
+        "total_features": glm.total_features,
+        "estimated_features": estimated,
+        "excluded_features": glm.excluded_features,
+    }
+    (group_dir / "group_feature_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    if not estimated:
+        (group_dir / "group_glm_validation.json").write_text(
+            json.dumps({"status": "blocked", "error": "No estimable features. See group_feature_summary.json."}),
             encoding="utf-8",
         )
         return

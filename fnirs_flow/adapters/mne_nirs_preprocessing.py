@@ -319,6 +319,13 @@ def compute_snr(
     return snr_values
 
 
+def snr_threshold_db(power_ratio: float) -> float:
+    """Compare dB estimates against the linear power ratio configured in Flow."""
+    if not np.isfinite(power_ratio) or power_ratio < 0:
+        raise ValueError("snr_threshold must be a finite non-negative power ratio")
+    return 10.0 * float(np.log10(power_ratio)) if power_ratio else -np.inf
+
+
 def detect_bad_channels(
     data: np.ndarray,
     sci_values: np.ndarray | None = None,
@@ -355,7 +362,7 @@ def detect_bad_channels(
 
     # Compute SNR at the actual sampling rate (not the removed 10 Hz default).
     snr_values = compute_snr(data, fs=fs)
-    snr_bad = ~np.isfinite(snr_values) | (snr_values < snr_threshold)
+    snr_bad = ~np.isfinite(snr_values) | (snr_values < snr_threshold_db(snr_threshold))
 
     # SCI-based detection
     sci_bad = np.zeros(n_channels, dtype=bool)
@@ -374,6 +381,8 @@ def detect_bad_channels(
         "bad_mask": bad_mask,
         "cv_values": cv_values,
         "snr_values": snr_values,
+        "snr_unit": "dB",
+        "snr_threshold_unit": "power ratio",
         "sci_values": sci_values,
         "cv_bad": cv_bad,
         "snr_bad": snr_bad,

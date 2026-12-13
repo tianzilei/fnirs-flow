@@ -18,6 +18,7 @@ from fnirs_flow.flow.atoms import (
 from fnirs_flow.flow.models import FlowGraph
 from fnirs_flow.security.checks import validate_custom_node_safety as validate_custom_node_safety
 from fnirs_flow.validation.models import RiskItem
+from fnirs_flow.validation.order import has_order_exception
 
 # Valid readiness state transitions for atoms
 VALID_READINESS_TRANSITIONS: dict[str, list[str]] = {
@@ -380,7 +381,10 @@ def validate_adapter_tags(flow: FlowGraph) -> list[RiskItem]:
             "export": set(),
         }
 
-        if target_category.value not in valid_transitions.get(source_category.value, set()):
+        if (
+            target_category.value not in valid_transitions.get(source_category.value, set())
+            and not has_order_exception(source_node, target_node)
+        ):
             risks.append(
                 RiskItem(
                     risk_id=f"tag-category-mismatch-{edge.id}",

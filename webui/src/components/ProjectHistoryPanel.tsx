@@ -14,10 +14,11 @@ export interface HistoryControls {
 
 interface ProjectHistoryPanelProps {
   projectId: string;
+  projectName: string;
   onProjectChanged: (project: Project) => Promise<void>;
 }
 
-export function ProjectHistoryPanel({ projectId, onProjectChanged }: ProjectHistoryPanelProps) {
+export function ProjectHistoryPanel({ projectId, projectName, onProjectChanged }: ProjectHistoryPanelProps) {
   const [refreshKey, setRefreshKey] = useState(0);
   const [busy, setBusy] = useState(false);
   const [updateError, setUpdateError] = useState('');
@@ -63,9 +64,9 @@ export function ProjectHistoryPanel({ projectId, onProjectChanged }: ProjectHist
       {notice && <p className="history-success" role="status">{notice}</p>}
       <ul className="project-history-groups" aria-label="Project history categories">
         <HistoryGroup name="Design History" icon={GitBranch}>
-          <DesignHistoryPanel {...controls} />
+          <DesignHistoryPanel {...controls} projectName={projectName} />
         </HistoryGroup>
-        <HistoryGroup name="Bundle Recovery" icon={Archive}>
+        <HistoryGroup name="Restore a project revision" icon={Archive}>
           <BundleRecoveryPanel {...controls} />
         </HistoryGroup>
       </ul>

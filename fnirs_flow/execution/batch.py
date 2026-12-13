@@ -68,6 +68,8 @@ def run_batch(
                 attempt.completed_at = datetime.now(timezone.utc).isoformat()
                 attempt.error_message = f"Run ended with status: {run_ctx.status}"
                 result.failed.append(run_ctx)
+                if not continue_on_failure:
+                    break
         except Exception as exc:
             run_ctx.status = "failed"
             run_ctx.errors.append(str(exc))

@@ -118,7 +118,7 @@ class TestParseBidsEventsTsv:
         )
 
         assert event_id == {"Left": 1, "Right": 2}
-        assert events.tolist() == [[50, 1, 1], [100, 1, 2]]
+        assert events.tolist() == [[50, 0, 1], [100, 0, 2]]
 
 
 # ============================================================================
@@ -1808,7 +1808,8 @@ class TestGroupScopeExecution:
             )
 
         failures = json.loads((tmp_path / "logs" / "failure_manifest.json").read_text(encoding="utf-8"))
-        assert result.failed_runs == 1
+        assert result.failed_runs == 0
+        assert result.successful_runs == result.total_runs == 1
         assert result.failure_ids == ["group"]
         assert [(item["run"], item["atom_id"]) for item in failures] == [("group", "bad-group")]
 

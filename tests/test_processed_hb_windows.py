@@ -21,6 +21,7 @@ from fnirs_flow.processed_hb import (
     read_processed_hb_artifact_mask,
 )
 from fnirs_flow.processed_hb.identity import canonical_channel_id, parse_channel_number
+from tests.package_inputs import write_package_inputs
 
 
 def _annotation(name, number):
@@ -194,7 +195,7 @@ def test_portable_windows_reproduce_per_record_features_after_relink(tmp_path):
     source = tmp_path / 'original'
     source.mkdir()
     _, features, _ = _project(source, [(20, 30), (40, 50)])
-    (source / 'compiled' / 'plan.json').write_text('{}')
+    write_package_inputs(source / 'compiled')
     frozen = source / 'frozen_inputs'
     frozen.mkdir()
     for local, member in {
@@ -271,3 +272,57 @@ def test_annotation_alignment_uses_vendor_numbers_not_positions():
 def test_canonical_channel_id_requires_positive_integer(number):
     with pytest.raises(ValueError):
         canonical_channel_id(number)
+
+
+def test_filtered_rerun_retains_only_selected_generated_artifacts(tmp_path):
+    from fnirs_flow.execution.errors import ExecutionCancelledError
+
+    first, _, _ = _project(tmp_path, [(20, 30), (30, 40)], models=['fir_post_event_0_30_10s_v1'])
+    compiled = tmp_path / 'compiled'
+    path = compiled / 'data_manifest.json'
+    manifest = json.loads(path.read_text())
+    for i, run in enumerate(manifest['runs']):
+        run.update(subject_id=f'sub-{i}', session_id=f'ses-{i}')
+    path.write_text(json.dumps(manifest))
+    selected = dry_run_processed_hb(compiled, participant_labels=['0'], session_labels=['ses-0'])
+    assert [r['fnirs_record_id'] for r in selected['records']] == ['F0']
+    with pytest.raises(ValueError, match='No processed-Hb records'):
+        dry_run_processed_hb(compiled, participant_labels=['0'], session_labels=['1'])
+    root = Path(first['derivatives'])
+    report = root / 'analysis_manifest.json'
+    before = report.read_bytes()
+    assert any('F1' in name for name in json.loads(before)['output_artifact_sha256'])
+    with pytest.raises(ExecutionCancelledError):
+        run_processed_hb(compiled, tmp_path, cancel_check=lambda: True)
+    assert report.read_bytes() == before
+    result = run_processed_hb(compiled, tmp_path, participant_labels=['sub-0'])
+    assert result['record_statuses'] == {'F0': 'completed'}
+    assert not any('F1' in name for name in json.loads(report.read_bytes())['output_artifact_sha256'])
+    assert not list(root.rglob('*F1*'))
+
+
+def test_excluded_run_is_skipped_and_cancellation_reaches_pipeline(tmp_path, monkeypatch):
+    from fnirs_flow.application import execution_use_cases as execution
+    from fnirs_flow.execution.errors import ExecutionCancelledError
+    from fnirs_flow.infrastructure.project_store import ProjectStore
+
+    store = ProjectStore(tmp_path / 'projects')
+    pid = store.create('Counts').id
+    work = store.get_output_dir(pid)
+    work.mkdir(parents=True, exist_ok=True)
+    _project(work, [(20, 30), (30, 40)], models=['fir_post_event_0_30_10s_v1'])
+    path = work / 'compiled/data_manifest.json'
+    manifest = json.loads(path.read_text())
+    manifest['runs'][1]['analysis_included'] = False
+    path.write_text(json.dumps(manifest))
+    updates = {}
+    monkeypatch.setattr(execution, 'validate_project_execution', lambda *args: True)
+    monkeypatch.setattr(execution, 'create_snapshot', lambda *args: None)
+    monkeypatch.setattr(store, 'update_state', lambda pid, **fields: updates.update(fields))
+    with pytest.raises(ExecutionCancelledError):
+        execution.execute_project_runs(store, pid, cancel_check=lambda: True)
+    result = execution.execute_project_runs(store, pid)
+    assert (result.total_runs, result.successful, result.failed) == (2, 1, 0)
+    assert [run.status for run in result.runs] == ['completed', 'skipped']
+    assert not result.failure_ids
+    assert updates['last_execution_status'] == 'completed'

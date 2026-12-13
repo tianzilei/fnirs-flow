@@ -1,3 +1,4 @@
+import { countLabel } from '../utils/wording';
 import { useEffect, useState } from 'react';
 import { AlertCircle, CheckCircle2, Info } from 'lucide-react';
 import { confirmProjectRecommendation, getProjectRecommendation, type RecommendationDecision } from '../api/client';
@@ -49,7 +50,7 @@ export function RecommendationDecisionPanel({ projectId }: Props) {
         <div><dt>Mode</dt><dd>{decision.source_mode}</dd></div>
       </dl>
       {reasons.length > 0 && <ul className="text-list recommendation-reasons">{reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>}
-      <p className="recommendation-evidence-note"><Info size={14} /> {evidenceCount} evidence synthesis record(s); user confirmation is required before adoption.</p>
+      <p className="recommendation-evidence-note"><Info size={14} /> {countLabel(evidenceCount, 'evidence synthesis record')}. Confirm the selection before using it.</p>
       {needsReview ? <button type="button" className="ghost-button compact" disabled>Review required</button> : (
         <div className="recommendation-confirmation">
           <input aria-label="Reviewer name" placeholder="Reviewer name" value={reviewer} onChange={(event) => setReviewer(event.target.value)} />

@@ -973,6 +973,11 @@
         }
       ],
       "reference": "MNE-NIRS: mne_nirs.experimental_paradigm",
+      "metadata": {
+        "order_contract": {
+          "allowed_upstream_categories": ["design", "preprocessing"]
+        }
+      },
       "tags": [
         "design",
         "glm"
@@ -1465,6 +1470,9 @@
       "default_config": {
         "ppf": 6.0
       },
+      "parameter_specs": {
+        "ppf": { "type": "number", "exclusive_minimum": 0, "description": "Positive partial pathlength factor." }
+      },
       "ports": [
         {
           "name": "od_data",
@@ -1518,7 +1526,10 @@
       "parameter_specs": {
         "short_channel_threshold": {
           "type": "number",
-          "unit": "m"
+          "unit": "m",
+          "exclusive_minimum": 0,
+          "exclusive_maximum": 1,
+          "description": "Short-channel distance in metres, strictly between zero and one."
         }
       },
       "ports": [
@@ -1641,6 +1652,9 @@
         "sci_threshold": 0.8,
         "cv_threshold": 0.15,
         "snr_threshold": 2.0
+      },
+      "parameter_specs": {
+        "snr_threshold": { "type": "number", "minimum": 0, "description": "Minimum spectral SNR power ratio." }
       },
       "ports": [
         {
@@ -3291,6 +3305,10 @@
       "atom_type": "group_design_matrix",
       "operation": "group_design_matrix",
       "description": "Compile an SPM-style group-level design matrix from annotated subject results",
+      "parameter_options": {
+        "design_type": ["one_sample_t", "two_sample_t", "paired_t", "multiple_regression",
+                        "full_factorial", "flexible_factorial", "repeated_measures", "mixed_effects"]
+      },
       "default_config": {
         "design_type": "two_sample_t",
         "group_column": "group",

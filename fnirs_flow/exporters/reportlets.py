@@ -112,6 +112,7 @@ def generate_project_report(
     total = len(runs)
     successful = sum(1 for r in runs if r.get("status") == "completed")
     failed = sum(1 for r in runs if r.get("status") == "failed")
+    skipped = sum(1 for r in runs if r.get("status") == "skipped")
     pending = sum(1 for r in runs if r.get("status") in ("pending", "planned"))
 
     fatal_risks = sum(1 for r in risks if r.get("severity") == "fatal")
@@ -128,6 +129,7 @@ def generate_project_report(
         f"- **Successful:** {successful}",
         f"- **Failed:** {failed}",
         f"- **Pending:** {pending}",
+        f"- **Skipped:** {skipped}",
         f"- **Fatal risks:** {fatal_risks}",
         f"- **High risks:** {high_risks}",
         "",
@@ -169,6 +171,7 @@ def generate_project_report(
             "successful": successful,
             "failed": failed,
             "pending": pending,
+            "skipped": skipped,
             "fatal_risks": fatal_risks,
             "high_risks": high_risks,
         },
@@ -193,7 +196,7 @@ def generate_package_report(
     Args:
         project_report_path: Path to project_report.md.
         run_reportlets: Paths to individual run reportlets.
-        profile_id: Package profile (submission/reviewer/reproducibility).
+        profile_id: Profile ID recorded in the package manifest, including historical IDs.
         outdir: Output directory.
 
     Returns:

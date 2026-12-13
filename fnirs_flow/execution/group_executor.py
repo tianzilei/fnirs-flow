@@ -10,10 +10,13 @@ from typing import Any, Protocol
 from fnirs_flow.data.participant_tables import (
     ParticipantTable,
     load_participant_table_from_artifacts,
+    participant_fingerprint,
+    participant_requirement,
 )
 from fnirs_flow.execution.artifact_writer import write_scientific_result
 from fnirs_flow.execution.dag_payload import execution_atoms
 from fnirs_flow.execution.dag_scheduler import DAGScheduler
+from fnirs_flow.execution.group_inputs import GroupInputs
 from fnirs_flow.execution.group_summary import generate_group_summary
 from fnirs_flow.execution.models import AtomExecutionResult, RunExecutionResult
 
@@ -39,7 +42,9 @@ class GroupExecutor:
     def __init__(self, host: GroupExecutionHost) -> None:
         self.host = host
 
-    def _execute_group_scope_atoms(self, dag: dict[str, Any], outdir: Path) -> list[AtomExecutionResult]:
+    def _execute_group_scope_atoms(
+        self, dag: dict[str, Any], outdir: Path, inputs: GroupInputs | None = None,
+    ) -> list[AtomExecutionResult]:
         atoms = execution_atoms(dag)
         group_atoms = [
             atom
@@ -63,7 +68,11 @@ class GroupExecutor:
         results: list[AtomExecutionResult] = []
         state: dict[str, Any] = {}
         outputs: dict[str, Any] = {}
-        compiled_dir = outdir / "compiled"
+        if inputs is None:
+            inputs = GroupInputs.read(outdir / "compiled")
+            if inputs.table is None:
+                inputs.table = load_participant_table_from_artifacts(outdir)
+        compiled_dir = inputs.compiled_dir
         for atom in group_atoms:
             atom_id = atom.get("atom_id") or atom.get("operation", "group_atom")
             operation = atom.get("operation") or atom.get("atom_type", "")
@@ -93,10 +102,11 @@ class GroupExecutor:
 
                 if operation == "participant_table_input":
                     path = params.get("path") or params.get("table_path")
-                    if not path:
-                        loaded = load_participant_table_from_artifacts(
-                            compiled_dir
-                        ) or load_participant_table_from_artifacts(outdir)
+                    required = participant_requirement(compiled_dir)
+                    # A reviewed package can contain a path from another machine.
+                    # Use the verified local snapshot after relinking.
+                    if not path or required:
+                        loaded = inputs.table
                         if loaded is None:
                             raise ValueError("GROUP_METADATA_MISSING: participant_table_input requires path")
                         table = loaded
@@ -123,7 +133,10 @@ class GroupExecutor:
                         if manifest_path.exists()
                         else None
                     )
-                    bundle = write_participant_table_artifacts(table, compiled_dir, manifest=manifest)
+                    if required and participant_fingerprint(table) != required:
+                        raise ValueError("Participant input differs from reviewed package")
+                    bundle = write_participant_table_artifacts(table, outdir / "compiled", manifest=manifest)
+                    inputs.table = table
                     state["participant_table"] = table
                     result.output_handles = {
                         "participant_table": "ParticipantTable",
@@ -133,7 +146,7 @@ class GroupExecutor:
                 elif operation == "participant_metadata_validate":
                     validate_table: ParticipantTable | None = state.get(
                         "participant_table"
-                    ) or load_participant_table_from_artifacts(compiled_dir)
+                    ) or inputs.table
                     if validate_table is None:
                         raise ValueError("GROUP_METADATA_MISSING: no participant table to validate")
                     manifest_path = compiled_dir / "data_manifest.json"
@@ -150,7 +163,7 @@ class GroupExecutor:
                 elif operation == "participant_label_projection":
                     label_table: ParticipantTable | None = state.get(
                         "participant_table"
-                    ) or load_participant_table_from_artifacts(compiled_dir)
+                    ) or inputs.table
                     if label_table is None:
                         raise ValueError("GROUP_METADATA_MISSING: no participant table for labels")
                     labels = project_label_vector(label_table, params.get("label_column"))
@@ -159,7 +172,7 @@ class GroupExecutor:
                 elif operation == "participant_site_projection":
                     site_table: ParticipantTable | None = state.get(
                         "participant_table"
-                    ) or load_participant_table_from_artifacts(compiled_dir)
+                    ) or inputs.table
                     if site_table is None:
                         raise ValueError("GROUP_METADATA_MISSING: no participant table for site metadata")
                     site_metadata = project_site_metadata(site_table, params.get("site_column"))
@@ -168,7 +181,7 @@ class GroupExecutor:
                 elif operation == "participant_covariate_projection":
                     covariate_table: ParticipantTable | None = state.get(
                         "participant_table"
-                    ) or load_participant_table_from_artifacts(compiled_dir)
+                    ) or inputs.table
                     if covariate_table is None:
                         raise ValueError("GROUP_METADATA_MISSING: no participant table for covariates")
                     covariates_raw = params.get("covariates", params.get("covariate_columns", []))
@@ -179,7 +192,7 @@ class GroupExecutor:
                 elif operation == "participant_dpf_projection":
                     dpf_table: ParticipantTable | None = state.get(
                         "participant_table"
-                    ) or load_participant_table_from_artifacts(compiled_dir)
+                    ) or inputs.table
                     if dpf_table is None:
                         raise ValueError("GROUP_METADATA_MISSING: no participant table for DPF projection")
                     dpf_inputs = project_dpf_inputs(
@@ -192,7 +205,7 @@ class GroupExecutor:
                 elif operation == "participant_outcome_projection":
                     outcome_table: ParticipantTable | None = state.get(
                         "participant_table"
-                    ) or load_participant_table_from_artifacts(compiled_dir)
+                    ) or inputs.table
                     if outcome_table is None:
                         raise ValueError("GROUP_METADATA_MISSING: no participant table for outcome projection")
                     outcome = project_outcome_vector(
@@ -354,7 +367,7 @@ class GroupExecutor:
                 elif operation == "combat_preflight":
                     combat_table: ParticipantTable | None = state.get(
                         "participant_table"
-                    ) or load_participant_table_from_artifacts(compiled_dir)
+                    ) or inputs.table
                     if combat_table is None:
                         raise ValueError("GROUP_METADATA_MISSING: no participant table for ComBat preflight")
                     combat_manifest = project_combat_manifest(
@@ -375,7 +388,7 @@ class GroupExecutor:
                 elif operation == "observation_pairing_projection":
                     pairing_table: ParticipantTable | None = state.get(
                         "participant_table"
-                    ) or load_participant_table_from_artifacts(compiled_dir)
+                    ) or inputs.table
                     if pairing_table is None:
                         raise ValueError("GROUP_METADATA_MISSING: no observation table for pairing")
                     if getattr(pairing_table, "table_kind", "participant") != "observation":
@@ -450,17 +463,21 @@ class GroupExecutor:
         outdir: Path,
         *,
         group_config: dict[str, Any] | None = None,
+        inputs: GroupInputs | None = None,
     ) -> Path | None:
         return generate_group_summary(
             run_results, outdir, group_config=group_config, cancel_check=self.host.cancel_check,
+            participant_input=inputs.table if inputs else None, use_output_inputs=inputs is None,
         )
-    def execute_atoms(self, dag: dict[str, Any], outdir: Path) -> list[AtomExecutionResult]:
+    def execute_atoms(
+        self, dag: dict[str, Any], outdir: Path, *, inputs: GroupInputs | None = None,
+    ) -> list[AtomExecutionResult]:
         # Keep the historical host hook available for minimal third-party test
         # doubles and integrations that pass a non-canonical placeholder DAG.
         # Canonical execution always follows the implementation below.
         if "atoms" not in dag and "flow_atoms" not in dag and hasattr(self.host, "_execute_group_scope_atoms"):
             return self.host._execute_group_scope_atoms(dag, outdir)  # type: ignore[no-any-return, attr-defined]
-        return self._execute_group_scope_atoms(dag, outdir)
+        return self._execute_group_scope_atoms(dag, outdir, inputs)
 
     def generate_summary(
         self,
@@ -468,12 +485,13 @@ class GroupExecutor:
         outdir: Path,
         *,
         group_config: dict[str, Any] | None = None,
+        inputs: GroupInputs | None = None,
     ) -> Path | None:
         if not hasattr(self.host, "group_executor") and hasattr(self.host, "_generate_group_summary"):
             return self.host._generate_group_summary(  # type: ignore[no-any-return, attr-defined]
                 run_results, outdir, group_config=group_config
             )
-        return self._generate_group_summary(run_results, outdir, group_config=group_config)
+        return self._generate_group_summary(run_results, outdir, group_config=group_config, inputs=inputs)
 
 
 def finalize_group_model_atoms(results: list[AtomExecutionResult], outdir: Path) -> None:
@@ -518,10 +536,20 @@ def finalize_group_model_atoms(results: list[AtomExecutionResult], outdir: Path)
         else:
             result.output_handles = {"status": "completed", "tables": targets}
 
+        summary = directory / "group_feature_summary.json"
+        if operation in ("group_level_glm", "group_contrast") and summary.is_file():
+            coverage = json.loads(summary.read_text(encoding="utf-8"))
+            result.output_handles.update(
+                feature_summary=summary.name, total_features=coverage["total_features"],
+                estimated_features=coverage["estimated_features"],
+            )
+
 
 def extract_group_config(plan: dict[str, Any], dag: dict[str, Any]) -> dict[str, Any]:
     """Merge group model settings with explicit group-scope atom parameters."""
-    config: dict[str, Any] = {}
+    base = plan.get("group_model", {})
+    config = dict(base) if isinstance(base, dict) else {}
+    contrasts: list[dict[str, Any]] = []
     for atom in execution_atoms(dag):
         operation = atom.get("operation") or atom.get("atom_type")
         if operation not in {"group_design_matrix", "group_level_glm", "group_contrast", "group_summary"}:
@@ -529,23 +557,51 @@ def extract_group_config(plan: dict[str, Any], dag: dict[str, Any]) -> dict[str,
         params = atom.get("parameters", {})
         if not isinstance(params, dict):
             continue
-        if operation == "group_contrast":
-            contrast_params = dict(params)
-            if "contrasts" not in contrast_params and (
-                contrast_params.get("contrast_expression")
-                or contrast_params.get("weights")
-                or contrast_params.get("weight_matrix")
-            ):
-                contrast_params["contrasts"] = [{
-                    "name": contrast_params.get("contrast_name") or contrast_params.get("name") or "Group contrast",
-                    "type": contrast_params.get("contrast_type") or contrast_params.get("type") or "T",
-                    "expression": contrast_params.get("contrast_expression", ""),
-                    "weights": contrast_params.get("weights"),
-                    "weight_matrix": contrast_params.get("weight_matrix"),
-                    "terms": contrast_params.get("terms"),
-                }]
-            config.update({key: value for key, value in contrast_params.items() if value not in (None, "")})
-        else:
+        if operation != "group_contrast":
             config.update(params)
-    group_model = plan.get("group_model", {})
-    return {**group_model, **config} if isinstance(group_model, dict) else config
+            continue
+        if "contrasts" in params:
+            specs = params["contrasts"]
+            if not isinstance(specs, list) or not specs or not all(isinstance(x, dict) for x in specs):
+                raise ValueError("CONTRAST_NOT_ESTIMABLE: expected nonempty group contrasts")
+            contrasts.extend(specs)
+        elif any(params.get(k) for k in ("contrast_expression", "expression", "weights", "weight_matrix", "terms")):
+            contrasts.append({
+                "name": params.get("contrast_name") or params.get("name") or atom.get("atom_id"),
+                "type": params.get("contrast_type") or params.get("type") or "T",
+                "expression": params.get("contrast_expression") or params.get("expression", ""),
+                "weights": params.get("weights"),
+                "weight_matrix": params.get("weight_matrix"),
+                "terms": params.get("terms"),
+            })
+        elif any(params.get(k) for k in ("contrast_name", "contrast_type", "type")):
+            raise ValueError("CONTRAST_NOT_ESTIMABLE: missing group contrast definition")
+        if "correction_method" in params:
+            config["correction_method"] = params["correction_method"]
+    if contrasts:
+        config["contrasts"] = contrasts
+    if "group_covariates" in config:
+        values = config["group_covariates"]
+        if isinstance(values, str):
+            values = [v.strip() for v in values.split(",") if v.strip()]
+        if not isinstance(values, list) or config.get("covariates") not in (None, [], values):
+            raise ValueError("Invalid or conflicting group covariates")
+        config["covariates"] = values
+    model = config.get("model_type")
+    if model not in (None, "", "fixed_effects", "mixed_effects"):
+        raise ValueError(f"Unsupported group model_type: {model}")
+    kind = config.get("contrast_type")
+    requested = "mixed_effects" if model == "mixed_effects" else None
+    if kind in ("T", "F"):
+        if not config.get("contrasts") or any(str(c.get("type", "T")).upper() != kind for c in config["contrasts"]):
+            raise ValueError(f"Explicit {kind} group contrasts are required")
+    elif kind:
+        design = "multiple_regression" if kind == "regression" else kind
+        if requested and requested != design:
+            raise ValueError("Conflicting model_type and contrast_type")
+        requested = design
+    if requested:
+        if config.get("design_type", requested) != requested:
+            raise ValueError("Conflicting group design settings")
+        config["design_type"] = requested
+    return config

@@ -15,6 +15,7 @@ import type {
 } from '../api/client';
 
 export interface ErrorInfo {
+  kind?: 'success' | 'error';
   message: string;
   detail?: string;
   status?: number;
@@ -46,6 +47,7 @@ export interface Snapshot {
 }
 
 export interface ParticipantRoleMapInput {
+  ai_assistance?: api.AIAcceptedAdvice;
   group_column?: string;
   label_column?: string;
   site_column?: string;
@@ -63,8 +65,11 @@ export interface StoreState {
   project: Project | null;
   flow: Record<string, unknown>;
   flowVersion: string | null;
+  flowLoadError: string;
+  savedFlow: Record<string, unknown> | null;
   flowConflict: boolean;
   validation: ValidationResult | null;
+  validationRefresh: { status: 'pending' | 'preview' } | { status: 'failed'; detail: string } | null;
   compileResult: CompileResult | null;
   discoverResult: DiscoverResult | null;
   participantTableResult: ParticipantTableImportResult | null;
@@ -72,18 +77,24 @@ export interface StoreState {
   executeInfo: ExecuteInfo | null;
   dryRunResult: api.DryRunResult | null;
   currentAttempt: ExecutionJob | null;
+  executionHistory: ExecutionJob[];
+  executionHistoryError: string;
+  refreshExecutionHistory: () => Promise<void>;
   importStatus: ImportStatus | null;
   readiness: ProjectStatus | null;
   progressEvents: ProgressEvent[];
   exportResult: ExportResult | null;
   snapshot: Snapshot | null;
   loading: boolean;
+  validating: boolean;
   loadingProjectHistory: boolean;
   error: ErrorInfo | null;
   healthStatus: { status: string; version: string } | null;
   projectStatus: () => {
     selected: boolean;
     flowSaved: boolean;
+    dirty: boolean;
+    runBlocker: string;
     validated: boolean;
     compiled: boolean;
     dataDiscovered: boolean;
@@ -98,6 +109,7 @@ export interface StoreState {
   saveFlow: () => Promise<void>;
   reloadFlow: () => Promise<void>;
   validate: () => Promise<void>;
+  retryValidationRefresh: () => void;
   compile: () => Promise<void>;
   discover: (datasetId: string, dataPath?: string) => Promise<DiscoverResult>;
   importParticipantTable: (
@@ -110,7 +122,7 @@ export interface StoreState {
   execute: () => Promise<void>;
   cancelExecution: () => Promise<void>;
   subscribeExecutionProgress: (projectId: string) => () => void;
-  exportPackage: (options?: api.ExportOptions) => Promise<ExportResult>;
+  exportPackage: (options: api.ExportOptions) => Promise<api.ConfirmedExport>;
   importPackage: (projectId: string, packagePath: string) => Promise<void>;
   createSnapshot: () => Promise<void>;
   fork: () => Promise<Project | null>;

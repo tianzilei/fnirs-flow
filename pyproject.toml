@@ -4,10 +4,10 @@ build-backend = "hatchling.build"
 
 [project]
 name = "fnirs-flow"
-version = "1.3.1"
+version = "1.3.3"
 description = "GUI-enabled fNIRS toolbox + reproducibility framework with Flow-based orchestration"
 license = "MIT"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 requires-python = ">=3.10"
 classifiers = [
     "License :: OSI Approved :: MIT License",
@@ -50,7 +50,21 @@ ml-motion = [
     "scikit-learn>=1.3,<2.0",
     "PyWavelets>=1.4,<2.0",
 ]
+causal = [
+    "lingam>=1.9,<2",
+    "scikit-learn>=1.3,<2",
+]
+mtrenirs = [
+    "mtrenirs-alignment @ git+https://github.com/microsoft/MtReNIRS.git@16c3082747b689233f123519d2590b88631afb2d#subdirectory=alignment",
+    "mtrenirs-models @ git+https://github.com/microsoft/MtReNIRS.git@16c3082747b689233f123519d2590b88631afb2d#subdirectory=models",
+]
+research-test = [
+    "fnirs-flow[scientific,mne,causal,mtrenirs]",
+    "gudhi>=3.9,<4",
+    "pytest>=8",
+]
 scientific = [
+    "scipy>=1.10,<2.0",
     "networkx>=3.0,<4.0",
     "statsmodels>=0.14,<1.0",
 ]
@@ -97,7 +111,11 @@ fnirs-flow = "fnirs_flow.cli:main"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-v --tb=short"
-filterwarnings = ["error"]
+filterwarnings = [
+    "error",
+    # FastAPI's telemetry adapter still imports the compatibility module on some supported versions.
+    'ignore:^The opentelemetry\._logs module is deprecated since version 1\.46\.0:DeprecationWarning:fastapi\.telemetry\._api$',
+]
 markers = [
     "core: marks tests as core (no MNE/Cedalion required)",
     "full: marks tests as full (requires MNE)",
@@ -145,7 +163,6 @@ include = [
 ]
 
 [tool.mypy]
-python_version = "3.10"
 warn_return_any = true
 warn_unused_configs = true
 
@@ -156,9 +173,11 @@ warn_unused_configs = true
 module = [
     "cedalion.*",
     "jsonschema.*",
+    "lingam.*",
     "mne.*",
     "mne_bids.*",
     "mne_nirs.*",
+    "mtrenirs.*",
     "networkx.*",
     "pandas.*",
     "pywt.*",
@@ -169,3 +188,6 @@ module = [
     "xarray.*",
 ]
 ignore_missing_imports = true
+
+[tool.coverage.report]
+include = ["fnirs_flow/*"]

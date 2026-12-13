@@ -52,6 +52,12 @@ def edge_inputs(atom_id, edges, state, *, strict_sources=(), legacy_discovery_ra
             raise ValueError(f"OUTPUT_UNAVAILABLE: {source_id}.{handle}")
         if handle == "data_manifest" and key == "raw_data" and source_id in legacy_discovery_raw:
             value = legacy_discovery_raw[source_id]
+        elif isinstance(result, dict) and (
+            (handle == "haemoglobin" and "parcels" in result)
+            or (handle == "connectivity_matrix" and "node_names" in result and key == "input_data")
+        ):
+            # Keep labels and the measured chromophore across worker boundaries.
+            value = result
         else:
             value = result[handle] if isinstance(result, dict) and handle in result else result
         if key in inputs:

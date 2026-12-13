@@ -1,6 +1,10 @@
+import { templateDescription, templateLabels } from '../features/flow/templateCopy';
+import { countLabel } from '../utils/wording';
 import { useMemo, useState, useEffect } from 'react';
 import { ChevronDown, ChevronRight, Layers, Search, Sparkles } from 'lucide-react';
 import { listAtomTemplates, type AtomTemplate } from '../api/client';
+import { SelectMenu } from './SelectMenu';
+import { matchingPreset, templateMatches } from '../features/atoms/templateSearch';
 import {
   recommendationReasonForTemplate,
   recommendationTierForTemplate,
@@ -21,6 +25,8 @@ const categoryColors: Record<string, string> = {
 const categoryOrder = ['data', 'design', 'preprocessing', 'analysis', 'output', 'validation', 'export'];
 
 interface SidebarProps {
+  onAdd?: (template: AtomTemplate) => void;
+  initialTemplateId?: string;
   highlightedTemplateIds?: string[];
   checklistRecommendations?: ChecklistTemplateRecommendation[];
   activeChecklistLabel?: string;
@@ -48,6 +54,8 @@ const tierRank: Record<ChecklistRecommendationTier, number> = {
 };
 
 export function Sidebar({
+  onAdd,
+  initialTemplateId = '',
   highlightedTemplateIds = [],
   checklistRecommendations = [],
   activeChecklistLabel = '',
@@ -56,8 +64,9 @@ export function Sidebar({
   const [templates, setTemplates] = useState<AtomTemplate[]>([]);
   const [loading, setLoading] = useState(true);
   const [expanded, setExpanded] = useState<Set<string>>(new Set(categoryOrder));
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(initialTemplateId);
   const [activeCategory, setActiveCategory] = useState('all');
+  const [variantIds, setVariantIds] = useState<Record<string, string>>({});
 
   useEffect(() => {
     listAtomTemplates()
@@ -68,9 +77,10 @@ export function Sidebar({
 
   useEffect(() => {
     if (highlightedTemplateIds.length === 0) return;
+    if (initialTemplateId) setQuery('');
     setActiveCategory('checklist');
     setExpanded(new Set(categoryOrder));
-  }, [highlightedTemplateIds]);
+  }, [highlightedTemplateIds, initialTemplateId]);
 
   const categories = useMemo(() => {
     const seen = new Set(templates.map((template) => template.category));
@@ -79,6 +89,7 @@ export function Sidebar({
     );
   }, [templates]);
 
+  const labels = useMemo(() => templateLabels(templates), [templates]);
   const filteredTemplates = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
     const highlighted = new Set(highlightedTemplateIds);
@@ -88,15 +99,16 @@ export function Sidebar({
       const inCategory = activeCategory === 'all' || template.category === activeCategory ||
         (activeCategory === 'checklist' && highlightedTemplate);
       const text = [
+        labels.get(template.id),
         template.display_name,
         template.atom_type,
         template.operation,
-        template.description,
+        templateDescription(template),
         template.category,
       ].join(' ').toLowerCase();
-      return inCategory && (!normalizedQuery || text.includes(normalizedQuery));
+      return inCategory && (templateMatches(template, normalizedQuery) || text.includes(normalizedQuery));
     });
-  }, [activeCategory, dataBranch, highlightedTemplateIds, query, templates]);
+  }, [activeCategory, dataBranch, highlightedTemplateIds, query, templates, labels]);
 
   const grouped = filteredTemplates.reduce<Record<string, AtomTemplate[]>>((acc, template) => {
     (acc[template.category] = acc[template.category] || []).push(template);
@@ -135,10 +147,14 @@ export function Sidebar({
       </div>
 
       <label className="search-field">
-        <Search size={15} />
+        <Search size={15} aria-hidden="true" />
+        <span>Search atoms</span>
         <input
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setVariantIds({});
+          }}
           placeholder="Search atoms"
           type="search"
         />
@@ -181,7 +197,7 @@ export function Sidebar({
       {loading ? (
         <div className="sidebar-loading">
           <Sparkles size={16} />
-          <span>Loading templates...</span>
+          <span>Loading templates…</span>
         </div>
       ) : (
         <div className="atom-groups">
@@ -198,32 +214,58 @@ export function Sidebar({
                 {open && (
                   <div className="category-atoms">
                     {atoms.map((atom) => {
+                      const selectedId = variantIds[atom.id] ?? matchingPreset(atom, query)?.id;
+                      const selected = atom.variants?.find(variant => variant.id === selectedId) ?? atom;
                       const highlighted = highlightedTemplateIds.includes(atom.id) ||
                         highlightedTemplateIds.includes(atom.operation);
                       const tier = recommendationTierForTemplate(checklistRecommendations, atom);
                       const reason = highlighted ? recommendationReasonForTemplate(checklistRecommendations, atom) : '';
-                      const showTier = highlighted && tier !== 'off_path';
+                      const evidenceCount = atom.evidence_refs.length;
+                      const badge = highlighted && tier !== 'off_path'
+                        ? <span className={`atom-recommendation tier-${tier}`}>{tierLabels[tier]}</span>
+                        : null;
+                      const footerBadge = evidenceCount > 0 ? badge : null;
                       return (
-                      <div
-                        key={atom.id}
-                        className={`atom-item ${highlighted ? 'checklist-recommended' : ''} checklist-tier-${tier}`}
-                        draggable
-                        onDragStart={(event) => onDragStart(event, atom)}
-                        title={atom.description || atom.atom_type}
-                      >
-                        <Layers size={15} />
-                        <div className="atom-copy">
-                          <span className="atom-name">{atom.display_name || atom.atom_type}</span>
-                          <span className="atom-operation">{atom.operation || atom.atom_type}</span>
-                        </div>
-                        {atom.evidence_refs.length > 0 && (
-                          <span className="atom-evidence" title={`${atom.evidence_refs.length} evidence refs`}>
-                            E{atom.evidence_refs.length}
+                        <div
+                          key={atom.id}
+                          className={`atom-item ${highlighted ? 'checklist-recommended' : ''} checklist-tier-${tier}`}
+                          draggable={Boolean(onAdd)}
+                          onDragStart={(event) => onDragStart(event, selected)}
+                          title={templateDescription(selected) || selected.atom_type}
+                        >
+                          <button type="button" className="atom-add"
+                            aria-label={`Add ${labels.get(atom.id)} to Flow`} disabled={!onAdd}
+                            onClick={() => onAdd?.(selected)}>
+                            <Layers size={15} />
+                          <span className="atom-copy">
+                            <span className="atom-name">{labels.get(atom.id)}</span>
+                            <span className="atom-operation">{atom.operation || atom.atom_type}</span>
                           </span>
-                        )}
-                        {showTier && <span className={`atom-recommendation tier-${tier}`}>{tierLabels[tier]}</span>}
-                        {reason && <span className="atom-recommendation-reason">{reason}</span>}
-                      </div>
+                          {evidenceCount > 0 ? (
+                            <span className="atom-evidence" title={countLabel(evidenceCount, 'reference')}>
+                              E{evidenceCount}
+                            </span>
+                          ) : badge}
+                          {(footerBadge || reason) && (
+                            <span className="atom-recommendation-details">
+                              {footerBadge}
+                              {reason && <span className="atom-recommendation-reason">{reason}</span>}
+                            </span>
+                          )}
+                          </button>
+                          {!!atom.variants?.length && (
+                            <SelectMenu
+                              className="atom-variant-select"
+                              aria-label={`${atom.display_name} variant`}
+                              value={selected.id}
+                              options={[
+                                { value: atom.id, label: 'Default' },
+                                ...atom.variants.map((variant) => ({ value: variant.id, label: variant.display_name })),
+                              ]}
+                              onChange={(id) => setVariantIds((previous) => ({ ...previous, [atom.id]: id }))}
+                            />
+                          )}
+                        </div>
                       );
                     })}
                   </div>

@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
+from fnirs_flow.cli import main
 from fnirs_flow.compiler.compiler import compile_flow
 from fnirs_flow.data.frozen_manifest import discover_frozen_processed_hb
 from fnirs_flow.execution.processed_hb_acceptance import build_processed_hb_acceptance_report
@@ -210,6 +211,11 @@ def test_processed_hb_discover_dry_run_run_golden_path(tmp_path, monkeypatch):
     result = run_processed_hb(compiled, project)
     assert result["successful_record_pairs"] == 1
     derivatives = Path(result["derivatives"])
+    report = Path(result["artifacts"]["methods"]).read_text(encoding="utf-8")
+    assert "vendor-processed hemoglobin" in report
+    assert "joint_offset" in report and "Design-matrix columns in model order" in report
+    assert "Schroeter et al., 2004" in report
+    assert "Solver" in report and "TDDR" not in report and str(tmp_path) not in report
     required = {
         "input_provenance.csv",
         "run_manifest.csv",
@@ -225,6 +231,7 @@ def test_processed_hb_discover_dry_run_run_golden_path(tmp_path, monkeypatch):
     assert required <= {path.name for path in derivatives.iterdir()}
     assert (derivatives / "first_level_glm_covariance.csv").stat().st_size > 100
     analysis = json.loads((derivatives / "analysis_manifest.json").read_text(encoding="utf-8"))
+    assert analysis["output_artifact_sha256"]["methods.txt"] == hashlib.sha256(report.encode()).hexdigest()
     expected_atoms = {
         node.atom_id: node for node in flow.execution_dag.atoms if node.operation in {
             "frozen_manifest_discovery", "read_vendor_processed_hb", "ingest_frozen_events",
@@ -270,6 +277,13 @@ def test_processed_hb_discover_dry_run_run_golden_path(tmp_path, monkeypatch):
         rerun_dir / "derivatives" / "processed_hb_first_level" / "first_level_contrasts.csv"
     ).read_bytes()
     assert rerun_contrasts == original_contrasts
+
+    for command in ("dry-run", "run", "rerun"):
+        source = imported if command == "rerun" else project
+        output = tmp_path / f"empty-{command}"
+        args = [command, str(source), "--outdir", str(output), "--participant-label", "sub-missing"]
+        assert main(args) == 1
+        assert not (output / "derivatives/processed_hb_first_level/run_manifest.csv").exists()
     acceptance = build_processed_hb_acceptance_report(project, frozen_root=freeze, package_path=package)
     assert acceptance["checks"]["contrast_reconstruction"] is True
     assert acceptance["checks"]["output_artifact_hashes"] is True
@@ -298,3 +312,81 @@ def test_processed_hb_relink_rejects_sha256_mismatch(tmp_path):
     (imported / "data_manifest.json").write_text(json.dumps(manifest.model_dump(), indent=2), encoding="utf-8")
     with __import__("pytest").raises(ValueError, match="SHA-256 mismatch"):
         relink_package_data(imported, freeze)
+
+
+def test_rediscovery_preserves_processed_hb_preset(tmp_path):
+    root = _fixture(tmp_path)
+    args = ["discover", "vendor-processed-hb", "--manifest-root", str(root), "--outdir", str(tmp_path)]
+    assert main(args) == 0
+    preset = tmp_path / "compiled" / "processed_hb_preset.json"
+    settings = json.loads(preset.read_text())
+    settings.update(scientific_parameters_frozen=True, models=["glm_conditions_canonical_td_v1"])
+    preset.write_text(json.dumps(settings))
+    original = preset.read_bytes()
+    assert main(args) == 0
+    assert preset.read_bytes() == original
+    assert main(["dry-run", str(tmp_path), "--outdir", str(tmp_path), "--data-root", str(root)]) == 0
+    report = tmp_path / "derivatives/processed_hb_first_level/dry_run.json"
+    assert json.loads(report.read_text())["counts"]["eligible"] == 1
+
+
+def test_api_discovery_survives_project_reopen_and_package_relink(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from fastapi.testclient import TestClient
+
+    import fnirs_flow.api.app as api
+    from fnirs_flow.infrastructure.project_store import ProjectStore
+    from fnirs_flow.settings import settings
+
+    root = _fixture(tmp_path)
+    events = root / "fnirs_events.tsv"
+    events.write_bytes(b"\xef\xbb\xbf" + events.read_bytes())
+    window = root / "windows.json"
+    window.write_text('{"windows": []}')
+    population = root / "analysis_population_manifest.csv"
+    with population.open(newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    rows[0]["window_set_path"] = str(window)
+    with population.open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    projects = tmp_path / "projects"
+    monkeypatch.setattr(api, "_store", ProjectStore(projects))
+    monkeypatch.setitem(api.app.state._state, "settings", replace(settings, allowed_path_roots=(tmp_path.resolve(),)))
+    client = TestClient(api.app)
+    pid = client.post("/api/projects", json={"name": "Study", "data_root": str(root)}).json()["id"]
+    response = client.post(f"/api/projects/{pid}/discover-data", params={"dataset_id": "vendor-processed-hb"})
+    assert response.status_code == 200, response.text
+    assert response.json()["processed_hb"]["counts"]["eligible"] == 1
+    reopened = ProjectStore(projects)
+    reopened.get_flow(pid)
+    out = reopened.get_output_dir(pid)
+    compiled = out / "compiled"
+    manifest = json.loads((compiled / "data_manifest.json").read_text())
+    assert str(root) not in json.dumps(manifest)
+    for key, digest in manifest["frozen_input_sha256"].items():
+        relative = manifest[key + "_uri"]
+        assert relative.startswith("frozen_inputs/")
+        content = (compiled / relative).read_bytes()
+        assert hashlib.sha256(content).hexdigest() == digest
+        assert str(root).encode() not in content
+    run = manifest["runs"][0]
+    assert run["window_set_uri"] == f"frozen_inputs/windows/{hashlib.sha256(window.read_bytes()).hexdigest()}.json"
+    assert (compiled / run["window_set_uri"]).read_bytes() == window.read_bytes()
+    for uri, checksum in (("signal_uri", "input_sha256"), ("artifact_mask_uri", "artifact_mask_sha256")):
+        assert run[uri].startswith("external-data://vendor-processed-hb/")
+        assert run[checksum] == hashlib.sha256((root / Path(run[uri]).name).read_bytes()).hexdigest()
+    compile_flow(json.loads((Path(__file__).parents[2] / "configs/vendor_processed_hb_flow.json").read_text()), out)
+    package = export_package(out, tmp_path / "study.fnirsflow.zip")
+    assert verify_package(package).valid
+    imported = tmp_path / "imported"
+    import_package(package, imported)
+    assert (imported / run["window_set_uri"]).read_bytes() == window.read_bytes()
+    for key, digest in manifest["frozen_input_sha256"].items():
+        assert hashlib.sha256((imported / manifest[key + "_uri"]).read_bytes()).hexdigest() == digest
+    moved = root.rename(tmp_path / "rebound")
+    result = relink_package_data(imported, moved)
+    assert not result["missing_paths"] and not result["hash_mismatches"]
+    assert dry_run_processed_hb(imported, data_root=moved)["counts"]["eligible"] == 1

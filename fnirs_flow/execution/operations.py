@@ -24,6 +24,7 @@ from fnirs_flow.execution.operation_contracts import (
     canonical_operation,
     resolve_observations,
 )
+from fnirs_flow.flow.atoms import MethodAtomOrigin
 
 __all__ = [
     "OPERATION_ALIASES",
@@ -99,6 +100,18 @@ def delegated_handler_factory(spec: OperationSpec) -> OperationHandler:
 
 def study_design_handler_factory(spec: OperationSpec) -> OperationHandler:
     return CallableOperationHandler(spec, lambda context: {"design_spec": context.parameters["design_spec"]})
+
+
+def python_atom_factory(identifier: str, operation: str) -> Callable[[OperationSpec], OperationHandler]:
+    from fnirs_flow.execution.python_atoms import run_python_atom
+    from fnirs_flow.registry import atom_templates
+
+    directory = atom_templates.settings.local_atom_dir.expanduser()
+
+    def factory(spec: OperationSpec) -> OperationHandler:
+        return CallableOperationHandler(spec, lambda ctx: run_python_atom(directory, identifier, operation, ctx))
+
+    return factory
 
 
 def local_callable_factory(module_name: str, callable_name: str) -> Callable[[OperationSpec], OperationHandler]:
@@ -488,7 +501,8 @@ def create_default_registry() -> OperationRegistry:
             scope = "group"
         verified_backend_handlers: dict[str, Callable[..., OperationHandler]] = {}
         if (
-            template.backend_binding
+            template.origin == MethodAtomOrigin.EVIDENCE_DERIVED
+            and template.backend_binding
             and template.metadata.get("source_atom_id")
             and is_verified_cedalion_atom(str(template.metadata["source_atom_id"]))
         ):
@@ -501,7 +515,9 @@ def create_default_registry() -> OperationRegistry:
         operation_handler: Callable[[OperationSpec], OperationHandler] | None = scientific_handler or (
             deep_learning_handler_factory if operation_id in DEEP_LEARNING_OPERATIONS else None
         )
-        if template.implementation_module and template.implementation_callable:
+        if template.metadata.get("python_source_sha256"):
+            operation_handler = python_atom_factory(template.template_id, operation_id)
+        elif template.implementation_module and template.implementation_callable:
             operation_handler = local_callable_factory(
                 template.implementation_module,
                 template.implementation_callable,

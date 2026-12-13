@@ -218,7 +218,7 @@ def test_guided_read_v1_requires_the_version_signal_and_preserves_rejections(
 ):
     action = "read_formal"
     fast = "/api/projects/demo/guided-task/read/v1/attempts/attempt-1"
-    canonical = "/api/projects/demo/attempts/attempt-1"
+    canonical = "/api/projects/demo/guided-task/attempts/attempt-1"
     catalog = "/api/guided-task/actions"
     status = {"project_id": "demo", "attempt_id": "attempt-1", "status": "completed"}
     seen = []

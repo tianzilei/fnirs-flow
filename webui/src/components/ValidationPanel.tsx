@@ -51,7 +51,7 @@ export function ValidationPanel({ result, onOpenAIDraft, onRiskSelect }: Validat
         <div className="validation-heading"><h3>Validation</h3>
           {onOpenAIDraft ? <button className="ghost-button compact" onClick={onOpenAIDraft}><Sparkles size={14} />AI Draft</button> : null}
         </div>
-        <p className="muted">Click Validate to check the flow.</p>
+        <p className="muted">Use the toolbar to validate the current Flow.</p>
       </aside>
     );
   }

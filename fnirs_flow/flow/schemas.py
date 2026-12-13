@@ -15,6 +15,7 @@ except ImportError:
     jsonschema = None  # type: ignore[assignment]
 
 from fnirs_flow.flow.models import FlowGraph
+from fnirs_flow.flow.operation_parameters import canonical_operation, resolve_operation
 from fnirs_flow.flow.serialization import load_canonical_flow, serialize_flow_payload
 
 PROCESSED_HB_REQUIRED_OPERATIONS = {
@@ -56,24 +57,17 @@ def _missing_values(value: Any, prefix: str = "") -> list[str]:
 
 def _validate_processed_hb_contract(flow_dict: dict[str, Any], operations: set[str]) -> list[str]:
     errors: list[str] = []
-    required_set = PROCESSED_HB_REQUIRED_OPERATIONS | PROCESSED_HB_V130_OPERATIONS
+    required_set = PROCESSED_HB_REQUIRED_OPERATIONS
+    if operations & PROCESSED_HB_V130_OPERATIONS:
+        required_set = required_set | PROCESSED_HB_V130_OPERATIONS
     required = required_set - operations
     if required:
         errors.append(f"vendor_processed_hb flow is missing required operations: {sorted(required)}")
     raw_only = {
         "optical_density",
         "motion_correction",
-        "tddr",
-        "wavelet",
-        "spline",
-        "ica",
-        "pca",
         "filtering",
-        "bandpass",
-        "notch",
-        "lowpass",
         "beer_lambert_law",
-        "mbll",
         "short_channel_regression",
         "systemic_physiology_regression",
     }
@@ -107,7 +101,9 @@ def _validate_processed_hb_contract(flow_dict: dict[str, Any], operations: set[s
         if not isinstance(weights, list) or len(weights) != 3 or not all(isinstance(v, int | float) for v in weights):
             errors.append("confirmatory processed-Hb requires three frozen FIR 0-30 s weights")
     models = contract.get("design", {}).get("models", []) if isinstance(contract.get("design"), dict) else []
-    if any("fir" in str(model).casefold() and "canonical" in str(model).casefold() for model in models):
+    if not isinstance(models, list):
+        errors.append("vendor_processed_hb processed_hb.design.models must be an array")
+    elif any("fir" in str(model).casefold() and "canonical" in str(model).casefold() for model in models):
         errors.append("FIR models cannot bind a canonical-HRF operation")
     if (
         contract.get("design", {}).get("saturated_and_trend_same_model") is True
@@ -172,8 +168,12 @@ def validate_flow_dict(flow_dict: dict[str, Any]) -> list[str]:
         if semantics.get("absolute_unit_verified") is not False:
             errors.append("vendor_processed_hb requires absolute_unit_verified=false")
         atoms = flow_dict.get("flow_atoms", flow_dict.get("nodes", []))
+        if not isinstance(atoms, list):
+            return errors
         operations = {
-            str(atom.get("operation", atom.get("atom_type", atom.get("type", ""))))
+            canonical_operation(resolve_operation(
+                atom.get("operation"), atom.get("config"), atom.get("atom_type", atom.get("type", ""))
+            ))
             for atom in atoms
             if isinstance(atom, dict)
         }

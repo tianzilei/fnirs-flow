@@ -30,7 +30,7 @@ function buildRevisionTree(entries: VersionHistoryEntry[]): RevisionNode[] {
   return roots;
 }
 
-type RevisionAction = { kind: 'rename' | 'restore'; revision: number };
+type RevisionAction = { kind: 'rename' | 'restore'; revision: number; baseRevision: number };
 
 export function BundleRecoveryPanel({ projectId, refreshKey, busy, runChange, setNotice }: HistoryControls) {
   const load = useCallback(async (signal: AbortSignal) => {
@@ -62,7 +62,10 @@ export function BundleRecoveryPanel({ projectId, refreshKey, busy, runChange, se
   }, [action, data]);
 
   function startAction(kind: RevisionAction['kind'], entry: VersionHistoryEntry) {
-    setAction({ kind, revision: entry.revision });
+    setAction({
+      kind, revision: entry.revision,
+      baseRevision: data?.find(version => version.current)?.revision ?? 0,
+    });
     setDraft(entry.label ?? '');
     setActionError('');
     setNotice('');
@@ -101,7 +104,7 @@ export function BundleRecoveryPanel({ projectId, refreshKey, busy, runChange, se
     modalBusy.current = true;
     try {
       await runChange(async () => {
-        const project = await restoreProjectRevision(projectId, revision);
+        const project = await restoreProjectRevision(projectId, revision, action.baseRevision);
         restoreTriggerRef.current = null;
         setCollapsed((previous) => {
           const next = new Set(previous);
@@ -175,7 +178,7 @@ export function BundleRecoveryPanel({ projectId, refreshKey, busy, runChange, se
             {actionError && <p className="history-error" role="alert">{actionError}</p>}
             <div className="history-actions">
               <button type="submit" className="ghost-button compact" disabled={busy || (draft.trim() || null) === (label ?? null)}>
-                {busy ? 'Saving...' : 'Save name'}
+                {busy ? 'Saving…' : 'Save name'}
               </button>
               <button type="button" className="ghost-button compact" onClick={closeAction} disabled={busy}>Cancel</button>
             </div>
@@ -189,7 +192,7 @@ export function BundleRecoveryPanel({ projectId, refreshKey, busy, runChange, se
             {actionError && <p className="history-error" role="alert">{actionError}</p>}
             <div className="history-actions">
               <button type="button" className="primary-button" onClick={restore} disabled={busy}>
-                {busy ? 'Restoring...' : 'Confirm restore'}
+                {busy ? 'Restoring…' : 'Confirm restore'}
               </button>
               <button type="button" className="ghost-button compact" onClick={closeAction} disabled={busy}>Cancel</button>
             </div>

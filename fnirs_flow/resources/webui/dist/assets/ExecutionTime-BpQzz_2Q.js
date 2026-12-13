@@ -1,0 +1,1 @@
+import{t as e}from"./jsx-runtime-CkElArGI.js";var t=e();function n({createdAt:e}){let n=new Date(e);return Number.isNaN(n.getTime())?null:(0,t.jsx)(`time`,{dateTime:e,children:n.toLocaleString(void 0,{dateStyle:`medium`,timeStyle:`medium`})})}export{n as t};

@@ -170,11 +170,13 @@ async def delete_design_branch_endpoint(project_id: str, name: str) -> dict[str,
 
 @router.post("/api/projects/{project_id}/history/checkout", response_model=CheckoutResponse)
 async def checkout_design_branch_endpoint(project_id: str, body: dict[str, Any]) -> dict[str, Any]:
-    from fnirs_flow.history.errors import BranchNotFound
+    from fnirs_flow.history.errors import BranchNotFound, WorktreeDirty
 
     target = body.get("target", "")
     try:
         return {"flow": _store().switch_design_branch(project_id, target), "target": target}
+    except WorktreeDirty as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (BranchNotFound, CommitNotFound) as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 

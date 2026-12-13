@@ -124,5 +124,9 @@ def test_legacy_connectivity_compiles_with_only_the_effective_pearson_parameters
 
 def test_legacy_multisite_placeholder_reports_the_replacement_input_contract(tmp_path):
     flow = json.loads((CONFIGS / "demo_task_flow_v0_2_method_atoms.json").read_text(encoding="utf-8"))
+    with pytest.raises(ValueError, match="multiple incoming edges"):
+        compile_flow(flow, tmp_path)
+    # Isolate the legacy migration diagnostic from the independently invalid fan-in.
+    flow["edges"] = [edge for edge in flow["edges"] if edge["id"] not in {"e-mixed-contrast", "e-site-cov-contrast"}]
     with pytest.raises(ValueError, match=r"multi_site_harmonization.*combat_harmonization.*participant-level features"):
         compile_flow(flow, tmp_path)

@@ -17,9 +17,9 @@ from __future__ import annotations
 
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, model_validator
 
 CONTROL_CONFIG_KEYS = {
     "source_kind",
@@ -198,13 +198,22 @@ class AIGenerationMetadata(BaseModel):
 
     generated_by: str = "generative_ai"
     model: str = "unspecified"
+    generation_source: Literal["template", "external_model"] | None = None
+    prompt_id: str | None = None
+    prompt_sha256: str | None = None
+    input_sha256: str | None = None
+    settings: dict[str, Any] | None = None
     created_at: str = ""
     input_summary: str = ""
     assumptions: list[str] = Field(default_factory=list)
     requires_user_confirmation: list[str] = Field(default_factory=list)
+    parameter_review_items: list[str] | None = None
     confirmed_parameters: list[str] = Field(default_factory=list)
     confirmed_by: str = ""
     confirmed_at: str = ""
+    base_flow_version: str | None = None
+    confirmed_flow_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    # Legacy draft provenance. The managed approval digest is the execution gate.
     not_used_for_execution: bool = True
 
     @property
@@ -234,6 +243,11 @@ class AdapterInstance(BaseModel):
     parameters: dict[str, Any] = Field(default_factory=dict)
 
 
+# Capability membership is unordered. Persist it deterministically without
+# changing the runtime set or sorting any order-sensitive Flow sequences.
+CapabilitySet = Annotated[set[str], PlainSerializer(sorted, return_type=list[str], when_used="json")]
+
+
 class BackendBinding(BaseModel):
     """Binding to an execution backend."""
 
@@ -243,7 +257,7 @@ class BackendBinding(BaseModel):
     parameters: dict[str, Any] = Field(default_factory=dict)
     # Dependency profile reference (MethodAtom-first dependency management)
     dependency_profile_id: str | None = None
-    required_capabilities: set[str] = Field(default_factory=set)
+    required_capabilities: CapabilitySet = Field(default_factory=set)
 
 
 class FlowAtom(BaseModel):
@@ -271,7 +285,7 @@ class FlowAtom(BaseModel):
     backend_binding: BackendBinding | None = None
     # Dependency declaration (MethodAtom-first dependency management)
     dependency_profile_id: str | None = None
-    required_capabilities: set[str] = Field(default_factory=set)
+    required_capabilities: CapabilitySet = Field(default_factory=set)
     dependency_optional: bool = False
     execution_scope: str = Field(default="run", pattern="^(run|subject|group|project)$")
     references: list[AtomReference] = Field(default_factory=list)

@@ -543,7 +543,8 @@ def test_guided_receipt_preserves_identity_and_terminal_diagnostics(
     other_project = store.create("other")
     prefix = f"/api/projects/{project.id}"
     is_preview = scope == "preview"
-    status_url = f"{prefix}/guided-task/previews/attempt-01" if is_preview else f"{prefix}/attempts/attempt-01"
+    bucket = "previews" if is_preview else "attempts"
+    status_url = f"{prefix}/guided-task/{bucket}/attempt-01"
     project_key = (project.id, "attempt-01")
     result = None
     if status in {"completed", "partial"}:
@@ -613,6 +614,7 @@ def test_guided_receipt_preserves_identity_and_terminal_diagnostics(
             assert view["next_request"]["body"]["preview_id"] == job.attempt_id
         elif status == "completed":
             assert view["next_request"]["body"] == {"run_id": job.attempt_id}
+            assert view["next_request"]["path"] == f"{prefix}/guided-task/export-package"
         else:
             assert view["next_request"] is None
         if status in {"queued", "running", "cancelling"}:

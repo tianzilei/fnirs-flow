@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import logging
 import os
-import string
-import sys
 from pathlib import Path
 from typing import Any, cast
 
@@ -13,15 +11,18 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, R
 from starlette.concurrency import run_in_threadpool
 
 from fnirs_flow.api.error_responses import api_error
+from fnirs_flow.api.guided_access import resolve_authorized_data_root
 from fnirs_flow.api.models import (
     CompileResult,
     FlowUpdate,
+    FlowWriteResult,
     LocalFolderList,
     ProjectCreate,
     ProjectLockInfo,
     ProjectRead,
     ProjectSnapshot,
     ProjectStatus,
+    SavedFlowValidation,
     ValidationResult,
 )
 from fnirs_flow.api.router_dependencies import bind_router_context, current_service, current_store
@@ -31,7 +32,13 @@ from fnirs_flow.application.errors import (
     ProjectReadOnlyError,
 )
 from fnirs_flow.application.execution_use_cases import get_project_status
-from fnirs_flow.application.flow_use_cases import create_snapshot, load_project_compile_result
+from fnirs_flow.application.flow_use_cases import (
+    check_flow,
+    create_snapshot,
+    load_project_compile_result,
+    preview_flow_validation,
+    validation_state,
+)
 from fnirs_flow.application.guided_task import guided_start_request
 from fnirs_flow.application.project_flow import assert_project_editable
 from fnirs_flow.infrastructure.project_bundle import ProjectBundleError
@@ -64,32 +71,14 @@ def _service() -> Any:
 
 
 def _local_folder_roots(configured: tuple[Path, ...]) -> list[Path]:
-    roots = list(configured)
-    if os.name == "nt":
-        for letter in string.ascii_uppercase:
-            drive = Path(f"{letter}:/")
-            if drive.exists():
-                roots.append(drive)
-    elif sys.platform == "darwin":
-        roots.append(Path("/Volumes"))
-    roots.extend([Path.home(), Path.cwd()])
-    unique: list[Path] = []
-    seen: set[str] = set()
-    for root in roots:
-        try:
-            resolved = root.expanduser().resolve()
-        except OSError:
-            continue
-        key = str(resolved).lower()
-        if key not in seen and resolved.is_dir():
-            seen.add(key)
-            unique.append(resolved)
-    return unique
+    return list(dict.fromkeys(root for root in configured if root.is_dir()))
 
 
 def _folder_entry(path: Path) -> dict[str, Any]:
     try:
-        has_children = any(child.is_dir() and not child.name.startswith(".") for child in path.iterdir())
+        has_children = any(
+            not child.is_symlink() and child.is_dir() and not child.name.startswith(".") for child in path.iterdir()
+        )
     except OSError:
         has_children = False
     return {"name": path.name or str(path), "path": str(path), "has_children": has_children}
@@ -101,18 +90,20 @@ async def list_local_folders(
     path: str = Query("", description="Absolute local folder path to browse"),
     check_only: bool = Query(False, description="Check the folder without listing its contents"),
 ) -> dict[str, Any]:
+    settings = request.app.state.settings
     try:
         if not path.strip():
             current = ""
             parent = ""
-            folders = [_folder_entry(root) for root in _local_folder_roots(request.app.state.settings.allowed_path_roots)]
+            roots = _local_folder_roots(settings.allowed_path_roots)
+            folders = [_folder_entry(root) for root in roots]
         else:
-            expanded = Path(path.strip()).expanduser()
-            if not expanded.is_absolute():
-                raise HTTPException(status_code=422, detail="Enter an absolute folder path")
-            current_path = expanded.resolve(strict=True)
+            current_path = resolve_authorized_data_root(path, settings)
             current = str(current_path)
-            parent = str(current_path.parent) if current_path.parent != current_path else ""
+            parent = str(current_path.parent) if any(
+                current_path.parent.is_relative_to(root) and current_path.parent != current_path
+                for root in settings.allowed_path_roots
+            ) else ""
             if check_only:
                 with os.scandir(current_path):
                     pass
@@ -121,10 +112,13 @@ async def list_local_folders(
                 folders = [
                     _folder_entry(child)
                     for child in sorted(current_path.iterdir(), key=lambda item: item.name.lower())
-                    if child.is_dir() and not child.name.startswith(".")
+                    if not child.is_symlink() and child.is_dir() and not child.name.startswith(".")
                 ]
     except PermissionError as exc:
-        raise HTTPException(status_code=403, detail="The server cannot read this folder. Check its permissions or choose another folder.") from exc
+        raise HTTPException(
+            status_code=403,
+            detail="The server cannot read this folder. Check its permissions or choose another folder.",
+        ) from exc
     except (FileNotFoundError, NotADirectoryError) as exc:
         raise HTTPException(status_code=422, detail="Folder does not exist or is not a directory") from exc
     except OSError as exc:
@@ -139,12 +133,15 @@ async def list_projects() -> Any:
 
 @router.post("/api/projects", response_model=ProjectCreateReceipt)
 async def create_project(
-    data: ProjectCreate,
+    data: ProjectCreate, request: Request,
     idempotency_key: str | None = Header(None, alias="Idempotency-Key", pattern=_CREATION_KEY_PATTERN),
 ) -> ProjectCreateReceipt:
+    data_root = (
+        str(resolve_authorized_data_root(data.data_root, request.app.state.settings)) if data.data_root.strip() else ""
+    )
     try:
         project = await run_in_threadpool(
-            _store().create, data.name, data.description, data_root=data.data_root,
+            _store().create, data.name, data.description, data_root=data_root,
             **({"creation_key": idempotency_key} if idempotency_key is not None else {}),
         )
     except ProjectCreationConflictError as exc:
@@ -156,7 +153,7 @@ async def create_project(
             suggested_action="Use a plain-text description and pass the local data folder as data_root",
             field="description",
             next_request={
-                "action": "create_project", "method": "POST", "path": "/api/projects",
+                "action": "create_project", "method": "POST", "path": request.url.path,
                 "body": {"name": data.name, "data_root": data.data_root},
             },
         ) from exc
@@ -210,13 +207,18 @@ async def get_flow(project_id: str, response: Response) -> dict[str, Any]:
     return cast(dict[str, Any], flow)
 
 
-@router.put("/api/projects/{project_id}/flow", description=(
-    "Save the complete Flow using the ETag from GET /flow in If-Match. "
-    "A missing condition returns 428; a changed Flow returns 409 and preserves the saved version."
-))
+@router.put(
+    "/api/projects/{project_id}/flow",
+    response_model=FlowWriteResult,
+    response_model_exclude_none=True,
+    description=(
+        "Save the complete Flow using the ETag from GET /flow in If-Match. "
+        "A missing condition returns 428; a changed Flow returns 409 and preserves the saved version."
+    ),
+)
 async def update_flow(
     project_id: str, data: FlowUpdate, response: Response, if_match: str | None = Header(default=None)
-) -> dict[str, str]:
+) -> FlowWriteResult:
     try:
         assert_project_editable(_store(), project_id)
     except ProjectReadOnlyError as exc:
@@ -228,8 +230,18 @@ async def update_flow(
     if not if_match or len(if_match) < 3 or not (if_match.startswith('"') and if_match.endswith('"')):
         raise api_error(428, "FLOW_VERSION_REQUIRED", "Read the Flow before saving it", "flow", recoverable=True,
                         suggested_action="Keep your draft and reload the saved Flow in another view")
+    validation = None
+
+    def validate_saved_flow(flow: dict[str, Any], revision: int) -> dict[str, Any]:
+        nonlocal validation
+        validation = check_flow(flow)
+        return validation_state(flow, validation, revision)
+
     try:
-        version = await run_in_threadpool(_store().save_flow_versioned, project_id, data.flow, if_match[1:-1])
+        version = await run_in_threadpool(
+            _store().save_flow_versioned, project_id, data.flow, if_match[1:-1],
+            state_for_saved_flow=validate_saved_flow if data.update_validation else None,
+        )
     except ProjectReadOnlyError as exc:
         raise api_error(409, "PROJECT_READ_ONLY", str(exc), "flow", recoverable=True,
                         suggested_action="Fork the imported project before editing") from exc
@@ -240,7 +252,25 @@ async def update_flow(
         raise api_error(404, "PROJECT_NOT_FOUND", "Project not found", "flow", recoverable=False,
                         suggested_action="Select an existing project")
     response.headers["ETag"] = f'"{version}"'
-    return {"status": "updated", "flow_version": version}
+    return FlowWriteResult(status="updated", flow_version=version, validation=validation)
+
+
+@router.post("/api/projects/{project_id}/validate-preview", response_model=ValidationResult)
+async def validate_flow_preview_endpoint(project_id: str, data: FlowUpdate) -> ValidationResult:
+    saved = await run_in_threadpool(_store().get_flow_state, project_id)
+    if saved is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return await run_in_threadpool(preview_flow_validation, data.flow, saved[0])
+
+
+@router.get("/api/projects/{project_id}/validate", response_model=SavedFlowValidation)
+async def get_saved_flow_validation(project_id: str, response: Response) -> dict[str, Any]:
+    saved = await run_in_threadpool(_store().get_saved_flow_validation, project_id)
+    if saved is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    response.headers["Cache-Control"] = "no-store"
+    version, result = saved
+    return {"flow_version": version, "result": result}
 
 
 @router.post("/api/projects/{project_id}/validate", response_model=ValidationResult)

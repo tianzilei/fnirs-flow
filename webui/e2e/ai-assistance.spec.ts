@@ -34,6 +34,8 @@ test('AI metadata mapping resolves an ambiguous group before filling the import 
   await page.getByRole('button', { name: 'Participants' }).click();
   await page.getByText('AI-assisted metadata import', { exact: true }).click();
   await page.getByLabel('How should participants be grouped?').fill('Group by cohort or diagnosis.');
+  await expect(page.getByRole('button', { name: 'Suggest column mapping' })).toBeDisabled();
+  await page.getByRole('checkbox', { name: /Share column names/ }).check();
   await page.getByRole('button', { name: 'Suggest column mapping' }).click();
   await expect(page.getByText('Which grouping column should this study use?')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Use ID and label only' })).toBeDisabled();
@@ -67,8 +69,12 @@ test('AI Atom advice previews parameter changes and applies only after confirmat
   });
 
   await page.goto('/projects/p1/flow');
-  await page.getByText('filtering', { exact: true }).click();
+  await page.getByRole('button', { name: /preprocessing bandpass/ }).click();
   await page.getByText('AI parameter suggestions', { exact: true }).click();
+  const disclosure = page.getByText('Requesting suggestions sends');
+  await expect(disclosure).toBeVisible();
+  await expect(disclosure).toContainText('eligible parameter values');
+  await expect(disclosure).toContainText('any sampling rate you enter to test');
   await page.getByLabel('Measured sampling rate in Hz').fill('10');
   await page.getByRole('button', { name: 'Suggest parameters' }).click();
   await expect(page.getByText('Use the proposed upper cutoff.')).toBeVisible();

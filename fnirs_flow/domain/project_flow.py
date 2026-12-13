@@ -20,6 +20,8 @@ from fnirs_flow.flow.snapshots import ProjectSnapshot
 _PATH_FIELD_PATTERN = re.compile(
     r"(^|_)(path|paths|file|files|dir|dirs|folder|folders|directory|csv|tsv|snirf|bids_dir|reference_dir)$"
 )
+GUIDED_TASK_KEY = "guided_task"
+DATA_WORKSPACE_FILE = "data_workspace.json"
 
 
 class ProjectOutputReader(Protocol):
@@ -90,6 +92,26 @@ def prepare_project_flow(flow: dict[str, Any]) -> dict[str, Any]:
 def normalize_stored_flow(flow: dict[str, Any]) -> dict[str, Any]:
     """Read a saved Flow using the current payload shape."""
     return normalize_flow_payload(flow) if flow else flow
+
+
+def guided_task_metadata(flow: dict[str, Any] | None) -> dict[str, Any] | None:
+    metadata = (flow or {}).get("metadata")
+    checklist = metadata.get("checklist") if isinstance(metadata, dict) else None
+    guided = checklist.get(GUIDED_TASK_KEY) if isinstance(checklist, dict) else None
+    return guided if isinstance(guided, dict) else None
+
+
+def preserve_guided_setup(flow: dict[str, Any], previous: dict[str, Any] | None) -> dict[str, Any]:
+    """Keep server-owned Guided Task setup on ordinary editor writes."""
+    guided = guided_task_metadata(previous)
+    if guided is None:
+        return flow
+    metadata = flow.get("metadata")
+    metadata = dict(metadata) if isinstance(metadata, dict) else {}
+    checklist = metadata.get("checklist")
+    checklist = dict(checklist) if isinstance(checklist, dict) else {}
+    checklist[GUIDED_TASK_KEY] = guided
+    return {**flow, "metadata": {**metadata, "checklist": checklist}}
 
 
 def get_import_metadata(store: ProjectOutputReader, project_id: str) -> dict[str, Any]:

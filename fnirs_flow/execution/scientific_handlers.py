@@ -39,6 +39,37 @@ _HANDLER_GROUPS: dict[str, dict[str, tuple[str, ...]]] = {
         "precolor": ("precoloring",),
         "detect_artifacts": ("artifact_detection",),
     },
+    "network_topology": {
+        "edge_connectivity": ("edge_centric_connectivity",),
+        "cofluctuation": ("higher_order_connectivity", "triplet_cofluctuation",),
+        "simplicial_complex": ("simplicial_complex",),
+        "persistence": ("persistent_homology",),
+        "scaffold": ("homological_scaffold",),
+        "persistence_summary": ("persistence_summary",),
+    },
+    "network_inference_extensions": {
+        "reference_fc": ("normative_connectome",),
+        "fc_similarity": ("functional_connectivity_similarity",),
+        "causal_morph": ("causal_morph",),
+        "direct_lingam": ("direct_lingam",),
+    },
+    "dot_imaging": {
+        "adjoint_sensitivity": ("dot_adjoint_sensitivity",),
+        "reachability": ("cortical_reachability",),
+        "spatial_inverse": ("dot_spatial_inverse",),
+        "reconstruct": ("dot_absorption_reconstruction",),
+        "unmix": ("dot_spectral_unmixing",),
+        "parcels": ("cortical_parcellation",),
+        "activation_map": ("dot_activation_map",),
+        "localization_error": ("source_localization_error",),
+        "spatial_priors": ("dot_spatial_priors",),
+    },
+    "optical_geometry": {
+        "scalp_registration": ("scalp_pointcloud_registration",),
+        "pca_warp": ("pca_head_model_warping",),
+        "montage_alignment": ("montage_harmonization",),
+        "embedding": ("mtrenirs_embedding",),
+    },
     "scientific_network_handlers": {
         "wavelet_coherence": ("wtc",),
         "dyad_connectivity": ("inter_brain_connectivity",),
@@ -140,6 +171,10 @@ _HANDLER_ROUTES = {
     for handler_name, operation_ids in handlers.items()
     for operation_id in operation_ids
 }
+RESEARCH_OPERATIONS = frozenset(
+    op for op, (module, _) in _HANDLER_ROUTES.items()
+    if module in {"network_topology", "network_inference_extensions", "dot_imaging", "optical_geometry"}
+)
 # These catalogue IDs are registered through the built-in adapter instead.
 SCIENTIFIC_OPERATIONS = frozenset(_HANDLER_ROUTES) | {"block_average", "signal_quality_check"}
 
@@ -180,6 +215,20 @@ def _execute(operation_id: str, context: OperationContext) -> Any:
     module, handler_name = route
     from fnirs_flow.execution.scientific_inputs import ScientificInputs
 
+    if operation_id in RESEARCH_OPERATIONS or operation_id in {"dcm_fnirs", "sensitivity_analysis"}:
+        from dataclasses import replace
+
+        from fnirs_flow.execution.research_files import load_research_parameters
+        from fnirs_flow.flow.research_parameters import CONFIGURABLE_OBSERVATIONS
+
+        params = load_research_parameters(context.parameters)
+        inputs = params.get("_inputs", {})
+        if "spatial_priors" in params and "spatial_priors" in inputs:
+            raise ValueError("Supply spatial_priors by edge or configuration only once.")
+        if (operation_id in CONFIGURABLE_OBSERVATIONS and "_project_dir" in context.parameters
+                and "observations" not in params and "input_data" not in inputs):
+            raise ValueError("Connect input_data or provide observations.")
+        context = replace(context, parameters=params)
     execute = getattr(import_module(f"fnirs_flow.execution.{module}"), handler_name)
     return execute(ScientificInputs.bind(operation_id, context))
 

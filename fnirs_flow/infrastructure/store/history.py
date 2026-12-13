@@ -5,11 +5,13 @@ from __future__ import annotations
 from typing import Any
 
 from fnirs_flow.domain.project_flow import assert_project_editable
+from fnirs_flow.history.errors import WorktreeDirty
 from fnirs_flow.history.service import HistoryService
 from fnirs_flow.history.zip_json_store import ZipJsonHistoryStore
+from fnirs_flow.infrastructure.store.access import StoreAccess
 
 
-class ProjectHistoryMixin:
+class ProjectHistoryMixin(StoreAccess):
     """FlowVCS design-history operations delegated to the project history service."""
 
     def _history_service(self, project_id: str) -> HistoryService:
@@ -83,6 +85,8 @@ class ProjectHistoryMixin:
         """Switch to a branch or commit. Returns the target flow."""
         with self.edit_project(project_id, "design_checkout") as transaction:
             assert_project_editable(self, project_id)
+            if self.is_design_dirty(project_id):
+                raise WorktreeDirty("Commit your current design changes before switching branches.")
             flow = self._history_service(project_id).checkout(target)
             self._replace_flow(project_id, flow)
             if transaction is not None:

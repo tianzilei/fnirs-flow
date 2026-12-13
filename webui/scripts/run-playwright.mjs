@@ -8,7 +8,7 @@ const repoRoot = path.resolve(webuiRoot, '..');
 const guidedData = process.env.FNIRS_GUIDED_TEST_DATA;
 const backendPort = process.env.FNIRS_PLAYWRIGHT_BACKEND_PORT ?? '8000';
 const backendUrl = `http://127.0.0.1:${backendPort}`;
-const realE2E = process.env.FNIRS_REAL_E2E === '1' || Boolean(guidedData);
+const realE2E = process.env.FNIRS_REAL_E2E === '1' || process.env.FNIRS_AI_PROVIDER_E2E === '1' || Boolean(guidedData);
 const stateRoot = path.join(webuiRoot, '.e2e-state', `run-${process.pid}-${Date.now()}`);
 const children = [];
 
@@ -61,12 +61,12 @@ try {
   ], { env: { FNIRS_WEBUI_API_TARGET: backendUrl } });
   await waitFor('http://127.0.0.1:4173', frontend, 30_000);
 
+  const defaultPython = process.platform === 'win32'
+    ? path.join(repoRoot, '.venv', 'Scripts', 'python.exe')
+    : path.join(repoRoot, '.venv', 'bin', 'python');
+  const python = process.env.PLAYWRIGHT_PYTHON || (existsSync(defaultPython) ? defaultPython : 'python');
   if (realE2E) {
     mkdirSync(stateRoot, { recursive: true });
-    const configuredPython = process.env.PLAYWRIGHT_PYTHON || (process.platform === 'win32'
-      ? path.join(repoRoot, '.venv', 'Scripts', 'python.exe')
-      : path.join(repoRoot, '.venv', 'bin', 'python'));
-    const python = existsSync(configuredPython) ? configuredPython : 'python';
     const backend = start(python, [
       path.join(repoRoot, 'cli.py'), 'webui', '--host', '127.0.0.1', '--port', backendPort,
     ], {
@@ -74,6 +74,11 @@ try {
       env: {
         FNIRS_ALLOWED_PATH_ROOTS: guidedData ? [repoRoot, guidedData].join(path.delimiter) : repoRoot,
         FNIRS_PROJECT_STORE_DIR: path.join(stateRoot, 'real-api-projects'),
+        FNIRS_LOCAL_ATOM_DIR: path.join(stateRoot, 'local-atoms'),
+        FNIRS_AI_CONFIG_PATH: path.join(stateRoot, 'providers.json'),
+        FNIRS_AI_ALLOW_LOOPBACK: '1',
+        FNIRS_GUIDED_OPERATOR_NAME: '',
+        FNIRS_GUIDED_OPERATOR_TOKEN: '',
       },
     });
     await waitFor(`${backendUrl}/api/projects`, backend, 120_000);
@@ -81,7 +86,9 @@ try {
 
   const playwrightBin = path.join(webuiRoot, 'node_modules', '@playwright', 'test', 'cli.js');
   const runner = start(process.execPath, [playwrightBin, 'test', ...process.argv.slice(2)], {
-    env: { PLAYWRIGHT_EXTERNAL_SERVER: '1' },
+    env: {
+      PLAYWRIGHT_EXTERNAL_SERVER: '1', FNIRS_PLAYWRIGHT_STATE_DIR: stateRoot, PLAYWRIGHT_PYTHON: python,
+    },
   });
   exitCode = await new Promise((resolve, reject) => {
     runner.once('error', reject);

@@ -488,3 +488,16 @@ def test_local_omm_native_hb_exactly_matches_official_exports():
         np.testing.assert_array_equal(native.data.reshape(len(native.time), -1), reference[:, 4:])
         compared += 1
     assert compared >= 2
+
+
+def test_spm_export_decodes_marker_bit_independently_of_other_flags(tmp_path, signal):
+    from scipy.io import loadmat
+
+    from fnirs_flow.acquisition._omm.omm_to_nirs_spm import MARKER_FLAG_BIT
+    from fnirs_flow.acquisition.exports import write_nirs_spm
+
+    flags = np.array([10, 0x140, 0x240, 0x340, 0x440, 0x540, 0, 0, 0, 0], dtype="u2")
+    hb = native_hb(dark_correct(replace(signal, flags=flags)))
+    write_nirs_spm(hb, tmp_path, formats=["mat"])
+    task = loadmat(tmp_path / "nirs_data.mat")["task"].ravel()
+    np.testing.assert_array_equal(task, (flags & MARKER_FLAG_BIT) != 0)

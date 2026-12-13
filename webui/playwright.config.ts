@@ -1,10 +1,13 @@
 import { defineConfig, devices } from '@playwright/test';
 const chromiumExecutable = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE;
+const chromiumOnlyRealTests = /\/(?!(?:ai-assistance|atom-import|data-workspace|flow-validation|guided-ux11)-real\.spec\.ts$)[^/]+-real\.spec\.ts$/;
 
 export default defineConfig({
   testDir: './e2e',
   testIgnore: '**/._*',
   fullyParallel: true,
+  // The packaged AI tests replace one provider catalog in the shared test server.
+  workers: process.env.FNIRS_AI_PROVIDER_E2E === '1' ? 1 : undefined,
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 1 : 0,
   outputDir: './test-results',
@@ -24,7 +27,7 @@ export default defineConfig({
     },
     {
       name: 'firefox',
-      testIgnore: ['**/._*', '**/*-real.spec.ts'],
+      testIgnore: ['**/._*', chromiumOnlyRealTests],
       use: {
         ...devices['Desktop Firefox'],
         launchOptions: {
@@ -38,7 +41,7 @@ export default defineConfig({
     },
     {
       name: 'webkit',
-      testIgnore: ['**/._*', '**/*-real.spec.ts'],
+      testIgnore: ['**/._*', chromiumOnlyRealTests],
       use: { ...devices['Desktop Safari'] },
     },
   ],

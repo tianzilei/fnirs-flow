@@ -30,6 +30,10 @@ class ScientificInputs:
 
 
 def _array(value: Any) -> np.ndarray:
+    if isinstance(value, dict) and "parcels" in value and "haemoglobin" in value:
+        value = value["haemoglobin"]
+    if isinstance(value, dict) and "node_names" in value and "connectivity_matrix" in value:
+        value = value["connectivity_matrix"]
     if hasattr(value, "get_data"):
         return np.asarray(value.get_data(), dtype=float)
     if hasattr(value, "values"):

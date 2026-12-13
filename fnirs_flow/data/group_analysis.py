@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 import numpy as np
@@ -48,13 +48,22 @@ class GroupGLMResult:
     effect_sizes: list[dict[str, Any]]
     corrected: list[dict[str, Any]]
     sensitivity: list[dict[str, Any]] | None = None
+    total_features: int = 0
+    excluded_features: list[dict[str, Any]] = field(default_factory=list)
+
+
+def _required_level(row: dict[str, Any], column: str) -> str:
+    value = row.get(column)
+    if value is None or not str(value).strip() or (isinstance(value, float) and not np.isfinite(value)):
+        raise ValueError(f"GROUP_METADATA_MISSING: missing level for {column}")
+    return str(value).strip()
 
 
 def _ordered_levels(rows: list[dict[str, Any]], column: str) -> list[str]:
     levels: list[str] = []
     for row in rows:
-        value = str(row.get(column, "")).strip()
-        if value and value not in levels:
+        value = _required_level(row, column)
+        if value not in levels:
             levels.append(value)
     return levels
 
@@ -69,7 +78,7 @@ def _factor_columns(rows: list[dict[str, Any]], factors: list[str]) -> tuple[lis
         for level in levels:
             column_names.append(f"{factor}[{level}]")
             for index, row in enumerate(rows):
-                matrix[index].append(1.0 if str(row.get(factor, "")) == level else 0.0)
+                matrix[index].append(1.0 if _required_level(row, factor) == level else 0.0)
     return column_names, matrix
 
 
@@ -87,7 +96,7 @@ def _treatment_factor_columns(
         for level in levels[1:]:
             column_names.append(f"{factor}[{level}]")
             for index, row in enumerate(rows):
-                matrix[index].append(1.0 if str(row.get(factor, "")) == level else 0.0)
+                matrix[index].append(1.0 if _required_level(row, factor) == level else 0.0)
     return column_names, matrix, factor_levels
 
 
@@ -113,7 +122,10 @@ def _interaction_columns(
                 for index, row in enumerate(rows):
                     matrix[index].append(
                         1.0
-                        if all(str(row.get(factor, "")) == level for factor, level in zip(combo, levels, strict=True))
+                        if all(
+                            _required_level(row, factor) == level
+                            for factor, level in zip(combo, levels, strict=True)
+                        )
                         else 0.0
                     )
     return column_names, matrix
@@ -143,7 +155,7 @@ def _treatment_interaction_columns(
                     matrix[index].append(
                         1.0
                         if all(
-                            str(row.get(factor, "")) == level
+                            _required_level(row, factor) == level
                             for factor, level in zip(combo, levels, strict=True)
                         )
                         else 0.0
@@ -163,6 +175,7 @@ def build_group_design_matrix(
     condition_column: str = "condition",
     pair_id_column: str = "participant_id",
     response_column: str = "beta",
+    paired_levels: list[str] | None = None,
 ) -> GroupDesignResult:
     """Compile a small SPM-style group design matrix for MVP designs."""
     covariates = covariates or []
@@ -179,12 +192,12 @@ def build_group_design_matrix(
         column_names = ["intercept"]
         matrix = [[1.0] for _ in included]
     elif design_type == "two_sample_t":
-        levels = sorted({str(row.get(group_column, "")) for row in included if row.get(group_column, "") != ""})
+        levels = sorted({_required_level(row, group_column) for row in included})
         if len(levels) != 2:
             raise ValueError("GROUP_METADATA_MISSING: two_sample_t requires exactly two group levels")
         column_names = [f"{group_column}[{level}]" for level in levels]
         for row in included:
-            level = str(row.get(group_column, ""))
+            level = _required_level(row, group_column)
             matrix.append([1.0 if level == item else 0.0 for item in levels])
     elif design_type == "multiple_regression":
         column_names = ["intercept", *[f"{column}_centered" for column in covariates]]
@@ -204,22 +217,29 @@ def build_group_design_matrix(
                 vector.append(float(row[column]) - means[column])
             matrix.append(vector)
     elif design_type == "paired_t":
-        paired_levels: list[str] = []
-        for row in included:
-            level = str(row.get(condition_column, "")).strip()
-            if level and level not in paired_levels:
-                paired_levels.append(level)
-        if len(paired_levels) != 2:
-            raise ValueError("PAIRING_INCOMPLETE: paired_t requires exactly two condition/timepoint levels")
+        observed = set(_ordered_levels(included, condition_column))
+        if paired_levels is None:
+            paired_levels = ["pre", "post"] if observed == {"pre", "post"} else sorted(observed)
+        if len(paired_levels) != 2 or len(observed) != 2 or set(paired_levels) != observed:
+            raise ValueError("PAIRING_INCOMPLETE: expected two distinct, matching condition levels")
         paired_rows: list[dict[str, Any]] = []
-        rows_by_pair: dict[str, dict[str, dict[str, Any]]] = {}
+        feature_fields = [
+            name for name in ("source_atom_id", "roi", "channel", "chromophore", "source_contrast")
+            if name != condition_column
+        ]
+        rows_by_pair: dict[tuple[str, ...], dict[str, dict[str, Any]]] = {}
         for row in included:
-            pair_id = str(row.get(pair_id_column, row.get("participant_id", ""))).strip()
-            level = str(row.get(condition_column, "")).strip()
+            pair_id = _required_level(row, pair_id_column)
+            level = _required_level(row, condition_column)
             if not pair_id or not level:
                 raise ValueError("PAIRING_INCOMPLETE: missing pair id or condition value")
-            rows_by_pair.setdefault(pair_id, {})[level] = row
-        for pair_id, level_rows in rows_by_pair.items():
+            key = (pair_id, *(str(row.get(name, "")) for name in feature_fields))
+            level_rows = rows_by_pair.setdefault(key, {})
+            if level in level_rows:
+                raise ValueError(f"PAIRING_DUPLICATE: multiple observations for {key} and {level}")
+            level_rows[level] = row
+        for key, level_rows in rows_by_pair.items():
+            pair_id = key[0]
             if set(level_rows) != set(paired_levels):
                 raise ValueError(f"PAIRING_INCOMPLETE: pair {pair_id} does not contain both levels")
             first, second = paired_levels
@@ -230,7 +250,10 @@ def build_group_design_matrix(
                     "participant_id": pair_id,
                     "paired_difference": diff,
                     "pair_id": pair_id,
-                    "source_contrast": f"{second}_minus_{first}",
+                    "source_contrast": (
+                        level_rows[second].get("source_contrast") if condition_column != "source_contrast" else None
+                    ) or f"{second}_minus_{first}",
+                    "paired_contrast": f"{second}_minus_{first}",
                     response_column: diff,
                 }
             )
@@ -252,6 +275,21 @@ def build_group_design_matrix(
             for index in range(len(included))
         ]
     elif design_type in {"repeated_measures", "mixed_effects"}:
+        if not within_subject_factors or "participant_id" not in random_effects:
+            raise ValueError(
+                "REPEATED_STRUCTURE_REQUIRED: specify within_subject_factors and the participant_id "
+                "fixed-effect proxy in random_effects. Random-intercept estimation is unavailable."
+            )
+        cells = set()
+        for row in included:
+            cell = (
+                _required_level(row, "participant_id"),
+                *(str(row.get(k, "")) for k in ("source_atom_id", "roi", "channel", "chromophore", "source_contrast")),
+                *(_required_level(row, k) for k in within_subject_factors),
+            )
+            if cell in cells:
+                raise ValueError("DUPLICATE_REPEATED_CELL: aggregate replicate observations before fitting.")
+            cells.add(cell)
         design_factors = [*(factors or [group_column]), *within_subject_factors]
         design_factors = list(dict.fromkeys(factor for factor in design_factors if factor))
         main_columns, main_matrix, _factor_levels = _treatment_factor_columns(included, design_factors)
@@ -265,7 +303,7 @@ def build_group_design_matrix(
             # intercept remains estimable; keep only rank-increasing columns so
             # nested subjects do not make group designs singular.
             for level in levels[1:]:
-                candidate = [1.0 if str(row.get(random_effect, "")) == level else 0.0 for row in included]
+                candidate = [1.0 if _required_level(row, random_effect) == level else 0.0 for row in included]
                 current_rank = int(np.linalg.matrix_rank(np.asarray(matrix, dtype=float)))
                 candidate_matrix = [row_values + [candidate[index]] for index, row_values in enumerate(matrix)]
                 candidate_rank = int(np.linalg.matrix_rank(np.asarray(candidate_matrix, dtype=float)))
@@ -399,6 +437,8 @@ def compile_group_contrasts(
                         for candidate in column_names
                         if candidate == term or candidate.startswith(prefix)
                     ]
+                    if not matching:
+                        raise ValueError(f"CONTRAST_NOT_ESTIMABLE: unknown F term {term!r}")
                     matrix.extend(matching)
             elif expression:
                 matrix.append(compile_contrast_expression(expression, column_names))
@@ -496,44 +536,49 @@ def fit_group_glm(
         raise ValueError("Group permutation inference currently requires OLS covariance.")
     if correction_method not in {"fdr_bh", "none"}:
         raise ValueError(f"Unsupported multiple-comparison correction: {correction_method}")
-    feature_columns = feature_columns or ["source_atom_id", "roi", "channel", "source_contrast"]
+    feature_columns = feature_columns or ["source_atom_id", "roi", "channel", "chromophore", "source_contrast"]
     contrast_specs = contrasts or default_group_contrasts(design)
     x = np.asarray([[row[column] for column in design.column_names] for row in design.design_matrix], dtype=float)
     rows_by_feature: dict[tuple[str, ...], list[tuple[int, dict[str, Any]]]] = {}
     for index, row in enumerate(design.analysis_table):
-        if row.get(response_column, "") == "":
-            continue
         key = tuple(str(row.get(column, "")) for column in feature_columns)
-        rows_by_feature.setdefault(key, []).append((index, row))
+        observed = rows_by_feature.setdefault(key, [])
+        if row.get(response_column, "") != "":
+            observed.append((index, row))
 
     coefficients: list[dict[str, Any]] = []
     contrast_rows: list[dict[str, Any]] = []
     effect_rows: list[dict[str, Any]] = []
     sensitivity_rows: list[dict[str, Any]] = []
+    excluded_features: list[dict[str, Any]] = []
     sorted_features = sorted(rows_by_feature.items())
     stream_count = max(1, len(sorted_features) * max(1, len(contrast_specs)))
     permutation_streams = iter(np.random.SeedSequence(random_seed).spawn(stream_count))
     for feature_key, indexed_rows in sorted_features:
         indices = [index for index, _ in indexed_rows]
-        if len(indices) <= x.shape[1]:
-            continue
         y = np.asarray([float(row[response_column]) for _, row in indexed_rows], dtype=float)
         x_feature = x[indices, :]
         if not np.isfinite(x_feature).all() or not np.isfinite(y).all():
             raise ValueError(f"GROUP_GLM_NONFINITE: {feature_key}")
-        rank_x = int(np.linalg.matrix_rank(x_feature))
+        rank_x = int(np.linalg.matrix_rank(x_feature)) if indices else 0
+        df = len(indices) - rank_x
+        feature = {column: value for column, value in zip(feature_columns, feature_key, strict=True) if value}
+        if len(indices) <= x.shape[1]:
+            excluded_features.append({
+                **feature, "n_observations": len(indices), "design_rank": rank_x,
+                "n_design_columns": x.shape[1], "degrees_of_freedom": df,
+                "reason": "rank_deficient" if rank_x < x.shape[1] else "insufficient_residual_df",
+            })
+            continue
         if rank_x != x_feature.shape[1]:
             raise ValueError(f"GROUP_GLM_RANK_DEFICIENT: {feature_key}")
+        units = [str(row.get("participant_id") or row.get("subject") or "").strip() for _, row in indexed_rows]
         if permutation_count:
-            units = [str(row.get("participant_id") or row.get("subject") or "").strip() for _, row in indexed_rows]
             if not all(units) or len(set(units)) != len(y):
                 raise ValueError("Group permutation requires one observation per identified participant and feature.")
         x_pinv = np.linalg.pinv(x_feature)
         beta_hat = x_pinv @ y
         residuals = y - x_feature @ beta_hat
-        df = len(y) - rank_x
-        if df <= 0:
-            continue
         mse = float((residuals.T @ residuals) / df)
         xtx_inv = np.linalg.pinv(x_feature.T @ x_feature)
         cov_beta = _estimate_cov_beta(
@@ -544,7 +589,8 @@ def fit_group_glm(
             covariance=covariance,
             cluster_labels=[str(row.get(cluster_column, "")) for _, row in indexed_rows],
         )
-        feature = {column: value for column, value in zip(feature_columns, feature_key, strict=True) if value}
+        if indexed_rows[0][1].get("paired_contrast"):
+            feature["paired_contrast"] = str(indexed_rows[0][1]["paired_contrast"])
         for column, value in zip(design.column_names, beta_hat, strict=True):
             coefficients.append({**feature, "term": column, "estimate": float(value), "degrees_of_freedom": df})
         pooled_sd = float(np.sqrt(mse)) if mse > 0 else 0.0
@@ -589,7 +635,7 @@ def fit_group_glm(
                         "permutation_p_value": permutation_p,
                         "numerator_degrees_of_freedom": rank_c,
                         "degrees_of_freedom": df,
-                        "n_subjects": len(y),
+                        "n_subjects": len(set(units)), "n_observations": len(y),
                         "covariance": covariance,
                         "permutation_seed": random_seed,
                         "permutation_stream": "seed_sequence_child",
@@ -604,7 +650,7 @@ def fit_group_glm(
                         "contrast_name": spec.name,
                         "effect_size_metric": "partial_eta_squared",
                         "effect_size": (f_value * rank_c) / ((f_value * rank_c) + df) if df > 0 else 0.0,
-                        "n_subjects": len(y),
+                        "n_subjects": len(set(units)), "n_observations": len(y),
                     }
                 )
                 continue
@@ -646,7 +692,7 @@ def fit_group_glm(
                 "p_value": p_value,
                 "permutation_p_value": permutation_p,
                 "degrees_of_freedom": df,
-                "n_subjects": len(y),
+                "n_subjects": len(set(units)), "n_observations": len(y),
                 "covariance": covariance,
                 "permutation_seed": random_seed,
                 "permutation_stream": "seed_sequence_child",
@@ -661,7 +707,7 @@ def fit_group_glm(
                     "contrast_name": spec.name,
                     "effect_size_metric": "standardized_contrast",
                     "effect_size": estimate / pooled_sd if pooled_sd > 0 else 0.0,
-                    "n_subjects": len(y),
+                    "n_subjects": len(set(units)), "n_observations": len(y),
                 }
             )
         for branch in sensitivity_branches or []:
@@ -702,6 +748,8 @@ def fit_group_glm(
         effect_sizes=effect_rows,
         corrected=corrected,
         sensitivity=sensitivity_rows,
+        total_features=len(sorted_features),
+        excluded_features=excluded_features,
     )
 
 
@@ -796,17 +844,20 @@ def summarize_cluster_inference(
         row for row in contrast_rows
         if row.get("p_value", "") != "" and float(row["p_value"]) <= alpha
     ]
-    grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    grouped: dict[tuple[str, ...], list[dict[str, Any]]] = {}
     for row in significant:
         key = (
             str(row.get("source_atom_id", "")),
             str(row.get("contrast_name", "")),
             str(row.get("roi", "")),
+            str(row.get("source_contrast", "")),
+            str(row.get("chromophore", "")),
+            str(row.get("paired_contrast", "")),
         )
         grouped.setdefault(key, []).append(row)
 
     clusters: list[dict[str, Any]] = []
-    for (source_atom_id, contrast_name, roi), rows in sorted(grouped.items()):
+    for (source_atom_id, contrast_name, roi, *_), rows in sorted(grouped.items()):
         sortable: list[tuple[int | None, dict[str, Any]]] = []
         for row in rows:
             label = str(row.get(adjacency_column, ""))
@@ -843,7 +894,7 @@ def _cluster_summary_row(
     permutation_values = [
         float(row["permutation_p_value"])
         for row in rows
-        if row.get("permutation_p_value", "") != ""
+        if row.get("permutation_p_value") not in (None, "")
     ]
     return {
         "source_atom_id": source_atom_id,
@@ -852,6 +903,9 @@ def _cluster_summary_row(
         "cluster_size": len(rows),
         "features": json.dumps([row.get(adjacency_column, "") for row in rows]),
         "min_p_value": min(p_values) if p_values else "",
-        "cluster_p_value": min(permutation_values) if permutation_values else min(p_values) if p_values else "",
+        "source_contrast": rows[0].get("source_contrast", ""),
+        "chromophore": rows[0].get("chromophore", ""),
+        "paired_contrast": rows[0].get("paired_contrast", ""),
+        "min_pointwise_permutation_p_value": min(permutation_values) if permutation_values else "",
         "inference_kind": "adjacent_feature_cluster",
     }

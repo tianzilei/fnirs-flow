@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+from ipaddress import IPv4Address, IPv6Address, ip_address
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import Any, cast
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator, model_validator
@@ -17,6 +19,31 @@ _CHAT_PATH = "/chat/completions"
 
 class AIProviderConfigError(ValueError):
     """Report a configuration problem without echoing submitted values."""
+
+
+def provider_address_allowed(address: IPv4Address | IPv6Address) -> bool:
+    if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    return address.is_global and not address.is_multicast and not address.is_reserved
+
+
+def is_enabled_loopback(host: str) -> bool:
+    return host in {"127.0.0.1", "::1"} and os.environ.get("FNIRS_AI_ALLOW_LOOPBACK") == "1"
+
+
+def validate_provider_host(scheme: str, host: str) -> None:
+    if is_enabled_loopback(host):
+        return
+    if scheme != "https":
+        raise ValueError("AI providers require HTTPS. Enable explicit loopback access separately.")
+    try:
+        address = ip_address(host)
+    except ValueError:
+        if "%" in host or "." not in host.rstrip(".") or host.rstrip(".").endswith((".localhost", ".local")):
+            raise ValueError("Use a public HTTPS provider hostname.") from None
+    else:
+        if not provider_address_allowed(address):
+            raise ValueError("AI provider addresses must be public.")
 
 
 class ModelEntry(BaseModel):
@@ -53,15 +80,17 @@ class ProviderEntry(BaseModel):
                 and parsed.username is None
                 and not parsed.query
                 and not parsed.fragment
-                and not any(char.isspace() or ord(char) < 32 for char in endpoint)
+                and not any(char.isspace() or ord(char) < 32 or char == "\\" for char in endpoint)
             )
             if valid:
                 # Accessing port also validates its syntax and range.
                 _ = parsed.port
-                return endpoint if endpoint.endswith(_CHAT_PATH) else endpoint + _CHAT_PATH
         except ValueError:
-            pass
-        raise ValueError("Use an HTTP(S) endpoint without credentials, query parameters, or fragments")
+            valid = False
+        if not valid:
+            raise ValueError("Use a provider endpoint without credentials, query parameters, or fragments")
+        validate_provider_host(parsed.scheme, parsed.hostname or "")
+        return endpoint if endpoint.endswith(_CHAT_PATH) else endpoint + _CHAT_PATH
 
     @field_validator("api_key")
     @classmethod
@@ -154,10 +183,33 @@ def read_provider_file() -> ProviderFile:
     return _parse_provider_file(raw)
 
 
-def save_provider_file(raw: bytes) -> AIProviderCatalog:
+def validate_provider_import(raw: bytes) -> ProviderFile:
     config = _parse_provider_file(raw)
     if not config.providers:
         raise AIProviderConfigError("Include at least one provider in the JSON file")
+    return config
+
+
+def provider_import_schema() -> dict[str, Any]:
+    schema = ProviderFile.model_json_schema()
+    definitions = schema.pop("$defs")
+    models = definitions["ProviderEntry"]["properties"]["models"]
+    models["items"] = {"anyOf": [models["items"], {"type": "string", "minLength": 1, "maxLength": 256}]}
+
+    def inline(node):
+        if isinstance(node, list):
+            return [inline(item) for item in node]
+        if isinstance(node, dict):
+            if "$ref" in node:
+                return inline(definitions[node["$ref"].rsplit("/", 1)[-1]])
+            return {key: inline(value) for key, value in node.items()}
+        return node
+
+    return cast(dict[str, Any], inline(schema))
+
+
+def save_provider_file(raw: bytes) -> AIProviderCatalog:
+    config = validate_provider_import(raw)
 
     path = provider_config_path()
     document = config.model_dump(mode="json", exclude_none=True)

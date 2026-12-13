@@ -1,0 +1,337 @@
+{
+  "start_guided_task": {
+    "tool": {
+      "type": "function",
+      "function": {
+        "name": "start_guided_task",
+        "description": "Current revision.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "type": "string",
+              "enum": [
+                "example",
+                "own"
+              ]
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 0.0
+            }
+          },
+          "required": [
+            "mode",
+            "revision"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "http": {
+      "method": "POST",
+      "path": "/api/projects/{project_id}/guided-task",
+      "arguments": {
+        "body": [
+          "mode",
+          "revision"
+        ],
+        "path": [],
+        "query": []
+      }
+    }
+  },
+  "bind_task_data": {
+    "tool": {
+      "type": "function",
+      "function": {
+        "name": "bind_task_data",
+        "description": "Bind root.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "revision": {
+              "type": "integer",
+              "minimum": 0.0
+            }
+          },
+          "required": [
+            "revision"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "http": {
+      "method": "POST",
+      "path": "/api/projects/{project_id}/guided-task/bind",
+      "arguments": {
+        "body": [
+          "revision"
+        ],
+        "path": [],
+        "query": []
+      }
+    }
+  },
+  "prepare_task": {
+    "tool": {
+      "type": "function",
+      "function": {
+        "name": "prepare_task",
+        "description": "Set event labels.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "record_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "positive": {
+              "type": "string",
+              "minLength": 1
+            },
+            "negative": {
+              "type": "string",
+              "minLength": 1
+            },
+            "short_channel": {
+              "type": "string",
+              "enum": [
+                "apply",
+                "omit"
+              ]
+            },
+            "omission_reason": {
+              "type": "string",
+              "default": ""
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 0.0
+            },
+            "view": {
+              "enum": [
+                "full",
+                "receipt"
+              ],
+              "type": "string",
+              "default": "full",
+              "description": "Full has hashes."
+            }
+          },
+          "required": [
+            "negative",
+            "positive",
+            "record_id",
+            "revision",
+            "short_channel"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "http": {
+      "method": "POST",
+      "path": "/api/projects/{project_id}/guided-task/prepare",
+      "arguments": {
+        "body": [
+          "record_id",
+          "positive",
+          "negative",
+          "short_channel",
+          "omission_reason",
+          "revision"
+        ],
+        "path": [],
+        "query": [
+          "view"
+        ]
+      }
+    }
+  },
+  "confirm_task": {
+    "tool": {
+      "type": "function",
+      "function": {
+        "name": "confirm_task",
+        "description": "Confirm exact scope.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "plan_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "approved_by": {
+              "type": "string",
+              "maxLength": 200,
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "preview_record_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "formal_record_ids": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array",
+              "minItems": 1
+            },
+            "view": {
+              "enum": [
+                "full",
+                "receipt"
+              ],
+              "type": "string",
+              "default": "full",
+              "description": "Full plan."
+            }
+          },
+          "required": [
+            "approved_by",
+            "formal_record_ids",
+            "plan_id",
+            "preview_record_id"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "http": {
+      "method": "POST",
+      "path": "/api/projects/{project_id}/guided-task/confirmation",
+      "arguments": {
+        "body": [
+          "plan_id",
+          "approved_by",
+          "preview_record_id",
+          "formal_record_ids"
+        ],
+        "path": [],
+        "query": [
+          "view"
+        ]
+      }
+    }
+  },
+  "start_preview": {
+    "tool": {
+      "type": "function",
+      "function": {
+        "name": "start_preview",
+        "description": "Preview with fresh key.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "record_id": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "confirmation_id": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "idempotency_key": {
+              "type": "string",
+              "maxLength": 200,
+              "minLength": 1,
+              "pattern": "\\S"
+            },
+            "view": {
+              "enum": [
+                "full",
+                "receipt"
+              ],
+              "type": "string",
+              "default": "full"
+            }
+          },
+          "required": [
+            "confirmation_id",
+            "idempotency_key",
+            "record_id"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "http": {
+      "method": "POST",
+      "path": "/api/projects/{project_id}/guided-task/previews",
+      "arguments": {
+        "body": [
+          "record_id",
+          "confirmation_id",
+          "idempotency_key"
+        ],
+        "path": [],
+        "query": [
+          "view"
+        ]
+      }
+    }
+  },
+  "start_formal": {
+    "tool": {
+      "type": "function",
+      "function": {
+        "name": "start_formal",
+        "description": "Run after preview succeeds.",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "preview_id": {
+              "type": "string",
+              "maxLength": 200,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9_-]{1,200}$"
+            },
+            "confirmation_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "idempotency_key": {
+              "type": "string",
+              "maxLength": 200,
+              "minLength": 1
+            },
+            "view": {
+              "enum": [
+                "full",
+                "receipt"
+              ],
+              "type": "string",
+              "default": "full"
+            }
+          },
+          "required": [
+            "confirmation_id",
+            "idempotency_key",
+            "preview_id"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "http": {
+      "method": "POST",
+      "path": "/api/projects/{project_id}/guided-task/runs",
+      "arguments": {
+        "body": [
+          "preview_id",
+          "confirmation_id",
+          "idempotency_key"
+        ],
+        "path": [],
+        "query": [
+          "view"
+        ]
+      }
+    }
+  }
+}

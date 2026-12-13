@@ -81,6 +81,23 @@ class TestValidationAPI:
 
         assert not report.has_fatal_risks
 
+    def test_legacy_project_approval_without_value_digest_requires_review(self, minimal_flow_factory):
+        flow = minimal_flow_factory(metadata={
+            "ai_generation": {
+                "base_flow_version": "before-draft",
+                "requires_user_confirmation": ["filter band"],
+                "confirmed_parameters": ["filter band"],
+                "confirmed_by": "Reviewer",
+                "confirmed_at": "2026-07-13T12:00:00+08:00",
+                "not_used_for_execution": False,
+            }
+        })
+
+        report = validate_flow(flow)
+
+        assert report.has_fatal_risks
+        assert any(risk.code == "AI_CONFIRMATION_STALE" for risk in report.risks)
+
     def test_ai_confirmation_record_incomplete_when_empty(self, minimal_flow_factory):
         flow = minimal_flow_factory(metadata={
             "ai_generation": {

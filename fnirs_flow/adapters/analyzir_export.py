@@ -13,6 +13,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from fnirs_flow.adapters.export_parameters import export_parameters
+
 
 class AnalyzIRStep(BaseModel):
     """A single step in an AnalyzIR processing pipeline."""
@@ -230,8 +232,9 @@ def _r_cbsi_params(params: dict[str, Any]) -> str:
 
 def _r_bll_params(params: dict[str, Any]) -> str:
     """Generate R parameter string for Beer-Lambert law."""
-    ppf = _r_number(params.get("ppf", 6.0), "ppf")
-    return f"DPF=c({ppf}, {ppf})"
+    ppf = params.get("ppf", 6.0)
+    values = ppf if isinstance(ppf, (list, tuple)) else [ppf, ppf]
+    return "DPF=c(" + ", ".join(_r_number(value, "ppf") for value in values) + ")"
 
 
 def _r_sci_params(params: dict[str, Any]) -> str:
@@ -309,8 +312,7 @@ def convert_flow_to_analyzir(
         script.data_load_cmd = '# TODO: Set data path\ndata <- load("your_data.snirf")'
 
     for atom in flow_atoms:
-        atom_type = atom.get("atom_type") or atom.get("type", "")
-        params = atom.get("config", {}).get("parameters", {})
+        atom_type, params = export_parameters(atom)
 
         mapping = ATOM_TO_ANALYZIR.get(atom_type)
         if mapping is None or mapping.get("func") is None:

@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
+from threading import Event
 from unittest.mock import patch
 
 import pytest
@@ -21,11 +24,13 @@ def _put_flow(client, url, **kwargs):
 
 
 @pytest.fixture(autouse=True)
-def setup_store(tmp_path):
+def setup_store(tmp_path, monkeypatch):
     """Use a temporary store for each test."""
     import fnirs_flow.api.app as api_module
+    from fnirs_flow.settings import settings
 
     store = ProjectStore(tmp_path)
+    monkeypatch.setitem(app.state._state, "settings", replace(settings, allowed_path_roots=(tmp_path.resolve(),)))
     with patch.object(api_module, "_store", store):
         yield
 
@@ -124,7 +129,7 @@ def test_task_draft_models_additional_recorded_labels_without_contrasting_them(t
     assert contrast["weights"] == [1, -1, 0]
 
 
-def test_ai_draft_openai_settings_are_sanitized():
+def test_template_draft_does_not_claim_client_supplied_model_or_provider():
     from fastapi.testclient import TestClient
 
     client = TestClient(app)
@@ -134,7 +139,7 @@ def test_ai_draft_openai_settings_are_sanitized():
         json={
             "scenario": "task",
             "ai_settings": {
-                "mode": "openai-compatible",
+                "mode": "template",
                 "provider": "OpenAI compatible",
                 "base_url": "https://api.openai.com/v1",
                 "api_key_present": True,
@@ -148,14 +153,13 @@ def test_ai_draft_openai_settings_are_sanitized():
     assert response.status_code == 200
 
     draft = client.get(f"/api/projects/{project['id']}/ai/draft").json()["draft"]
-    settings = draft["metadata"]["ai_generation"]["settings"]
-    assert settings["api_key_present"] is True
-    assert settings["model"] == "gpt-5-mini"
-    assert "api_key" not in settings
-    assert "sk-secret" not in json.dumps(draft)
+    generation = draft["metadata"]["ai_generation"]
+    assert generation["generation_source"] == "template" and generation["model"] == "template_based"
+    assert not generation.get("settings")
+    assert "gpt-5-mini" not in json.dumps(draft) and "api.openai.com" not in json.dumps(draft)
 
 
-def test_ai_draft_legacy_api_key_is_not_persisted():
+def test_external_draft_requires_configured_provider_and_does_not_store_inline_key(provider_file):
     from fastapi.testclient import TestClient
 
     client = TestClient(app)
@@ -171,13 +175,10 @@ def test_ai_draft_legacy_api_key_is_not_persisted():
             },
         },
     )
-    assert response.status_code == 200
-
-    draft = client.get(f"/api/projects/{project['id']}/ai/draft").json()["draft"]
-    settings = draft["metadata"]["ai_generation"]["settings"]
-    assert settings["api_key_present"] is True
-    assert "api_key" not in settings
-    assert "sk-secret" not in json.dumps(draft)
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "AI_PROVIDER_NOT_CONFIGURED"
+    assert "sk-secret" not in response.text and not provider_file.exists()
+    assert client.get(f"/api/projects/{project['id']}/ai/draft").status_code == 404
 
 
 def test_ai_draft_openai_compatible_uses_server_provider(monkeypatch):
@@ -196,6 +197,9 @@ def test_ai_draft_openai_compatible_uses_server_provider(monkeypatch):
         user_confirmations=["LLM confirmation: verify GLM basis function."],
     )
     generated_flow["flow_id"] = "provider-flow-001"
+    generated_flow["metadata"]["ai_generation"].update(
+        generated_by="generative_ai", generation_source="external_model", model="deepseek-v4-pro",
+    )
     with patch("fnirs_flow.ai.openai_compatible.generate_openai_compatible_flow") as generate:
         generate.return_value = {
             "flow": generated_flow,
@@ -251,7 +255,8 @@ def test_ai_draft_openai_compatible_uses_server_provider(monkeypatch):
     assert ai["settings"]["endpoint"] == "chat/completions"
     assert "api_key" not in ai["settings"]
     assert "sk-secret" not in json.dumps(draft)
-    assert client.delete(f"/api/projects/{project['id']}/ai/draft").status_code == 200
+    discarded = client.delete(f"/api/projects/{project['id']}/ai/draft", params={"draft_id": draft["flow_id"]})
+    assert discarded.status_code == 200
     assert client.get(f"/api/projects/{project['id']}/flow").json() == current_flow
 
 
@@ -378,13 +383,113 @@ def test_ai_endpoint_and_generation_use_selected_json_provider(provider_file, mo
     assert "provider-secret" not in response.text
 
 
+def test_ai_draft_requires_server_generated_reviews_for_high_impact_overrides(provider_file, monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from fnirs_flow.compiler.compiler import compile_flow
+
+    monkeypatch.setenv("FNIRS_FLOW_ALLOW_EXTERNAL_AI_IN_TESTS", "1")
+    client = TestClient(app)
+    assert client.post("/api/ai/provider", json=_example_ai_providers()).status_code == 200
+    pid = client.post("/api/projects", json={"name": "High-impact parameter review"}).json()["id"]
+    url = f"/api/projects/{pid}"
+    overrides = {
+        "n_bad_channel_detection": {"sci_threshold": 0.75, "cv_threshold": 0.2, "snr_threshold": 2.5},
+        "n_beer_lambert_law": {"ppf": 5.5},
+        "n_short_channel_regression": {"short_channel_threshold": 0.02, "method": "linear"},
+    }
+    completion = {"overrides": overrides, "assumptions": [], "review_items": []}
+    with patch("fnirs_flow.ai.openai_compatible._request_chat_completion") as chat:
+        chat.return_value = {"choices": [{"message": {"content": json.dumps(completion)}}]}
+        generated = client.post(f"{url}/ai/draft-flow", json={
+            "scenario": "task", "conditions": ["Left", "Control"],
+            "ai_settings": {"mode": "openai-compatible", "provider_id": "second", "model": "shared-model"},
+        })
+        assert generated.status_code == 200, generated.text
+        chat.assert_called_once()
+
+    draft = client.get(f"{url}/ai/draft").json()["draft"]
+    generation = draft["metadata"]["ai_generation"]
+    items = generation["parameter_review_items"]
+    changed = [
+        "Confirm n_bad_channel_detection.sci_threshold = 0.75 (was 0.8)",
+        "Confirm n_bad_channel_detection.cv_threshold = 0.2 (was 0.15)",
+        "Confirm n_bad_channel_detection.snr_threshold = 2.5 (was 2.0)",
+        "Confirm n_beer_lambert_law.ppf = 5.5 (was 6.0)",
+        "Confirm n_short_channel_regression.short_channel_threshold = 0.02 m (was 0.01 m)",
+        'Confirm n_short_channel_regression.method = "linear" (was "joint_ols")',
+    ]
+    assert set(changed) <= set(items)
+    assert not any("n_filtering.h_freq" in item for item in items)
+    for atom_id in overrides:
+        atom = next(atom for atom in draft["flow_atoms"] if atom["id"] == atom_id)
+        assert "requires_review" not in atom
+        assert atom["readiness_status"] == "needs_attention"
+    assert set(items) <= set(generation["requires_user_confirmation"])
+    report = client.post(f"{url}/ai/validate-draft").json()
+    risk = next(risk for risk in report["risks"] if risk["code"] == "AI_CONFIRMATION_REQUIRED")
+    assert all(item in risk["message"] for item in changed)
+    with pytest.raises(ValueError, match="unconfirmed high-impact parameters"):
+        compile_flow(draft, tmp_path / "unapproved")
+
+    approval = {
+        "draft_id": draft["flow_id"], "confirmed_by": "Reviewer",
+        "confirmed_parameters": generation["requires_user_confirmation"],
+    }
+    for item in changed:
+        response = client.post(f"{url}/ai/confirm-draft", json={
+            **approval, "confirmed_parameters": [label for label in approval["confirmed_parameters"] if label != item],
+        })
+        assert response.status_code == 422
+        assert response.json()["detail"]["code"] == "AI_CONFIRMATIONS_INCOMPLETE"
+    assert client.get(f"{url}/ai/draft").json()["draft"]["flow_id"] == draft["flow_id"]
+    assert client.post(f"{url}/ai/confirm-draft", json=approval).status_code == 200
+    assert client.post(f"{url}/compile").status_code == 200
+
+
+@pytest.mark.parametrize(("atom_id", "parameters"), [
+    ("n_bad_channel_detection", {"sci_threshold": 1.1}),
+    ("n_bad_channel_detection", {"cv_threshold": -0.1}),
+    ("n_bad_channel_detection", {"snr_threshold": -1}),
+    ("n_beer_lambert_law", {"ppf": -1}),
+    ("n_beer_lambert_law", {"ppf": 0}),
+    ("n_short_channel_regression", {"short_channel_threshold": 0}),
+    ("n_short_channel_regression", {"short_channel_threshold": 1}),
+    ("n_short_channel_regression", {"method": "unsupported"}),
+])
+def test_invalid_high_impact_override_preserves_existing_draft(provider_file, monkeypatch, atom_id, parameters):
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("FNIRS_FLOW_ALLOW_EXTERNAL_AI_IN_TESTS", "1")
+    client = TestClient(app)
+    assert client.post("/api/ai/provider", json=_example_ai_providers()).status_code == 200
+    pid = client.post("/api/projects", json={"name": "Reject invalid parameters"}).json()["id"]
+    url = f"/api/projects/{pid}/ai"
+    first = client.post(f"{url}/draft-flow", json={"scenario": "task"})
+    assert first.status_code == 200
+    before = client.get(f"{url}/draft").json()["draft"]
+    completion = {"overrides": {atom_id: parameters}, "assumptions": [], "review_items": []}
+    with patch("fnirs_flow.ai.openai_compatible._request_chat_completion") as chat:
+        chat.return_value = {"choices": [{"message": {"content": json.dumps(completion)}}]}
+        response = client.post(f"{url}/draft-flow", json={
+            "scenario": "task",
+            "ai_settings": {"mode": "openai-compatible", "provider_id": "second", "model": "shared-model"},
+        })
+        assert chat.call_count == 2
+    assert response.status_code == 502
+    assert response.json()["detail"]["code"] == "AI_PROVIDER_REQUEST_FAILED"
+    assert next(iter(parameters)) in response.json()["detail"]["message"]
+    assert client.get(f"{url}/draft").json()["draft"] == before
+
+
 def test_ai_participant_mapping_uses_headers_only(provider_file, tmp_path):
     from fastapi.testclient import TestClient
 
     data = tmp_path / "study"
     data.mkdir()
     (data / "participants.tsv").write_text(
-        "participant_id\tcohort\tdiagnosis\nprivate_subject_value\tgroup_value\tprivate_diagnosis_value\n",
+        "participant_id\tcohort\tdiagnosis\tparent_email\n"
+        "private_subject_value\tgroup_value\tprivate_diagnosis_value\tprivate_contact\n",
         encoding="utf-8",
     )
     client = TestClient(app)
@@ -394,6 +499,7 @@ def test_ai_participant_mapping_uses_headers_only(provider_file, tmp_path):
     request = {
         "provider_id": "second", "model": "shared-model", "path": "participants.tsv",
         "grouping_intent": "Use an existing cohort or diagnosis field.",
+        "allow_header_sharing": True,
     }
     advice = {
         "column_map": {"id_column": "participant_id", "group_column": None, "label_column": None},
@@ -405,7 +511,11 @@ def test_ai_participant_mapping_uses_headers_only(provider_file, tmp_path):
         chat.return_value = {"choices": [{"message": {"content": json.dumps(advice)}}]}
         response = client.post(url, json=request)
         assert response.status_code == 200, response.text
-        assert response.json() == advice
+        result = response.json()
+        assert result.pop("withheld_header_count") == 1
+        provenance = result.pop("provenance")
+        assert provenance["model"] == "shared-model" and provenance["prompt_id"] == "participant-column-mapping-v1"
+        assert result == advice
         assert client.get(f"/api/projects/{project['id']}").json()["revision"] == project["revision"]
         sent = chat.call_args.kwargs["payload"]["messages"]
         assert json.loads(sent[1]["content"]) == {
@@ -413,11 +523,143 @@ def test_ai_participant_mapping_uses_headers_only(provider_file, tmp_path):
             "grouping_intent": request["grouping_intent"],
         }
         assert "private_diagnosis_value" not in json.dumps(sent)
+        assert "parent_email" not in json.dumps(sent)
+        assert client.post(url, json={**request, "allow_header_sharing": False}).status_code == 422
         assert client.post(url, json={**request, "path": "../participants.tsv"}).status_code == 422
         chat.assert_called_once()
         advice["group_candidates"] = ["invented_group"]
         chat.return_value = {"choices": [{"message": {"content": json.dumps(advice)}}]}
         assert client.post(url, json=request).status_code == 502
+        advice["column_map"]["id_column"] = None
+        chat.return_value = {"choices": [{"message": {"content": json.dumps(advice)}}]}
+        assert client.post(url, json=request).status_code == 502
+
+    applied = {"id_column": "participant_id", "group_column": "cohort", "label_column": None}
+    record = {
+        "provenance": provenance, "suggested": result["column_map"], "applied": applied,
+        "accepted_by": "Fixture reviewer", "accepted_at": "2026-12-11T04:00:00Z",
+    }
+    imported = client.post(f"/api/projects/{project['id']}/participant-table", json={
+        "path": "participants.tsv", **applied, "label_column": "", "ai_assistance": record,
+    })
+    assert imported.status_code == 200, imported.text
+    assert imported.json()["manifest"]["ai_assistance"]["applied"] == applied
+    mismatch = client.post(f"/api/projects/{project['id']}/participant-table", json={
+        "path": "participants.tsv", **applied, "label_column": "", "group_column": "diagnosis", "ai_assistance": record,
+    })
+    assert mismatch.status_code == 422, mismatch.text
+
+
+def test_ai_provider_preview_and_network_policy(provider_file, monkeypatch):
+    import socket
+
+    from fastapi.testclient import TestClient
+
+    from fnirs_flow.ai.openai_compatible import _connect_provider
+
+    client = TestClient(app)
+    configured = _example_ai_providers()
+    assert client.post("/api/ai/provider", json=configured).status_code == 200
+    before = provider_file.read_bytes()
+    for endpoint in ("http://example.com/v1", "https://192.0.2.1/v1", "https://169.254.169.254/v1",
+                     "http://127.0.0.1/v1"):
+        candidate = {"providers": [{**configured["providers"][0], "endpoint": endpoint}]}
+        assert client.post("/api/ai/provider/preview", json=candidate).status_code == 422
+        assert client.post("/api/ai/provider", json=candidate).status_code == 422
+    monkeypatch.setenv("FNIRS_AI_ALLOW_LOOPBACK", "1")
+    candidate = {"providers": [{**configured["providers"][0], "endpoint": "http://127.0.0.1/v1"}]}
+    preview = client.post("/api/ai/provider/preview", json=candidate)
+    assert preview.status_code == 200 and preview.json()["providers"][0]["endpoint"].startswith("http://127.0.0.1/")
+    assert provider_file.read_bytes() == before
+
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *_args, **_kwargs: [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.1", 443)),
+    ])
+    with pytest.raises(OSError, match="non-public"):
+        _connect_provider(("provider.example", 443), 1)
+
+
+def test_ai_worker_saturation_preserves_core_api(provider_file, monkeypatch):
+    from threading import Barrier
+
+    from fastapi.testclient import TestClient
+
+    from fnirs_flow.ai import openai_compatible
+
+    entered = Barrier(5, timeout=8)
+    release = Event()
+
+    def slow_fixture(_selection):
+        entered.wait()
+        assert release.wait(8)
+        return {"model": "fixture", "endpoint": "https://provider.example", "latency_ms": 1}
+
+    monkeypatch.setattr(openai_compatible, "test_openai_compatible_endpoint", slow_fixture)
+    body = {"model": "fixture", "provider_id": "fixture"}
+    path = "/api/ai/test-endpoint"
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        pending = [pool.submit(TestClient(app).post, path, json=body) for _ in range(4)]
+        try:
+            entered.wait()
+            client = TestClient(app)
+            response = client.post(path, json=body)
+            assert response.status_code == 429 and response.json()["detail"]["code"] == "AI_BUSY"
+            assert client.get("/api/projects").status_code == 200
+        finally:
+            release.set()
+        assert all(request.result().status_code == 200 for request in pending)
+
+
+def test_ai_prompt_identity_and_repair_share_one_deadline(provider_file, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from fnirs_flow.ai import openai_compatible as provider
+
+    def completion(value):
+        return {"choices": [{"message": {"content": json.dumps(value)}}]}
+
+    client = TestClient(app)
+    assert client.post("/api/ai/provider", json=_example_ai_providers()).status_code == 200
+    times = iter([0, 0, 90, 91, 91])
+    monkeypatch.setattr(provider, "monotonic", lambda: next(times))
+    body = {"scenario": "task", "conditions": ["Left", "Control"],
+            "ai_settings": {"mode": "openai-compatible", "provider_id": "second", "model": "shared-model"}}
+    valid = completion({"overrides": {}, "assumptions": [], "review_items": []})
+    responses = [completion({"unexpected": 1}), valid, valid]
+    with patch.object(provider, "_request_chat_completion", side_effect=responses) as chat:
+        repaired = client.post("/api/ai/draft-flow", json=body)
+        assert repaired.status_code == 200, repaired.text
+        assert chat.call_args_list[1].kwargs["timeout"] <= 30
+        first = repaired.json()["metadata"]["ai_generation"]
+        monkeypatch.setattr(provider, "FLOW_PROMPT", provider.FLOW_PROMPT + "\nExplain one change.")
+        revised = client.post("/api/ai/draft-flow", json=body)
+        assert revised.status_code == 200, revised.text
+        second = revised.json()["metadata"]["ai_generation"]
+        assert first["prompt_id"] == second["prompt_id"]
+        assert first["prompt_sha256"] != second["prompt_sha256"]
+        assert first["generation_source"] == second["generation_source"] == "external_model"
+
+
+@pytest.mark.parametrize(("template", "name", "current", "proposed", "unit"), [
+    ("beer_lambert_law", "ppf", 6, -1, "dimensionless"),
+    ("short_channel_regression", "short_channel_threshold", 0.01, 0.5, "m"),
+    ("bad_channel_detection", "snr_threshold", 2, 15000, "power ratio"),
+])
+def test_ai_atom_advice_rejects_out_of_bounds_values(provider_file, template, name, current, proposed, unit):
+    from fastapi.testclient import TestClient
+
+    client = TestClient(app)
+    assert client.post("/api/ai/provider", json=_example_ai_providers()).status_code == 200
+    project = client.post("/api/projects", json={"name": "AI bounds"}).json()["id"]
+    advice = {"parameters": {name: proposed}, "explanation": "Fixture", "questions": []}
+    with patch("fnirs_flow.ai.openai_compatible._request_chat_completion") as chat:
+        chat.return_value = {"choices": [{"message": {"content": json.dumps(advice)}}]}
+        response = client.post(f"/api/projects/{project}/ai/atom-parameters", json={
+            "provider_id": "second", "model": "shared-model", "template_id": template,
+            "current_values": {name: current},
+        })
+        assert response.status_code == 422, response.text
+        assert json.loads(chat.call_args.kwargs["payload"]["messages"][1]["content"])["fields"][name]["unit"] == unit
 
 
 def test_ai_atom_suggestions_enforce_parameter_and_sampling_contract(provider_file):
@@ -439,17 +681,17 @@ def test_ai_atom_suggestions_enforce_parameter_and_sampling_contract(provider_fi
     with patch("fnirs_flow.ai.openai_compatible._request_chat_completion") as chat:
         chat.return_value = completion({"h_freq": 0.12})
         response = client.post(url, json=request)
-        assert response.status_code == 200, response.text
-        assert response.json()["warnings"]
+        assert response.status_code == 422, response.text
+        assert "measured sampling rate" in response.text
         assert client.get(f"/api/projects/{project['id']}").json()["revision"] == project["revision"]
         sent = chat.call_args.kwargs["payload"]["messages"]
         assert "private_backend" not in json.dumps(sent)
         assert "exactly one fnirs-flow MethodAtom" in sent[0]["content"]
-        assert client.post(url, json={**request, "sampling_rate_hz": 0.24}).status_code == 502
+        assert client.post(url, json={**request, "sampling_rate_hz": 0.24}).status_code == 422
         assert client.post(url, json={**request, "sampling_rate_hz": 2}).json()["warnings"] == []
         for invalid in ({"l_freq": 0.3}, {"data_path": "inputs"}, {"h_freq": True}, {"h_freq": -1}):
             chat.return_value = completion(invalid)
-            assert client.post(url, json=request).status_code == 502
+            assert client.post(url, json=request).status_code == 422
 
 
 def test_ai_endpoint_missing_selection_and_provider_errors(provider_file):
@@ -486,20 +728,50 @@ def test_invalid_content_length_returns_400():
     assert resp.status_code == 400
 
 
-def test_create_project():
+def test_create_project(tmp_path):
     from fastapi.testclient import TestClient
 
     client = TestClient(app)
-    resp = client.post("/api/projects", json={"name": "Test", "description": "desc", "data_root": "E:/data/study"})
+    resp = client.post("/api/projects", json={"name": "Test", "description": "desc", "data_root": str(tmp_path)})
     assert resp.status_code == 200
     data = resp.json()
     assert data["name"] == "Test"
-    assert data["data_root"] == "E:/data/study"
+    assert data["data_root"] == str(tmp_path.resolve())
     assert "id" in data
     assert data["next_request"] == {
         "action": "start_guided_task", "method": "POST", "path": f"/api/projects/{data['id']}/guided-task",
         "body": {"revision": data["revision"]}, "required_fields": ["mode"],
     }
+
+
+def test_data_root_authorization_checks_directory_and_resolved_scope(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    allowed = tmp_path / "allowed"
+    outside = tmp_path / "outside"
+    allowed.mkdir()
+    outside.mkdir()
+    escaped = allowed / "outside-link"
+    escaped.symlink_to(outside, target_is_directory=True)
+    monkeypatch.setitem(app.state._state, "settings", replace(app.state.settings, allowed_path_roots=(allowed,)))
+    client = TestClient(app)
+    for denied_root in (outside, escaped):
+        response = client.post("/api/projects", json={"name": "Outside", "data_root": str(denied_root)})
+        assert response.status_code == 403
+        assert response.json()["detail"]["code"] == "DATA_ROOT_NOT_AUTHORIZED"
+    missing = client.post("/api/projects", json={"name": "Missing", "data_root": str(allowed / "missing")})
+    assert missing.status_code == 422
+    assert client.get("/api/projects").json() == []
+    response = client.post("/api/projects", json={"name": "Allowed", "data_root": str(allowed)})
+    assert response.status_code == 200
+    project_id = response.json()["id"]
+    assert response.json()["data_root"] == str(allowed.resolve())
+    for action in ("bind-dataset", "discover-data"):
+        denied = client.post(f"/api/projects/{project_id}/{action}", params={
+            "dataset_id": "project-local-data", "data_root": str(escaped),
+        })
+        assert denied.status_code == 403
+    assert client.get("/api/local-folders", params={"path": str(escaped)}).status_code == 403
 
 
 def test_create_project_receipt_omits_guided_action_when_disabled(monkeypatch):
@@ -600,19 +872,87 @@ def test_list_project_data_folders_returns_relative_paths(tmp_path):
     assert child_response.json()["folders"][0]["path"] == "raw/study-a"
 
 
-def test_list_local_folders_returns_server_paths(tmp_path):
+def test_data_workspace_reopens_saved_revision_before_flow_compile(tmp_path):
+    from fastapi.testclient import TestClient
+
+    root = tmp_path / "project-data"
+    recordings = root / "study-a" / "sub-01" / "nirs"
+    recordings.mkdir(parents=True)
+    (recordings / "sub-01_task-rest_nirs.snirf").write_bytes(b"snirf")
+    (root / "study-a" / "participants.tsv").write_text("participant_id\nsub-01\n", encoding="utf-8")
+    (root / "metadata").mkdir()
+    (root / "metadata" / "cohort.csv").write_text(
+        "sid,keep,cohort,other\nsub-01,1,Control,Test\n", encoding="utf-8"
+    )
+    client = TestClient(app)
+    created = client.post("/api/projects", json={"name": "Data workspace reopen", "data_root": str(root)}).json()
+    project = f"/api/projects/{created['id']}"
+    response = client.post(
+        f"{project}/discover-data", params={"dataset_id": "project-local-data", "data_path": "study-a"}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["participant_table_paths"] == ["study-a/participants.tsv"]
+    initial = client.get(f"{project}/data-workspace").json()
+    assert initial["discovery"]["dataset_path"] == "study-a"
+    assert initial["participant_table"] is None
+
+    settings = {"path": "metadata/cohort.csv", "id_column": "sid", "include_column": "keep", "group_column": "cohort"}
+    imported = client.post(f"{project}/participant-table", json=settings)
+    assert imported.status_code == 200, imported.text
+    saved_revision = client.get(project).json()["revision"]
+    assert not client.get(f"{project}/status").json()["compiled"]
+    assert not client.get(f"{project}/status").json()["data_discovered"]
+    opened = client.get(f"{project}/data-workspace").json()
+    assert opened["participant_table"] == imported.json()
+    assert opened["participant_table"]["table_path"] == settings["path"]
+    assert opened["participant_table"]["validation_report"]["join_preview"]["matched_subjects"] == ["sub-01"]
+    assert client.get(project).json()["revision"] == saved_revision
+
+    second_recordings = root / "study-b" / "sub-02" / "nirs"
+    second_recordings.mkdir(parents=True)
+    (second_recordings / "sub-02_task-rest_nirs.snirf").write_bytes(b"snirf")
+    second = client.post(
+        f"{project}/discover-data", params={"dataset_id": "project-local-data", "data_path": "study-b"}
+    )
+    assert second.status_code == 200, second.text
+    assert client.get(f"{project}/data-workspace").json()["participant_table"] is None
+    newer = client.post(f"{project}/participant-table", json={**settings, "group_column": "other"})
+    assert newer.status_code == 200, newer.text
+    assert (
+        client.get(f"{project}/data-workspace").json()["participant_table"]["column_role_map"]["group_column"]
+        == "other"
+    )
+    restored = client.post(f"{project}/bundle/restore/{saved_revision}",
+                           params={"base_revision": client.get(project).json()["revision"]})
+    assert restored.status_code == 200, restored.text
+    assert client.get(f"{project}/data-workspace").json() == opened
+    assert client.get(f"{project}/raw-recordings").json() == ["sub-01/nirs/sub-01_task-rest_nirs.snirf"]
+
+    initialized = client.post(f"{project}/history/initialize")
+    assert initialized.status_code == 200, initialized.text
+    branch = client.post(f"{project}/history/branches", json={"name": "workspace-check"})
+    assert branch.status_code == 200, branch.text
+    checked_out = client.post(f"{project}/history/checkout", json={"target": "workspace-check"})
+    assert checked_out.status_code == 200, checked_out.text
+    assert client.get(f"{project}/data-workspace").json() == opened
+
+
+def test_list_local_folders_returns_server_paths(tmp_path, monkeypatch):
     from dataclasses import replace
+
     from fastapi.testclient import TestClient
 
     child = tmp_path / "BIDS-NIRS-Tapping-master"
     child.mkdir()
 
     client = TestClient(app)
-    with patch.object(app.state, "settings", replace(app.state.settings, allowed_path_roots=(child,))):
+    with monkeypatch.context() as scoped:
+        scoped.setitem(app.state._state, "settings", replace(app.state.settings, allowed_path_roots=(child.resolve(),)))
         roots = client.get("/api/local-folders").json()["folders"]
         assert roots[0]["path"] == str(child.resolve())
         response = client.get("/api/local-folders", params={"path": str(tmp_path)})
-
+        assert response.status_code == 403
+    response = client.get("/api/local-folders", params={"path": str(tmp_path)})
     assert response.status_code == 200
     body = response.json()
     assert body["current"] == str(tmp_path.resolve())
@@ -987,7 +1327,11 @@ def test_project_bundle_status_and_restore():
     assert status.json()["revision"] == 3
     assert status.json()["package_path"].endswith(".fnirsflow")
 
-    restored = client.post(f"/api/projects/{project_id}/bundle/restore/2")
+    endpoint = f"/api/projects/{project_id}/bundle/restore/2"
+    assert client.post(endpoint).status_code == 422
+    assert client.post(endpoint, params={"base_revision": 2}).status_code == 409
+    assert client.get(f"/api/projects/{project_id}/flow").json()["flow_id"] == "v2"
+    restored = client.post(endpoint, params={"base_revision": 3})
     assert restored.status_code == 200
     assert restored.json()["revision"] == 4
     assert client.get(f"/api/projects/{project_id}/flow").json()["flow_id"] == "v1"
@@ -1013,7 +1357,8 @@ def test_bundle_revision_labels_survive_save_restore_and_restart(tmp_path, monke
     assert client.get(f"/api/projects/{project_id}").json()["revision"] == 1
 
     _put_flow(client, f"/api/projects/{project_id}/flow", json={"flow": {"flow_id": "v2", "nodes": [], "edges": []}})
-    assert client.post(f"/api/projects/{project_id}/bundle/restore/1").json()["revision"] == 3
+    restored = client.post(f"/api/projects/{project_id}/bundle/restore/1", params={"base_revision": 2})
+    assert restored.json()["revision"] == 3
     monkeypatch.setattr(api_module, "_store", ProjectStore(tmp_path))
     versions = client.get(history).json()
     assert [(entry["revision"], entry["label"]) for entry in versions] == [(3, None), (2, None), (1, label)]
@@ -1031,6 +1376,8 @@ def test_project_creation_key_reuses_the_saved_project_after_restart(tmp_path, m
     endpoint = "/api/projects/creation/receipt"
     headers = {"Idempotency-Key": "create-project-key-01"}
     payload = {"name": "Public fixture", "data_root": str(tmp_path / "dataset")}
+    (tmp_path / "dataset").mkdir()
+    (tmp_path / "other").mkdir()
     missing = client.get(endpoint, headers=headers)
     assert missing.status_code == 404
     assert missing.json()["detail"]["code"] == "PROJECT_CREATION_NOT_FOUND"
@@ -1170,12 +1517,53 @@ def test_validate_invalid_flow():
 
     # Set an invalid flow
     invalid_flow = {"flow_id": "f1", "nodes": [{"id": "n1"}], "edges": [{"source": "n1", "target": "n2"}]}
-    _put_flow(client, f"/api/projects/{pid}/flow", json={"flow": invalid_flow})
+    project = f"/api/projects/{pid}"
+    saved = _put_flow(client, f"{project}/flow", json={"flow": invalid_flow})
+    assert saved.status_code == 200
+    version = saved.json()["flow_version"]
 
-    resp = client.post(f"/api/projects/{pid}/validate")
+    resp = client.post(f"{project}/validate")
     assert resp.status_code == 200
     data = resp.json()
     assert "errors" in data
+    assert not data["is_valid"]
+    revision = client.get(project).json()["revision"]
+    assert client.get(f"{project}/validate").json() == {"flow_version": version, "result": data}
+    assert client.get(project).json()["revision"] == revision
+
+    updated = _put_flow(client, f"{project}/flow", json={"flow": {**invalid_flow, "edges": []}})
+    assert updated.status_code == 200
+    assert client.get(f"{project}/validate").json() == {
+        "flow_version": updated.json()["flow_version"],
+        "result": None,
+    }
+
+
+def test_validation_preview_is_read_only_and_save_records_the_current_report(minimal_flow_dict):
+    from fastapi.testclient import TestClient
+
+    client = TestClient(app)
+    project_id = client.post("/api/projects", json={"name": "Live Checks"}).json()["id"]
+    project = f"/api/projects/{project_id}"
+    invalid = {**minimal_flow_dict, "edges": []}
+    saved = _put_flow(client, f"{project}/flow", json={"flow": invalid})
+    assert saved.status_code == 200
+    revision = client.get(project).json()["revision"]
+    before = client.get(f"{project}/validate").json()
+    preview = client.post(f"{project}/validate-preview", json={"flow": minimal_flow_dict, "update_validation": True})
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["is_valid"]
+    assert client.get(f"{project}/validate").json() == before
+    assert client.get(f"{project}/flow").json()["edges"] == []
+    assert client.get(project).json()["revision"] == revision
+
+    saved = _put_flow(client, f"{project}/flow", json={"flow": minimal_flow_dict, "update_validation": True})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["validation"] == preview.json()
+    assert client.get(f"{project}/validate").json() == {
+        "flow_version": saved.json()["flow_version"], "result": preview.json(),
+    }
+    assert client.get(project).json()["revision"] == revision + 1
 
 
 def test_backend_diagnostics():
@@ -1299,6 +1687,12 @@ def test_atom_templates():
     assert bandpass["operation_contract"]["execution_scope"] == "run"
     bids_import = next(template for template in templates if template["id"] == "bids_import")
     assert bids_import["parameter_specs"]["bids_dir"]["control"] == "path"
+    assert bids_import["parameter_specs"]["bids_dir"].get("required") is not False
+    reader = next(template for template in templates if template["id"] == "omm_reader")
+    assert reader["parameter_specs"]["inf_path"]["required"] is False
+    assert reader["parameter_specs"]["path"].get("required") is not False
+    channels = next(template for template in templates if template["id"] == "select_channels")
+    assert channels["parameter_specs"]["include_channels"]["required"] is False
 
 
 def test_atom_registry_status_exposes_local_composition_state():
@@ -1415,13 +1809,15 @@ def test_participant_table_api_rejects_path_outside_allowed_roots(tmp_path):
     assert "project-relative" in resp.json()["detail"]["message"]
 
 
-def test_participant_table_api_accepts_project_relative_path(tmp_path):
+@pytest.mark.parametrize(("suffix", "delimiter"), [("tsv", "\t"), ("csv", ",")])
+def test_participant_table_api_accepts_project_relative_path(tmp_path, suffix, delimiter):
     from fastapi.testclient import TestClient
 
     project_root = tmp_path / "project-data"
     project_root.mkdir()
-    (project_root / "participants.tsv").write_text(
-        "participant_id\tinclude\tgroup\nsub-01\t1\tcontrol\n",
+    path = f"participants.{suffix}"
+    (project_root / path).write_text(
+        f"participant_id{delimiter}include{delimiter}group\nsub-01{delimiter}1{delimiter}control\n",
         encoding="utf-8",
     )
 
@@ -1432,11 +1828,33 @@ def test_participant_table_api_accepts_project_relative_path(tmp_path):
     ).json()["id"]
     resp = client.post(
         f"/api/projects/{pid}/participant-table",
-        json={"path": "participants.tsv", "id_column": "participant_id"},
+        json={"path": path, "id_column": "participant_id"},
     )
 
     assert resp.status_code == 200
     assert resp.json()["rows"] == 1
+
+
+def test_raw_timeline_only_reads_snirf_in_the_project_discovery(tmp_path):
+    from fastapi.testclient import TestClient
+
+    client = TestClient(app)
+    dataset = tmp_path / "raw-data"
+    nirs = dataset / "sub-01" / "nirs"
+    nirs.mkdir(parents=True)
+    recording = nirs / "sub-01_task-test_nirs.snirf"
+    recording.touch()
+    outside = tmp_path / "other.snirf"
+    outside.touch()
+    (nirs / "sub-01_task-other_nirs.snirf").symlink_to(outside)
+    project = client.post("/api/projects", json={"name": "Raw inspection", "data_root": str(dataset)}).json()
+    scope = f"/api/projects/{project['id']}"
+    assert client.post(f"{scope}/discover-data", params={"dataset_id": "project-local-data"}).status_code == 200
+    relative = recording.relative_to(dataset).as_posix()
+    assert relative in client.get(f"{scope}/raw-recordings").json()
+    route = f"{scope}/raw-recordings/timeline"
+    for path in (str(recording), "../other.snirf", "sub-01/nirs/sub-01_task-other_nirs.snirf"):
+        assert client.get(route, params={"recording": path}).status_code == 404
 
 
 def test_flow_api_rejects_absolute_import_atom_path():
@@ -1599,7 +2017,7 @@ class TestAIDraftWorkflow:
         required = draft["metadata"]["ai_generation"]["requires_user_confirmation"]
         resp = client.post(
             f"/api/projects/{pid}/ai/confirm-draft",
-            json={"confirmed_parameters": required, "confirmed_by": "reviewer@example.org"},
+            json={"draft_id": draft["flow_id"], "confirmed_parameters": required, "confirmed_by": "Reviewer"},
         )
 
         assert resp.status_code == 200
@@ -1607,28 +2025,37 @@ class TestAIDraftWorkflow:
         flow = client.get(f"/api/projects/{pid}/flow").json()
         ai = flow["metadata"]["ai_generation"]
         assert ai["confirmed_parameters"] == required
-        assert ai["confirmed_by"] == "reviewer@example.org"
+        assert ai["confirmed_by"] == "Reviewer"
         assert ai["confirmed_at"]
-        assert ai["not_used_for_execution"] is False
+        assert len(ai["confirmed_flow_sha256"]) == 64
+        assert ai["not_used_for_execution"] is True
+        assert resp.json()["flow"]["flow_id"] == flow["flow_id"]
 
-    def test_reviewed_confirmation_rejects_missing_items(self):
+    @pytest.mark.parametrize(
+        ("items", "code"),
+        [("missing", "AI_CONFIRMATIONS_INCOMPLETE"), ("unexpected", "AI_CONFIRMATIONS_UNEXPECTED")],
+    )
+    def test_reviewed_confirmation_requires_exact_items(self, items, code):
         from fastapi.testclient import TestClient
 
         client = TestClient(app)
         resp = client.post("/api/projects", json={"name": "Incomplete Review Test"})
         pid = resp.json()["id"]
         client.post(f"/api/projects/{pid}/ai/draft-flow", json={"scenario": "task"})
+        draft = client.get(f"/api/projects/{pid}/ai/draft").json()["draft"]
+        required = draft["metadata"]["ai_generation"]["requires_user_confirmation"]
+        submitted = [] if items == "missing" else required + ["unlisted item"]
 
         resp = client.post(
             f"/api/projects/{pid}/ai/confirm-draft",
-            json={"confirmed_parameters": [], "confirmed_by": "reviewer@example.org"},
+            json={"draft_id": draft["flow_id"], "confirmed_parameters": submitted, "confirmed_by": "Reviewer"},
         )
 
         assert resp.status_code == 422
-        assert resp.json()["detail"]["code"] == "AI_CONFIRMATIONS_INCOMPLETE"
+        assert resp.json()["detail"]["code"] == code
         assert client.get(f"/api/projects/{pid}/ai/draft").status_code == 200
 
-    def test_confirmation_reads_latest_draft_from_other_worker(self, tmp_path):
+    def test_confirmation_cannot_apply_a_replacement_draft_from_another_worker(self, tmp_path):
         from fastapi.testclient import TestClient
 
         import fnirs_flow.api.app as api_module
@@ -1643,17 +2070,173 @@ class TestAIDraftWorkflow:
         latest = generate_draft_flow("task")
         latest["flow_id"] = "latest"
         latest["metadata"]["ai_generation"]["requires_user_confirmation"] = ["dataset"]
+        del latest["metadata"]["ai_generation"]["parameter_review_items"]
         ProjectStore(tmp_path).save_draft(project_id, latest)
 
-        rejected = client.post(f"{url}/confirm-draft", json={"confirmed_by": "reviewer@example.org"})
-        assert rejected.status_code == 422
-        assert rejected.json()["detail"]["code"] == "AI_CONFIRMATIONS_INCOMPLETE"
+        review = {"confirmed_by": "reviewer@example.org", "confirmed_parameters": ["dataset"]}
+        for body in (review, {**review, "draft_id": ""}):
+            rejected = client.post(f"{url}/confirm-draft", json=body)
+            assert rejected.status_code == 422
+        rejected = client.post(f"{url}/confirm-draft", json={**review, "draft_id": "first"})
+        assert rejected.status_code == 409
+        assert rejected.json()["detail"]["code"] == "AI_DRAFT_STALE"
         assert client.get(f"{url}/draft").json()["draft"]["flow_id"] == "latest"
+        latest = client.get(f"{url}/draft").json()["draft"]
+        required = latest["metadata"]["ai_generation"]["requires_user_confirmation"]
+        assert "Confirm n_beer_lambert_law.ppf = 6.0" in required
+        assert client.post(f"{url}/confirm-draft", json={**review, "draft_id": "latest"}).status_code == 422
         confirmed = client.post(f"{url}/confirm-draft", json={
-            "confirmed_by": "reviewer@example.org", "confirmed_parameters": ["dataset"],
+            **review, "draft_id": "latest", "confirmed_parameters": required,
         })
+        assert confirmed.status_code == 200, confirmed.text
         assert confirmed.json()["flow_id"] == "latest"
-        assert confirmed.json()["confirmed_count"] == 1
+        assert confirmed.json()["confirmed_count"] == len(required)
+
+    @pytest.mark.parametrize("intervening_write", ["replace_draft", "discard_new_draft", "edit_flow"])
+    def test_slow_generation_cannot_overwrite_a_newer_project_revision(self, monkeypatch, intervening_write):
+        from fastapi.testclient import TestClient
+
+        from fnirs_flow.api.routers import ai
+
+        started = Event()
+        release = Event()
+        generation_inputs = ai._draft_generation_inputs
+
+        def delay_first_request(body, settings):
+            if body["study_name"] == "Slow draft":
+                started.set()
+                assert release.wait(10)
+            return generation_inputs(body, settings)
+
+        monkeypatch.setattr(ai, "_draft_generation_inputs", delay_first_request)
+        client = TestClient(app)
+        project_id = client.post("/api/projects", json={"name": "Concurrent review"}).json()["id"]
+        url = f"/api/projects/{project_id}"
+        generation_url = f"{url}/ai/draft-flow"
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            older = executor.submit(
+                TestClient(app).post, generation_url, json={"scenario": "task", "study_name": "Slow draft"},
+            )
+            try:
+                assert started.wait(10)
+                if intervening_write == "edit_flow":
+                    assert _put_flow(client, f"{url}/flow", json={"flow": {"flow_id": "edited"}}).status_code == 200
+                else:
+                    newer = client.post(generation_url, json={"scenario": "task", "study_name": "Fast draft"})
+                    assert newer.status_code == 200, newer.text
+                    newest_id = newer.json()["flow_id"]
+                    if intervening_write == "discard_new_draft":
+                        assert client.delete(f"{url}/ai/draft", params={"draft_id": newest_id}).status_code == 200
+            finally:
+                release.set()
+            rejected = older.result(timeout=10)
+
+        assert rejected.status_code == 409, rejected.text
+        assert rejected.json()["detail"]["code"] == "AI_DRAFT_STALE"
+        pending = client.get(f"{url}/ai/draft")
+        if intervening_write == "replace_draft":
+            assert pending.json()["draft"]["flow_id"] == newest_id
+        else:
+            assert pending.status_code == 404
+
+    def test_confirmed_parameters_block_compile_after_edit_and_can_be_reviewed_again(self, tmp_path):
+        from fastapi.testclient import TestClient
+
+        client = TestClient(app)
+        project_id = client.post("/api/projects", json={"name": "Review parameter values"}).json()["id"]
+        url = f"/api/projects/{project_id}"
+        generation = client.post(f"{url}/ai/draft-flow", json={"scenario": "task"})
+        assert generation.status_code == 200, generation.text
+        ai_generation = generation.json()["ai_generation"]
+        body = {
+            "draft_id": generation.json()["flow_id"],
+            "confirmed_parameters": ai_generation["requires_user_confirmation"],
+            "confirmed_by": "Reviewer",
+        }
+        assert client.post(f"{url}/ai/confirm-draft", json=body).status_code == 200
+
+        flow = client.get(f"{url}/flow").json()
+        approval = flow["metadata"]["ai_generation"]
+        fingerprint = approval["confirmed_flow_sha256"]
+        atom = next(atom for atom in flow["flow_atoms"] if atom["id"] == "n_filtering")
+        atom["position"] = {"x": 424, "y": 129}
+        flow["metadata"]["checklist"] = {
+            "scenario_id": "task_glm", "updated_at": "2026-12-11T10:22:41Z", "recommendation_source": "flow_atoms",
+        }
+        mbll = next(atom for atom in flow["flow_atoms"] if atom["id"] == "n_beer_lambert_law")
+        # JavaScript encodes an integral float such as 6.0 as 6 on a no-op save.
+        mbll["config"]["ppf"] = int(mbll["config"]["ppf"])
+        defaults = mbll["template_snapshot"]["default_config"]
+        defaults["ppf"] = int(defaults["ppf"])
+        assert _put_flow(client, f"{url}/flow", json={"flow": flow}).status_code == 200
+        assert client.post(f"{url}/validate").json()["is_valid"]
+        assert client.post(f"{url}/compile").status_code == 200
+        record = ProjectStore(tmp_path).read_output_json(
+            project_id, Path("compiled/parameter_confirmation_record.json"),
+        )
+        assert record["confirmed_flow_sha256"] == fingerprint
+
+        atom["config"]["h_freq"] = 0.12
+        mbll["config"]["ppf"] = 5.5
+        del flow["metadata"]["ai_generation"]
+        assert _put_flow(client, f"{url}/flow", json={"flow": flow}).status_code == 200
+        saved = client.get(f"{url}/flow")
+        assert saved.json()["metadata"]["ai_generation"]["confirmed_flow_sha256"] == fingerprint
+        validation = client.post(f"{url}/validate").json()
+        assert not validation["is_valid"]
+        assert "AI_CONFIRMATION_STALE" in {risk["code"] for risk in validation["risks"]}
+        blocked = client.post(f"{url}/compile")
+        assert blocked.status_code == 422, blocked.text
+        assert "recorded AI draft approval" in blocked.json()["detail"]["message"]
+
+        stale = client.post(f"{url}/ai/review-saved-flow", headers={"If-Match": '"old"'})
+        assert stale.status_code == 409
+        rereview = client.post(f"{url}/ai/review-saved-flow", headers={"If-Match": saved.headers["etag"]})
+        assert rereview.status_code == 200, rereview.text
+        new_id = rereview.json()["flow_id"]
+        assert new_id != flow["flow_id"]
+        candidate = client.get(f"{url}/ai/draft").json()["draft"]
+        assert candidate["metadata"]["ai_generation"]["confirmed_parameters"] == []
+        assert next(atom for atom in candidate["flow_atoms"] if atom["id"] == "n_filtering")["config"]["h_freq"] == 0.12
+        assert client.post(f"{url}/ai/confirm-draft", json=body).status_code == 409
+        required = candidate["metadata"]["ai_generation"]["requires_user_confirmation"]
+        assert "Confirm n_beer_lambert_law.ppf = 5.5" in required
+        assert not any("ppf = 6" in item for item in required)
+        assert client.post(f"{url}/ai/confirm-draft", json={
+            **body, "draft_id": new_id, "confirmed_parameters": required,
+        }).status_code == 200
+        new_approval = client.get(f"{url}/flow").json()["metadata"]["ai_generation"]
+        assert new_approval["confirmed_flow_sha256"] != fingerprint
+        assert client.post(f"{url}/compile").status_code == 200
+
+    def test_draft_validation_and_confirmation_both_block_non_ai_fatal_risks(self, tmp_path):
+        from fastapi.testclient import TestClient
+
+        from fnirs_flow.ai.draft_generator import generate_draft_flow
+
+        client = TestClient(app)
+        project_id = client.post("/api/projects", json={"name": "Risky candidate"}).json()["id"]
+        url = f"/api/projects/{project_id}/ai"
+        draft = generate_draft_flow("task")
+        edge = draft["edges"][0]
+        atoms = {atom["id"]: atom for atom in draft["flow_atoms"]}
+        atoms[edge["source"]]["backend_binding"] = {"backend_id": "mne"}
+        atoms[edge["target"]]["backend_binding"] = {"backend_id": "homer3"}
+        assert ProjectStore(tmp_path).save_draft(project_id, draft)
+        validated = client.post(f"{url}/validate-draft").json()
+        assert not validated["valid"]
+        assert not validated["errors"]
+        assert any(risk["severity"] == "fatal" and risk["code"] == "BACKEND_BRIDGE_REQUIRED"
+                   for risk in validated["risks"])
+        rejected = client.post(f"{url}/confirm-draft", json={
+            "draft_id": draft["flow_id"],
+            "confirmed_parameters": draft["metadata"]["ai_generation"]["requires_user_confirmation"],
+            "confirmed_by": "Reviewer",
+        })
+        assert rejected.status_code == 422, rejected.text
+        assert rejected.json()["detail"]["code"] == "AI_DRAFT_INVALID"
+        assert client.get(f"{url}/draft").json()["draft"] == draft
 
     def test_discard_draft_removes_draft(self):
         from fastapi.testclient import TestClient
@@ -1662,15 +2245,37 @@ class TestAIDraftWorkflow:
         resp = client.post("/api/projects", json={"name": "Discard Test"})
         pid = resp.json()["id"]
 
-        # Generate and discard draft
-        client.post(f"/api/projects/{pid}/ai/draft-flow", json={"scenario": "task"})
-        resp = client.delete(f"/api/projects/{pid}/ai/draft")
+        receipt = client.post(f"/api/projects/{pid}/ai/draft-flow", json={"scenario": "task"})
+        assert receipt.status_code == 200
+        draft_id = receipt.json()["flow_id"]
+        url = f"/api/projects/{pid}/ai/draft"
+
+        assert client.delete(url).status_code == 422
+        assert client.get(url).json()["draft"]["flow_id"] == draft_id
+        resp = client.delete(url, params={"draft_id": draft_id})
         assert resp.status_code == 200
         assert resp.json()["status"] == "draft_discarded"
+        assert client.get(url).status_code == 404
 
-        # No draft should exist
-        resp = client.get(f"/api/projects/{pid}/ai/draft")
-        assert resp.status_code == 404
+    def test_discard_draft_rejects_a_newer_candidate_from_another_worker(self, tmp_path):
+        from fastapi.testclient import TestClient
+
+        from fnirs_flow.ai.draft_generator import generate_draft_flow
+
+        client = TestClient(app)
+        pid = client.post("/api/projects", json={"name": "Stale Discard"}).json()["id"]
+        url = f"/api/projects/{pid}/ai/draft"
+        first = client.post(f"{url}-flow", json={"scenario": "task"})
+        assert first.status_code == 200
+        old_id = client.get(url).json()["draft"]["flow_id"]
+
+        latest = generate_draft_flow("task")
+        assert ProjectStore(tmp_path).save_draft(pid, latest)
+        conflict = client.delete(url, params={"draft_id": old_id})
+
+        assert conflict.status_code == 409
+        assert conflict.json()["detail"]["code"] == "AI_DRAFT_STALE"
+        assert client.get(url).json()["draft"]["flow_id"] == latest["flow_id"]
 
     def test_get_draft_returns_pending(self):
         from fastapi.testclient import TestClient
@@ -1698,7 +2303,7 @@ class TestAIDraftWorkflow:
         resp = client.post("/api/projects", json={"name": "No Draft Test"})
         pid = resp.json()["id"]
 
-        resp = client.post(f"/api/projects/{pid}/ai/confirm-draft")
+        resp = client.post(f"/api/projects/{pid}/ai/confirm-draft", json={"draft_id": "missing"})
         assert resp.status_code == 404
 
     def test_validate_draft_returns_risks_and_readiness(self):

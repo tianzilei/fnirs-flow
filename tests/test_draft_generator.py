@@ -40,6 +40,15 @@ class TestDraftGenerator:
     def test_required_atoms_connect_only_compatible_ports(self):
         flow = generate_draft_flow("task")
         nodes = {node["id"]: node for node in flow["flow_atoms"]}
+        assert len(nodes["n_first_level_glm"]["evidence_refs"]) == 23
+        assert {
+            edge["target_handle"]
+            for edge in flow["edges"] if edge["target"] == "n_first_level_glm"
+        } == {"haemoglobin", "design_matrix"}
+        assert any(
+            edge["source"] == "n_first_level_glm" and edge["source_handle"] == "glm_results"
+            for edge in flow["edges"]
+        )
         assert flow["edges"]
         for edge in flow["edges"]:
             source_ports = {
@@ -94,11 +103,13 @@ class TestDraftGenerator:
 
     def test_high_impact_atoms_marked_for_review(self):
         flow = generate_draft_flow("task")
-        high_impact = {"motion_correction", "filtering", "design_matrix", "first_level_glm", "contrast"}
-        for atom in flow["flow_atoms"]:
-            if atom["atom_type"] in high_impact:
-                assert atom.get("requires_review")
-                assert atom["readiness_status"] == "needs_attention"
+        atoms = {atom["id"]: atom for atom in flow["flow_atoms"]}
+        for atom_id in (
+            "n_motion_correction", "n_filtering", "n_design_matrix", "n_first_level_glm", "n_contrast",
+            "n_bad_channel_detection", "n_beer_lambert_law", "n_short_channel_regression",
+        ):
+            assert "requires_review" not in atoms[atom_id]
+            assert atoms[atom_id]["readiness_status"] == "needs_attention"
 
     def test_assumptions_include_format_and_conditions(self):
         flow = generate_draft_flow("task", data_format="bids-snirf", conditions=["left", "right"])
@@ -112,12 +123,53 @@ class TestDraftGenerator:
         assert len(confirmations) > 0
         assert any("motion_correction" in c for c in confirmations)
         assert any("filtering" in c for c in confirmations)
+        assert set(confirmations) >= {
+            "Confirm n_bad_channel_detection.sci_threshold = 0.8",
+            "Confirm n_bad_channel_detection.cv_threshold = 0.15",
+            "Confirm n_bad_channel_detection.snr_threshold = 2.0",
+            "Confirm n_beer_lambert_law.ppf = 6.0",
+            "Confirm n_short_channel_regression.short_channel_threshold = 0.01 m",
+            'Confirm n_short_channel_regression.method = "joint_ols"',
+            "Confirm n_short_channel_regression.require_short_channels = false",
+        }
+
+    def test_legacy_project_approval_without_parameter_reviews_requires_renewal(self):
+        from fnirs_flow.flow.serialization import load_canonical_flow
+
+        flow = generate_draft_flow("task")
+        ai = flow["metadata"]["ai_generation"]
+        ai.pop("parameter_review_items")
+        ai.update(
+            base_flow_version="legacy",
+            requires_user_confirmation=["General review"],
+            confirmed_parameters=["General review"],
+            confirmed_by="Reviewer",
+            confirmed_at="2026-12-11T10:00:00Z",
+            not_used_for_execution=False,
+        )
+        ai["confirmed_flow_sha256"] = load_canonical_flow(flow).ai_confirmation_digest()
+        assert any(risk.code == "AI_CONFIRMATION_STALE" for risk in validate_flow(flow).risks)
+
+    @pytest.mark.parametrize(("atom_id", "parameters"), [
+        ("n_bad_channel_detection", {"snr_threshold": -1}),
+        ("n_beer_lambert_law", {"ppf": -1}),
+        ("n_beer_lambert_law", {"ppf": [6.0, 0.0]}),
+        ("n_short_channel_regression", {"short_channel_threshold": 1.0}),
+    ])
+    def test_invalid_high_impact_parameters_fail_flow_validation(self, atom_id, parameters):
+        flow = generate_draft_flow("task")
+        atom = next(atom for atom in flow["flow_atoms"] if atom["id"] == atom_id)
+        atom["config"].update(parameters)
+        report = validate_flow(flow)
+        assert not report.is_valid
+        assert any(next(iter(parameters)) in error for error in report.errors)
 
     def test_metadata_ai_generation_block(self):
         flow = generate_draft_flow("task", model_name="test-model")
         ai = flow["metadata"]["ai_generation"]
-        assert ai["generated_by"] == "generative_ai"
-        assert ai["model"] == "test-model"
+        assert ai["generated_by"] == "template_based"
+        assert ai["generation_source"] == "template"
+        assert ai["model"] == "template_based"
         assert ai["created_at"]  # non-empty
         assert ai["not_used_for_execution"]
 
@@ -144,4 +196,4 @@ class TestDraftGenerator:
     def test_study_name_in_flow(self):
         flow = generate_draft_flow("task", study_name="My Study")
         assert flow["name"] == "My Study"
-        assert "ai-generated" in flow["metadata"]["tags"]
+        assert "template-draft" in flow["metadata"]["tags"]

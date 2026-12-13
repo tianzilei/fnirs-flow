@@ -8,9 +8,44 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from fnirs_flow.application.guided_writes import save_guided_write_receipt
-from fnirs_flow.application.models import DiscoverResult
+from fnirs_flow.application.models import DataWorkspaceState, DiscoverResult, ParticipantTableImportResult
+from fnirs_flow.data.participant_tables import PARTICIPANT_FILES
+from fnirs_flow.domain.ai_models import AIAcceptedAdvice
+from fnirs_flow.domain.project_flow import DATA_WORKSPACE_FILE
 from fnirs_flow.infrastructure.portability import normalize_project_relative_path
 from fnirs_flow.infrastructure.project_store import ProjectStore
+
+
+def _write_workspace_settings(compiled_dir: Path, settings: dict[str, Any]) -> None:
+    (compiled_dir / DATA_WORKSPACE_FILE).write_text(json.dumps(settings, indent=2), encoding="utf-8")
+
+
+def _dataset_path(data_root: str, dataset_root: str | Path | None) -> str | None:
+    if data_root and dataset_root:
+        root = Path(data_root).resolve()
+        dataset = Path(dataset_root).resolve()
+        if dataset.is_relative_to(root):
+            return dataset.relative_to(root).as_posix() if dataset != root else ""
+    return None
+
+
+def _discovery_summary(
+    manifest: dict[str, Any], local_root: str, dataset_path: str | None,
+) -> DiscoverResult:
+    tables = manifest.get("metadata_tables") or []
+    return DiscoverResult(
+        dataset_id=str(manifest.get("dataset_id", "")),
+        files=len(manifest.get("files") or []),
+        runs=len(manifest.get("subject_session_runs") or []),
+        local_root=local_root,
+        dataset_path=dataset_path,
+        source_url=str((manifest.get("source") or {}).get("url", "")),
+        metadata_tables=len(tables),
+        participant_table_paths=[
+            (PurePosixPath(dataset_path or "") / table["path"]).as_posix()
+            for table in tables if table.get("table_kind", "participant") == "participant" and table.get("path")
+        ],
+    )
 
 
 def discover_dataset_to_workspace(
@@ -77,7 +112,7 @@ def discover_project_data(
     """Discover a dataset for a project."""
 
     if dataset_id == "vendor-processed-hb":
-        from fnirs_flow.data.frozen_manifest import discover_frozen_processed_hb
+        from fnirs_flow.data.processed_hb_staging import stage_processed_hb_inputs
         from fnirs_flow.execution.processed_hb_pipeline import dry_run_processed_hb
 
         with store.write_transaction(project_id, "discover_processed_hb", base_revision=base_revision) as tx:
@@ -90,38 +125,21 @@ def discover_project_data(
                 root = Path(root_value)
             else:
                 raise ValueError("Vendor processed-Hb discovery requires the project data folder or dataset folder")
-            required = (
-                "fnirs_signal_provenance.csv",
-                "analysis_population_manifest.csv",
-                "fnirs_events.tsv",
-                "contrast_matrix.csv",
-            )
-            missing = [name for name in required if not (root / name).is_file()]
-            if missing:
-                raise ValueError(f"Missing frozen processed-Hb inputs: {missing}")
-            processed_manifest = discover_frozen_processed_hb(
-                root / required[0],
-                root / required[1],
-                runtime_root=root,
-                events_uri=str(root / required[2]),
-                contrast_matrix_uri=str(root / required[3]),
-            )
-            manifest_payload = processed_manifest.model_dump(mode="json")
-            manifest_payload["dataset_id"] = dataset_id
             compiled_dir = tx.output_dir / "compiled"
-            compiled_dir.mkdir(parents=True, exist_ok=True)
-            (compiled_dir / "data_manifest.json").write_text(json.dumps(manifest_payload, indent=2), encoding="utf-8")
-            from importlib.resources import files
-
-            preset = files("fnirs_flow.resources.presets").joinpath("vendor_processed_hb_v1.json")
-            (compiled_dir / "processed_hb_preset.json").write_text(preset.read_text(encoding="utf-8"), encoding="utf-8")
-            store.bind_dataset(dataset_id, root, project_id=project_id)
+            processed_manifest = stage_processed_hb_inputs(root, compiled_dir)
+            binding_key = store.bind_dataset(dataset_id, root, project_id=project_id, for_discovery=True)
             preview = dry_run_processed_hb(compiled_dir, data_root=root)
+            selected_path = _dataset_path(store.get_project_data_root(project_id), root)
+            _write_workspace_settings(compiled_dir, {
+                "dataset_id": dataset_id, "dataset_path": selected_path,
+                "binding_key": binding_key, "participant_table": None,
+            })
             result = DiscoverResult(
                 dataset_id=dataset_id,
                 files=sum(record["discovery_status"] == "available" for record in preview["records"]),
                 runs=len(processed_manifest.runs),
                 local_root=str(root),
+                dataset_path=selected_path,
                 metadata_tables=4,
                 processed_hb=preview,
             )
@@ -146,18 +164,23 @@ def discover_project_data(
         else:
             root_value = data_root or store.get_project_data_root(project_id) or None
             effective_data_root = Path(root_value) if root_value is not None else None
+        compiled_dir = outdir / "compiled"
+        for name in PARTICIPANT_FILES:
+            (compiled_dir / name).unlink(missing_ok=True)
         discovered_manifest = discover_dataset(dataset_id, outdir, local_root=effective_data_root)
+        binding_key = None
         if discovered_manifest.runtime_local_root:
-            store.bind_dataset(
-                discovered_manifest.dataset_id, Path(discovered_manifest.runtime_local_root), project_id=project_id
+            binding_key = store.bind_dataset(
+                discovered_manifest.dataset_id, Path(discovered_manifest.runtime_local_root),
+                project_id=project_id, for_discovery=True,
             )
-        result = DiscoverResult(
-            dataset_id=discovered_manifest.dataset_id,
-            files=len(discovered_manifest.files),
-            runs=len(discovered_manifest.subject_session_runs),
-            local_root=discovered_manifest.runtime_local_root,
-            source_url=discovered_manifest.source.url,
-            metadata_tables=len(discovered_manifest.metadata_tables),
+        selected_path = _dataset_path(store.get_project_data_root(project_id), discovered_manifest.runtime_local_root)
+        _write_workspace_settings(compiled_dir, {
+            "dataset_id": discovered_manifest.dataset_id, "dataset_path": selected_path, "participant_table": None,
+            "binding_key": binding_key,
+        })
+        result = _discovery_summary(
+            discovered_manifest.model_dump(mode="json"), discovered_manifest.runtime_local_root, selected_path,
         )
         store.update_state(project_id, dataset_id=discovered_manifest.dataset_id, discovered_runs=result.runs)
         if guided_bind and base_revision is not None:
@@ -199,33 +222,84 @@ def list_project_data_folders(store: ProjectStore, project_id: str, parent: str 
 
 def load_project_discover_result(store: ProjectStore, project_id: str) -> DiscoverResult | None:
     """Rehydrate the last dataset discovery summary from data_manifest.json."""
+    workspace = load_project_data_workspace(store, project_id, include_participants=False)
+    return workspace.discovery if workspace else None
+
+
+def load_project_data_workspace(
+    store: ProjectStore, project_id: str, *, include_participants: bool = True,
+) -> DataWorkspaceState | None:
+    """Read the workspace results from the same committed bundle revision."""
     if store.get(project_id) is None:
         return None
-    compiled_dir = store.get_output_dir(project_id) / "compiled"
-    manifest = load_data_manifest(compiled_dir)
-    if not manifest:
+    filenames: tuple[str, ...] = ("data_manifest.json", DATA_WORKSPACE_FILE)
+    if include_participants:
+        filenames += tuple(name for name in PARTICIPANT_FILES if name.endswith(".json"))
+    committed = store.read_committed_outputs(project_id, "compiled", filenames, allow_missing=True)
+    if committed is None:
         return None
-    dataset_id = str(manifest.get("dataset_id", ""))
-    binding = store.get_dataset_binding(dataset_id, project_id=project_id) if dataset_id else None
-    if manifest.get("data_branch") == "vendor_processed_hb":
-        from fnirs_flow.execution.processed_hb_pipeline import dry_run_processed_hb
+    _, outputs, _ = committed
+    manifest = outputs.get("data_manifest.json") or load_data_manifest(store.get_output_dir(project_id) / "compiled")
+    settings = outputs.get(DATA_WORKSPACE_FILE, {})
+    if not isinstance(settings, dict):
+        settings = {}
+    discovery = None
+    if manifest:
+        dataset_id = str(manifest.get("dataset_id", ""))
+        binding = store.get_dataset_binding(
+            dataset_id, project_id=project_id, workspace_settings=settings,
+        ) if dataset_id else None
+        local_root = str(binding or manifest.get("runtime_local_root") or manifest.get("local_root") or "")
+        dataset_path = settings.get("dataset_path", _dataset_path(store.get_project_data_root(project_id), local_root))
+        if manifest.get("data_branch") == "vendor_processed_hb":
+            from fnirs_flow.execution.processed_hb_pipeline import dry_run_processed_hb
 
-        preview = dry_run_processed_hb(compiled_dir, data_root=binding)
-        return DiscoverResult(
-            dataset_id=dataset_id or "vendor-processed-hb",
-            files=sum(record["discovery_status"] == "available" for record in preview["records"]),
-            runs=len(manifest.get("runs", []) or []),
-            local_root=str(binding or ""),
-            metadata_tables=4,
-            processed_hb=preview,
-        )
-    return DiscoverResult(
-        dataset_id=dataset_id,
-        files=len(manifest.get("files", []) or []),
-        runs=len(manifest.get("subject_session_runs", []) or []),
-        local_root=str(binding or manifest.get("runtime_local_root", "") or manifest.get("local_root", "")),
-        source_url=str((manifest.get("source") or {}).get("url", "")),
-        metadata_tables=len(manifest.get("metadata_tables", []) or []),
+            preview = dry_run_processed_hb(store.get_output_dir(project_id) / "compiled", data_root=binding)
+            discovery = DiscoverResult(
+                dataset_id=dataset_id or "vendor-processed-hb",
+                files=sum(record["discovery_status"] == "available" for record in preview["records"]),
+                runs=len(manifest.get("runs") or []),
+                local_root=local_root,
+                dataset_path=dataset_path,
+                metadata_tables=4,
+                processed_hb=preview,
+            )
+        else:
+            discovery = _discovery_summary(manifest, local_root, dataset_path)
+    return DataWorkspaceState(
+        discovery=discovery,
+        participant_table=_saved_participant_result(outputs, settings, discovery) if include_participants else None,
+    )
+
+
+def _saved_participant_result(
+    outputs: dict[str, Any], settings: dict[str, Any], discovery: DiscoverResult | None,
+) -> ParticipantTableImportResult | None:
+    from fnirs_flow.data.participant_tables import describe_table_columns
+
+    source = outputs.get("participant_table_manifest.json")
+    report = outputs.get("participant_validation_report.json")
+    if not source or not report or ("participant_table" in settings and settings["participant_table"] is None):
+        return None
+    rows = outputs.get("participant_table_preview.json", [])
+    summary = settings.get("participant_table") or {}
+    source_path = str(source.get("path", ""))
+    candidates = [
+        path for path in discovery.participant_table_paths if PurePosixPath(path).name == source_path
+    ] if discovery else []
+    legacy_path = candidates[0] if len(candidates) == 1 else source_path
+    return ParticipantTableImportResult(
+        table_kind=summary.get("table_kind", "participant"),
+        rows=summary.get("rows", len(rows)),
+        table_path=summary.get("table_path", legacy_path),
+        preview_only=not summary and len(rows) == 25,
+        columns=summary.get("columns") or [
+            column.model_dump() for column in describe_table_columns(rows, list(rows[0]) if rows else [])
+        ],
+        manifest=source,
+        column_role_map=outputs.get("column_role_map.json") or report.get("column_role_map", {}),
+        validation_report=report,
+        preview_rows=rows,
     )
 
 
@@ -249,7 +323,9 @@ def import_project_participant_table(
     participant_role_column: str = "participant_role",
     delimiter: str = "auto",
     encoding: str = "utf-8-sig",
+    ai_assistance: AIAcceptedAdvice | None = None,
     base_revision: int | None = None,
+    table_path: str | None = None,
 ) -> dict[str, Any] | None:
     if store.get(project_id) is None:
         return None
@@ -296,14 +372,32 @@ def import_project_participant_table(
             encoding=encoding,
             column_role_map=column_role_map,
         )
+        if ai_assistance is not None:
+            accepted = {
+                "id_column": id_column, "group_column": group_column or None, "label_column": label_column or None,
+            }
+            if (
+                ai_assistance.applied != accepted
+                or ai_assistance.provenance.prompt_id != "participant-column-mapping-v1"
+            ):
+                raise ValueError("The recorded AI mapping does not match this participant table import.")
+            table.source.ai_assistance = ai_assistance
         bundle = write_participant_table_artifacts(table, compiled_dir, manifest=manifest)
+        reference = json.loads((compiled_dir / "participant_table_manifest.json").read_text(encoding="utf-8"))
+        summary = {
+            "table_kind": table.table_kind,
+            "rows": len(table.rows),
+            "table_path": table_path if table_path is not None else table.source.path,
+            "columns": [column.model_dump() for column in table.columns],
+        }
+        settings_path = compiled_dir / DATA_WORKSPACE_FILE
+        settings = json.loads(settings_path.read_text(encoding="utf-8")) if settings_path.is_file() else {}
+        _write_workspace_settings(compiled_dir, {**settings, "participant_table": summary})
         tx.commit()
 
     return {
-        "table_kind": table.table_kind,
-        "rows": len(table.rows),
-        "columns": [column.model_dump() for column in table.columns],
-        "manifest": bundle.participant_table_manifest.model_dump(),
+        **summary,
+        "manifest": reference,
         "column_role_map": bundle.column_role_map.model_dump(),
         "validation_report": bundle.validation_report.model_dump(),
         "preview_rows": bundle.preview_rows,

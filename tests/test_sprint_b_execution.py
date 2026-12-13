@@ -152,19 +152,12 @@ class TestDerivativesLayout:
 
 
 class TestPackageProfiles:
-    def test_all_profiles_exist(self):
-        assert "reproducibility_package" in PACKAGE_PROFILES
-        assert "submission_package" in PACKAGE_PROFILES
-        assert "reviewer_package" in PACKAGE_PROFILES
-
-    def test_get_profile(self):
-        p = get_package_profile("reproducibility_package")
-        assert p.profile_id == "reproducibility_package"
-        assert len(p.include_patterns) > 0
-
-    def test_list_profiles(self):
-        profiles = list_package_profiles()
-        assert len(profiles) == 3
+    def test_only_reproducibility_is_advertised(self):
+        profile = get_package_profile("reproducibility_package")
+        assert PACKAGE_PROFILES == {"reproducibility_package": profile}
+        assert list_package_profiles() == [profile]
+        assert profile.include_patterns
+        assert profile.include_provenance and profile.include_failure_manifest and profile.include_reports
 
     def test_unknown_profile_raises(self):
         import pytest
@@ -172,13 +165,9 @@ class TestPackageProfiles:
         with pytest.raises(ValueError, match="Unsupported package profile"):
             get_package_profile("nonexistent")
 
-    def test_submission_excludes_provenance(self):
-        p = get_package_profile("submission_package")
-        assert not p.include_provenance
-
-    def test_reviewer_includes_provenance(self):
-        p = get_package_profile("reviewer_package")
-        assert p.include_provenance
+    def test_old_export_ids_resolve_to_the_full_package(self):
+        for name in ("submission_package", "reviewer_package"):
+            assert get_package_profile(name) == get_package_profile("reproducibility_package")
 
 
 # ============================================================================

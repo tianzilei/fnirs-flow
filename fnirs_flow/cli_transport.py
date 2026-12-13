@@ -151,7 +151,10 @@ def _request_for_action(
                          f"Allowed: {', '.join(sorted(schema['properties'])) or 'none'}.")
     binding = entry["http"]
     method, path = binding["method"], binding["path"]
-    if method not in {"GET", "POST"} or not re.fullmatch(r"/api/projects(?:/[A-Za-z0-9_{}-]+)*", path):
+    scoped_creation = name == "create_project" and method == "POST" and path == "/api/guided-task/projects"
+    if method not in {"GET", "POST"} or (
+        not scoped_creation and not re.fullmatch(r"/api/projects(?:/[A-Za-z0-9_{}-]+)*", path)
+    ):
         raise ValueError("The server supplied an invalid guided action route")
     if "{project_id}" in path:
         if not project_id:

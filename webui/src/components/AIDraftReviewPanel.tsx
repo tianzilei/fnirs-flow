@@ -1,3 +1,4 @@
+import { countLabel } from '../utils/wording';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Loader2, ShieldCheck, Sparkles, Trash2, X } from 'lucide-react';
 import {
@@ -11,9 +12,11 @@ import {
   getAITaskEvents,
   getFlowState,
   getProjectAIDraft,
+  reviewSavedAIFlow,
   validateProjectAIDraft,
 } from '../api/client';
 import { useAISettings } from '../features/ai/settings';
+import { editorIdentity, parameterFields, parameterValue } from '../features/flow/editorIdentity';
 import { useModalDialog } from '../utils/useModalDialog';
 import { useAsyncResource } from '../utils/useAsyncResource';
 import { SelectMenu } from './SelectMenu';
@@ -22,9 +25,11 @@ interface AIDraftReviewPanelProps {
   projectId: string;
   projectName: string;
   currentFlow: Record<string, unknown>;
+  flowVersion: string | null;
   processedHb?: boolean;
   readOnly?: boolean;
   previewing: boolean;
+  getEditorState: () => { flow: Record<string, unknown>; savedFlow: Record<string, unknown> | null } | null;
   onPreview: (draft: AIDraftFlow | null) => void;
   onApplied: (flow: Record<string, unknown>, version: string) => void;
   onClose: () => void;
@@ -61,24 +66,56 @@ function computeDiff(currentFlow: Record<string, unknown>, draft: AIDraftFlow) {
   const added = [...draftById.keys()].filter((id) => !currentById.has(id));
   const removed = [...currentById.keys()].filter((id) => !draftById.has(id));
   const changed = [...draftById.keys()].filter(
-    (id) => currentById.has(id) && JSON.stringify(currentById.get(id)) !== JSON.stringify(draftById.get(id)),
+    (id) => currentById.has(id) && parameterValue(currentById.get(id)) !== parameterValue(draftById.get(id)),
+  );
+  const sections = [...new Set([...draftById.keys(), ...currentById.keys()])].map((id) => ({
+    id, current: parameterFields(currentById.get(id)?.config), candidate: parameterFields(draftById.get(id)?.config),
+  }));
+  for (const id of ['study_design', 'data_semantics', 'solver', 'processed_hb']) {
+    sections.push({ id, current: parameterFields(currentFlow[id]), candidate: parameterFields(draft[id]) });
+  }
+  const parameters = sections.flatMap(({ id, current, candidate }) =>
+    [...new Set([...Object.keys(current), ...Object.keys(candidate)])].sort().map((field) => ({
+      id, field, current: parameterValue(current[field]), candidate: parameterValue(candidate[field]),
+    })),
   );
   return {
     added,
     removed,
     changed,
+    changedParameters: parameters.filter((row) => row.current !== row.candidate),
+    unchangedParameters: parameters.filter((row) => row.current === row.candidate),
     currentEdges: flowItems(currentFlow, 'edges').length,
     draftEdges: draft.edges.length,
   };
+}
+
+function ParameterTable({ rows, label }: { rows: ReturnType<typeof computeDiff>['changedParameters']; label: string }) {
+  return (
+    <table className="draft-parameter-table" aria-label={label}>
+      <thead><tr><th scope="col">Atom or section / Field</th><th scope="col">Current</th><th scope="col">Draft</th></tr></thead>
+      <tbody>
+        {rows.map(({ id, field, current, candidate }) => (
+          <tr key={JSON.stringify([id, field])}>
+            <th scope="row"><span>{id}</span><code>{field}</code></th>
+            <td><code>{current ?? 'Not set'}</code></td>
+            <td><code>{candidate ?? 'Not set'}</code></td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
 }
 
 export function AIDraftReviewPanel({
   projectId,
   projectName,
   currentFlow,
+  flowVersion,
   processedHb = false,
   readOnly = false,
   previewing,
+  getEditorState,
   onPreview,
   onApplied,
   onClose,
@@ -89,6 +126,8 @@ export function AIDraftReviewPanel({
     return () => { mounted.current = false; };
   }, []);
   const currentAtoms = flowItems(currentFlow, 'flow_atoms');
+  const savedGeneration = parameterFields(parameterFields(currentFlow.metadata).ai_generation);
+  const canReviewSaved = Boolean(savedGeneration.base_flow_version || savedGeneration.confirmed_flow_sha256);
   const design = currentAtoms.find((atom) => atom.atom_type === 'study_design');
   const designConfig = design?.config as Record<string, unknown> | undefined;
   const [scenario, setScenario] = useState<AIDraftScenario>(() => {
@@ -169,25 +208,18 @@ export function AIDraftReviewPanel({
     incompleteEvents || unknownLabels.length > 0 || plannedConditions.length < 2 || observedLabels.length > 64
   );
 
-  async function handleGenerate() {
+  async function prepareDraft(create: () => Promise<AIDraftFlow>) {
     try {
       setWorking(true);
       setError(null);
       setNotice(null);
-      const generated = await generateProjectAIDraft(projectId, {
-        scenario,
-        study_name: studyName.trim(),
-        data_format: processedHb ? 'vendor_processed_hb' : dataFormat,
-        conditions: scenario === 'task' && !processedHb ? plannedConditions : [],
-        research_intent: researchIntent.trim(),
-        ai_settings: aiSettings,
-      });
+      const generated = await create();
       onPreview(null);
       setDraft(generated);
       setValidation(null);
-      setConfirmedItems(new Set(generated.metadata.ai_generation.confirmed_parameters ?? []));
+      setConfirmedItems(new Set());
       setDraftStep('validate');
-      setNotice('Candidate saved for review.');
+      setNotice('Draft saved for review.');
     } catch (generateError) {
       setError(formatApiError(generateError));
     } finally {
@@ -195,11 +227,28 @@ export function AIDraftReviewPanel({
     }
   }
 
+  function handleGenerate() {
+    return prepareDraft(() => generateProjectAIDraft(projectId, {
+      scenario,
+      study_name: studyName.trim(),
+      data_format: processedHb ? 'vendor_processed_hb' : dataFormat,
+      conditions: scenario === 'task' && !processedHb ? plannedConditions : [],
+      research_intent: researchIntent.trim(),
+      ai_settings: aiSettings,
+    }));
+  }
+
   async function handleValidate() {
     try {
       setWorking(true);
       setError(null);
-      setValidation(await validateProjectAIDraft(projectId));
+      const result = await validateProjectAIDraft(projectId);
+      setValidation(null);
+      if (result.flow_id !== draft?.flow_id) {
+        setError('The pending draft changed. Reopen AI Assist to review it.');
+        return;
+      }
+      setValidation(result);
       setDraftStep('validate');
     } catch (validateError) {
       setError(formatApiError(validateError));
@@ -222,17 +271,42 @@ export function AIDraftReviewPanel({
     try {
       setWorking(true);
       setError(null);
-      await confirmProjectAIDraft(projectId, [...confirmedItems], reviewer.trim(), draft.flow_id);
-      const applied = await getFlowState(projectId);
-      if (mounted.current) {
-        onPreview(null);
-        onApplied(applied.flow, applied.version);
+      const editor = getEditorState();
+      if (!mounted.current || !editor) return;
+      if (editor.savedFlow === null) {
+        closeConfirmation();
+        setError('Load the saved Flow before applying a draft.');
+        return;
       }
+      if (editorIdentity(editor.flow) !== editorIdentity(editor.savedFlow)) {
+        closeConfirmation();
+        setError('The current Flow has unsaved changes. Save or download your edits before applying a draft.');
+        return;
+      }
+      const receipt = await confirmProjectAIDraft(
+        projectId, required.filter((item) => confirmedItems.has(item)), reviewer.trim(), draft.flow_id,
+      );
+      if (!mounted.current) return;
+      onPreview(null);
       setDraft(null);
       setValidation(null);
       setConfirmAction(null);
       setDraftStep('generate');
       setNotice(null);
+      try {
+        const applied = receipt.flow && receipt.flow_version
+          ? { flow: { ...receipt.flow }, version: receipt.flow_version }
+          : await getFlowState(projectId);
+        const latest = getEditorState();
+        if (mounted.current && latest && editorIdentity(latest.flow) === editorIdentity(editor.flow)
+          && applied.flow.flow_id === draft.flow_id) {
+          onApplied(applied.flow, applied.version);
+        } else if (mounted.current) {
+          setNotice('The draft was applied on the server. Your current editor was preserved. Reload the saved Flow when ready.');
+        }
+      } catch {
+        if (mounted.current) setNotice('The draft was applied. Reload the saved Flow to see the result.');
+      }
     } catch (applyError) {
       setError(formatApiError(applyError));
     } finally {
@@ -241,10 +315,12 @@ export function AIDraftReviewPanel({
   }
 
   async function handleDiscard() {
+    if (!draft) return;
     try {
       setWorking(true);
       setError(null);
-      await discardProjectAIDraft(projectId);
+      setNotice(null);
+      await discardProjectAIDraft(projectId, draft.flow_id);
       onPreview(null);
       setDraft(null);
       setValidation(null);
@@ -253,6 +329,7 @@ export function AIDraftReviewPanel({
       setDraftStep('generate');
       setNotice('Pending AI draft discarded. The current flow was not changed.');
     } catch (discardError) {
+      closeConfirmation();
       setError(formatApiError(discardError));
     } finally {
       setWorking(false);
@@ -307,7 +384,7 @@ export function AIDraftReviewPanel({
         <div className="ai-draft-content" ref={reviewContentRef}>
           {draftStep === 'generate' && (
           <section className="ai-review-section">
-            <h4>Generate candidate</h4>
+            <h4>Generate draft</h4>
             {processedHb ? <p>Using the vendor-processed Hb template and its frozen input contract.</p> : (
               <>
                 <label>Scenario
@@ -329,8 +406,8 @@ export function AIDraftReviewPanel({
                     {eventCheckError && <p role="status">Recorded event check unavailable. Generation will check the project data again.</p>}
                     {hasRecordedEvents && (
                       <div className="guided-plan-details">
-                        <p><strong>Recorded labels in {eventCoverage?.recordings} recordings</strong></p>
-                        <div className="quick-entry-buttons" aria-label="Recorded labels">
+                        <p><strong>Recorded labels in {countLabel(eventCoverage?.recordings ?? 0, 'recording')}</strong></p>
+                        <div className="quick-entry-buttons" role="group" aria-label="Recorded labels">
                           {observedLabels.map(({ name, recordings }) => (
                             <button key={name} className="ghost-button" type="button"
                               disabled={working || plannedConditions.includes(name) || name.includes(',')}
@@ -368,7 +445,14 @@ export function AIDraftReviewPanel({
               {working ? <Loader2 size={15} className="spin" /> : <Sparkles size={15} />}
               {draft ? 'Replace pending draft' : 'Generate draft'}
             </button>
-            <p className="ai-safety-note">Review and confirm the candidate before execution.</p>
+            {canReviewSaved && flowVersion && (
+              <button type="button" className="ghost-button full-width"
+                disabled={working || readOnly}
+                onClick={() => prepareDraft(() => reviewSavedAIFlow(projectId, flowVersion))}>
+                {draft ? 'Replace draft with saved parameters' : 'Review saved parameters'}
+              </button>
+            )}
+            <p className="ai-safety-note">Review and confirm the draft before execution.</p>
           </section>
           )}
 
@@ -376,15 +460,15 @@ export function AIDraftReviewPanel({
             <>
               {draftStep === 'validate' && (
               <section className="ai-review-section draft-summary">
-                <h4>Candidate summary</h4>
+                <h4>Draft summary</h4>
                 <div className="draft-identity">
                   <strong>{draft.name}</strong>
                   <code>{draft.flow_id}</code>
                 </div>
                 <p>{draft.description}</p>
                 <dl className="draft-metrics">
-                  <div><dt>Candidate Atoms</dt><dd>{draft.flow_atoms.length}</dd></div>
-                  <div><dt>Candidate links</dt><dd>{draft.edges.length}</dd></div>
+                  <div><dt>Draft nodes</dt><dd>{draft.flow_atoms.length}</dd></div>
+                  <div><dt>Draft links</dt><dd>{draft.edges.length}</dd></div>
                   <div><dt>Model</dt><dd>{ai.model}</dd></div>
                 </dl>
               </section>
@@ -405,11 +489,20 @@ export function AIDraftReviewPanel({
                   <span className="added">+{diff.added.length} added</span>
                   <span className="changed">~{diff.changed.length} changed</span>
                   <span className="removed">−{diff.removed.length} removed</span>
-                  <span>{diff.currentEdges} → {diff.draftEdges} links</span>
+                  <span>Links: {diff.currentEdges} → {diff.draftEdges}</span>
                 </div>
                 {diff.added.length > 0 ? <p><strong>Added:</strong> {diff.added.join(', ')}</p> : null}
                 {diff.removed.length > 0 ? <p><strong>Removed:</strong> {diff.removed.join(', ')}</p> : null}
                 {diff.changed.length > 0 ? <p><strong>Changed:</strong> {diff.changed.join(', ')}</p> : null}
+                {diff.changedParameters.length > 0 && (
+                  <ParameterTable label="Changed parameters" rows={diff.changedParameters} />
+                )}
+                {diff.unchangedParameters.length > 0 && (
+                  <details open={diff.changedParameters.length === 0}>
+                    <summary>Unchanged parameters ({diff.unchangedParameters.length})</summary>
+                    <ParameterTable label="Unchanged parameters" rows={diff.unchangedParameters} />
+                  </details>
+                )}
               </section>
               )}
 
@@ -428,7 +521,7 @@ export function AIDraftReviewPanel({
                 {!validation ? <p>Run validation to inspect schema, graph, readiness, and risk rules.</p> : (
                   <div className="draft-validation">
                     <div className={`readiness ${validationStatus?.toLowerCase().replace(' ', '-')}`} role="status">
-                      {validationStatus} · {validation.errors.length} errors · {validation.risks.length} risks
+                      {validationStatus} · {countLabel(validation.errors.length, 'error')} · {countLabel(validation.risks.length, 'risk')}
                     </div>
                     {reviewRequired && <p>Review the draft and confirm the required items before applying. Other risks are listed below.</p>}
                     <div className="page-actions">
@@ -451,7 +544,7 @@ export function AIDraftReviewPanel({
               {draftStep === 'review' && (
               <section className="ai-review-section confirmations">
                 <div className="section-title-row">
-                  <h4 ref={confirmationsHeadingRef} tabIndex={-1}>Human confirmations</h4>
+                  <h4 ref={confirmationsHeadingRef} tabIndex={-1}>Required confirmations</h4>
                   {required.length > 0 && !allConfirmed && <button type="button" className="ghost-button compact"
                     onClick={() => reviewContentRef.current?.querySelector<HTMLInputElement>('.confirmation-item input:not(:checked)')?.focus()}>
                     Next unchecked
@@ -482,8 +575,8 @@ export function AIDraftReviewPanel({
                   </button>
                 )}
                 <dl className="draft-metrics">
-                  <div><dt>Candidate Atoms</dt><dd>{draft.flow_atoms.length}</dd></div>
-                  <div><dt>Candidate links</dt><dd>{draft.edges.length}</dd></div>
+                  <div><dt>Draft nodes</dt><dd>{draft.flow_atoms.length}</dd></div>
+                  <div><dt>Draft links</dt><dd>{draft.edges.length}</dd></div>
                 </dl>
               </section>
               )}
@@ -520,8 +613,8 @@ export function AIDraftReviewPanel({
         >
           <strong>{confirmAction === 'apply' ? 'Replace the current flow?' : 'Discard the pending draft?'}</strong>
           <p id="ai-draft-confirmation-description">{confirmAction === 'apply'
-            ? 'The reviewed candidate will become the editable current flow. It will not execute automatically.'
-            : 'The candidate will be removed; the current flow stays unchanged.'}</p>
+            ? 'The reviewed draft will become the editable current flow. It will not execute automatically.'
+            : 'The draft will be removed. The current Flow stays unchanged.'}</p>
           <div>
             <button className={confirmAction === 'apply' ? 'primary-button' : 'ghost-button danger'} onClick={confirmAction === 'apply' ? handleApply : handleDiscard} disabled={working}>
               {working ? 'Working…' : confirmAction === 'apply' ? 'Confirm apply' : 'Confirm discard'}

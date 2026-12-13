@@ -107,7 +107,7 @@ def permutation_mean_difference(
         for _ in range(n):
             shuffled = rng.permutation(combined)
             effect = abs(np.mean(shuffled[:a.size]) - np.mean(shuffled[a.size:]))
-            extreme += effect >= abs(observed) - 1e-14 * abs(observed)
+            extreme += int(effect >= abs(observed) - 1e-14 * abs(observed))
     return {
         "statistic": observed, "p_value": (extreme + 1) / (n + 1),
         "n_permutations": n, "n_extreme": int(extreme), "design": design,

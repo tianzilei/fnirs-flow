@@ -1,3 +1,5 @@
+import { countLabel } from '../utils/wording';
+import { templateLabels } from '../features/flow/templateCopy';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Check, Circle, Forward, Link2, ListChecks, Plus, SkipForward } from 'lucide-react';
 import {
@@ -174,11 +176,19 @@ export function FlowChecklistPanel({
   const [summaries, setSummaries] = useState<FlowChecklistSummary[]>([]);
   const [scenarioId, setScenarioId] = useState('task_glm');
   const [templates, setTemplates] = useState<AtomTemplate[]>([]);
+  const labels = useMemo(() => templateLabels(templates), [templates]);
   const [emptySpecs, setEmptySpecs] = useState<EmptyMarkerSpec[]>([]);
   const [skipReasons, setSkipReasons] = useState<Record<string, string>>({});
   const [customSkipReasons, setCustomSkipReasons] = useState<Record<string, string>>({});
   const [connectMessageText, setConnectMessageText] = useState('');
-  const [buildPreview, setBuildPreview] = useState<ReturnType<typeof buildChecklistMissingSequence> | null>(null);
+  const [pendingBuild, setBuildPreview] = useState<{
+    source: typeof flow;
+    scenario: string;
+    preview: ReturnType<typeof buildChecklistMissingSequence>;
+  } | null>(null);
+  const buildPreview = pendingBuild?.source === flow && pendingBuild.scenario === scenarioId && !readOnly
+    ? pendingBuild.preview : null;
+  useEffect(() => { setBuildPreview(null); }, [flow, scenarioId, readOnly]);
   const stepRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   useEffect(() => {
@@ -359,7 +369,7 @@ export function FlowChecklistPanel({
       templates,
       choices
     );
-    setBuildPreview(preview);
+    setBuildPreview({ source: flow, scenario: checklist.scenario_id, preview });
   };
 
   const applyBuildPreview = () => {
@@ -427,7 +437,7 @@ export function FlowChecklistPanel({
         </div>
         <div className="checklist-progress-counts">
           <span>{summary.done} done</span>
-          <span>{summary.needsLink} need links</span>
+          <span>{countLabel(summary.needsLink, 'needs links', 'need links')}</span>
           <span>{summary.missing} missing</span>
           <span>{summary.skipped} skipped</span>
         </div>
@@ -452,27 +462,28 @@ export function FlowChecklistPanel({
             type="button"
           >
             <Forward size={14} />
-            Go
+            {nextAction.action === 'add' ? 'Add step' : nextAction.action === 'link' ? 'Link inputs'
+              : nextAction.action === 'review' ? 'Review step' : 'Blocked'}
           </button>
         </div>
       )}
       <div className="checklist-toolbar">
-        <button className="ghost-button compact" disabled={readOnly} onClick={addMissingSequence} type="button">
+        <button className="ghost-button compact" disabled={readOnly || templates.length === 0} onClick={addMissingSequence} type="button">
           <Plus size={14} />
-          Add missing
+          Preview missing steps
         </button>
         <button className="ghost-button compact" disabled={readOnly} onClick={connectSuggested} type="button">
           <Forward size={14} />
-          Connect
+          Connect steps
         </button>
         <button className="ghost-button compact" onClick={exportChecklistReport} type="button">
           <ListChecks size={14} />
-          Report
+          Download report
         </button>
       </div>
       {buildPreview && (
         <div className="checklist-preview">
-          <strong>Add missing preview</strong>
+          <strong>Preview missing steps</strong>
           {buildPreview.added_atoms.length === 0 ? (
             <p>No new atoms are needed for currently available steps.</p>
           ) : (
@@ -492,7 +503,7 @@ export function FlowChecklistPanel({
           )}
           <div className="checklist-preview-actions">
             <button className="ghost-button compact" disabled={readOnly} onClick={applyBuildPreview} type="button">
-              Apply
+              Add steps and links
             </button>
             <button className="ghost-button compact" onClick={() => setBuildPreview(null)} type="button">
               Cancel
@@ -550,7 +561,7 @@ export function FlowChecklistPanel({
                   <div className="checklist-step-meta">
                     <code>{selectedId || step.recommended_template_ids.join(' / ')}</code>
                     {requiredInputs.length > 0 && (
-                      <span>{connectedInputs.length}/{requiredInputs.length} inputs connected</span>
+                      <span>{connectedInputs.length}/{countLabel(requiredInputs.length, 'input')} connected</span>
                     )}
                     {state.missingInputs.length > 0 && <span>Needs input: {state.missingInputs.join(', ')}</span>}
                     {blockedLabels.length > 0 && <span>Blocked by {blockedLabels.join(', ')}</span>}
@@ -562,7 +573,7 @@ export function FlowChecklistPanel({
                       disabled={readOnly || status === 'complete'}
                       value={templateIds.includes(selectedId) ? selectedId : templateIds[0]}
                       onChange={(value) => rememberChoice(step, value)}
-                      options={templateIds.map((id) => ({ value: id, label: id }))}
+                      options={templateIds.map((id) => ({ value: id, label: labels.get(id) || id }))}
                     />
                   )}
                   {step.allow_empty_marker && (

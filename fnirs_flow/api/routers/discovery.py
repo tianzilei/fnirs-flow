@@ -5,28 +5,52 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any, cast
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from starlette.concurrency import run_in_threadpool
 
 from fnirs_flow.api.error_responses import api_error
+from fnirs_flow.api.guided_access import resolve_authorized_data_root
 from fnirs_flow.api.models import (
+    AITaskEventCoverage,
     DatasetRead,
+    DataWorkspaceState,
     DiscoverResult,
     ExampleFlowSummary,
     ParticipantTableImportRequest,
     ParticipantTableImportResult,
     ProjectDataFolderList,
 )
-from fnirs_flow.api.router_dependencies import bind_router_context, current_service, current_store
+from fnirs_flow.api.router_dependencies import bind_router_context, current_service, current_settings, current_store
 from fnirs_flow.application.data_use_cases import (
     import_project_participant_table,
     list_project_data_folders,
+    load_data_manifest,
+    load_project_data_workspace,
     load_project_discover_result,
     resolve_project_data_path,
 )
 from fnirs_flow.application.flow_use_cases import load_example_flow
+from fnirs_flow.application.guided_task import has_guided_task
+from fnirs_flow.application.models import AtomTestRequest, AtomTestResult
+from fnirs_flow.application.task_events import read_task_event_coverage
 from fnirs_flow.data.registry import DatasetRegistry
+from fnirs_flow.execution.recording_clusters import RecordingChannelClusters, cluster_recording_channels
+from fnirs_flow.execution.recording_timeline import (
+    RecordingTimeline,
+    read_recording_timeline,
+    validate_annotation_location,
+)
+from fnirs_flow.infrastructure.recording_annotations import (
+    AnnotationConflictError,
+    RecordingAnnotation,
+    RecordingAnnotationWrite,
+    delete_recording_annotation,
+    list_recording_annotations,
+    save_recording_annotation,
+)
+from fnirs_flow.infrastructure.uri import ProjectURI, create_external_data_uri, resolve_external_data_uri
 
 router = APIRouter(dependencies=[Depends(bind_router_context)])
 
@@ -37,6 +61,14 @@ def _store() -> Any:
 
 def _service() -> Any:
     return current_service()
+
+
+@router.get("/api/projects/{project_id}/task-events", response_model=AITaskEventCoverage)
+async def project_task_events(project_id: str) -> AITaskEventCoverage:
+    store = _store()
+    if not store.project_exists(project_id):
+        raise HTTPException(status_code=404, detail="Project not found")
+    return await run_in_threadpool(read_task_event_coverage, store, project_id)
 
 
 @router.get("/api/datasets", response_model=list[DatasetRead])
@@ -130,6 +162,12 @@ async def discover_data_endpoint(
             recoverable=False,
             suggested_action="Select an existing project",
         )
+    settings = current_settings()
+    assigned_root = _store().get_project_data_root(project_id)
+    if data_root is not None:
+        data_root = str(resolve_authorized_data_root(data_root, settings))
+    if assigned_root or (data_root is None and has_guided_task(_store().get_flow(project_id))):
+        resolve_authorized_data_root(assigned_root, settings)
     try:
         return await run_in_threadpool(
             _service().discover,
@@ -227,6 +265,142 @@ async def get_discover_data_endpoint(project_id: str) -> Any:
     return result
 
 
+@router.get("/api/projects/{project_id}/data-workspace", response_model=DataWorkspaceState)
+async def get_data_workspace_endpoint(project_id: str) -> Any:
+    result = await run_in_threadpool(load_project_data_workspace, _store(), project_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Saved data workspace not found.")
+    return result
+
+
+def _raw_recording_sources(project_id: str) -> dict[str, ProjectURI]:
+    store = _store()
+    if store.get(project_id) is None:
+        raise HTTPException(status_code=404, detail="Project not found.")
+    manifest = load_data_manifest(store.get_output_dir(project_id) / "compiled") or {}
+    dataset_id = manifest.get("dataset_id")
+    if not dataset_id:
+        return {}
+    recordings = {}
+    for run in manifest.get("subject_session_runs", []):
+        path = run.get("relative_path") or run.get("path") or ""
+        if not path.lower().endswith(".snirf"):
+            continue
+        try:
+            uri = create_external_data_uri(dataset_id, path)
+        except ValueError:
+            continue
+        recordings[uri.path.as_posix()] = uri
+    return recordings
+
+
+@router.get("/api/projects/{project_id}/raw-recordings", response_model=list[str])
+async def list_raw_recordings_endpoint(project_id: str) -> list[str]:
+    return sorted(_raw_recording_sources(project_id))
+
+
+def _raw_recording_source(project_id: str, recording: str) -> tuple[ProjectURI, Path]:
+    uri = _raw_recording_sources(project_id).get(recording)
+    if uri is None or uri.dataset_id is None:
+        raise HTTPException(status_code=404, detail="Select a SNIRF recording from this project's discovered dataset.")
+    root = _store().get_dataset_binding(uri.dataset_id, project_id=project_id, legacy_fallback=False)
+    if root is None:
+        raise HTTPException(status_code=409, detail="Relink the project's data folder before reading raw signals.")
+    root = resolve_authorized_data_root(str(root), current_settings())
+    source = resolve_external_data_uri(uri, {uri.dataset_id: root})
+    if source is None or not source.is_file() or source.suffix.lower() != ".snirf":
+        raise HTTPException(status_code=404, detail="This SNIRF recording is unavailable in the linked data folder.")
+    return uri, source
+
+
+@router.post("/api/projects/{project_id}/atom-templates/test", response_model=AtomTestResult)
+def test_atom_endpoint(project_id: str, body: AtomTestRequest, request: Request) -> AtomTestResult:
+    """Explicitly run a draft, optionally on a recording in the linked dataset."""
+    from fnirs_flow.api.middleware import configured_cors_origins
+    from fnirs_flow.application.atom_trials import test_python_source
+
+    origin = request.headers.get("origin")
+    allowed = {str(request.base_url).rstrip("/"), *configured_cors_origins(current_settings())}
+    if origin and origin not in allowed:
+        raise HTTPException(status_code=403, detail="Open the editor from the local WebUI.")
+    if not request.headers.get("content-type", "").lower().startswith("application/json"):
+        raise HTTPException(status_code=415, detail="Use a JSON Atom test request.")
+    if _store().get(project_id) is None:
+        raise HTTPException(status_code=404, detail="Project not found.")
+    source = _raw_recording_source(project_id, body.recording)[1] if body.recording is not None else None
+    try:
+        return test_python_source(body.content, source, current_settings().backend_python_mne_nirs)
+    except (ValueError, SyntaxError, TypeError, RecursionError, OSError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)[:1000]) from exc
+
+
+@router.get("/api/projects/{project_id}/raw-recordings/timeline", response_model=RecordingTimeline)
+async def raw_recording_timeline_endpoint(
+    project_id: str,
+    recording: str = Query(..., min_length=1, max_length=4096),
+    channel: int = Query(0, ge=0),
+    start_s: float = Query(0, ge=0, allow_inf_nan=False),
+    end_s: float | None = Query(None, gt=0, allow_inf_nan=False),
+    smoothing_s: float = Query(0, ge=0, le=60, allow_inf_nan=False),
+) -> RecordingTimeline:
+    _, source = _raw_recording_source(project_id, recording)
+    try:
+        return await run_in_threadpool(read_recording_timeline, source, recording, channel, start_s, end_s, smoothing_s)
+    except (ValueError, RuntimeError, ImportError, OSError) as exc:
+        raise HTTPException(status_code=422, detail=f"Could not read the SNIRF timeline. {exc}") from exc
+
+
+@router.get("/api/projects/{project_id}/raw-recordings/clusters", response_model=RecordingChannelClusters)
+async def recording_clusters_endpoint(
+    project_id: str,
+    recording: str = Query(..., min_length=1, max_length=4096),
+    start_s: float = Query(0, ge=0, allow_inf_nan=False),
+    end_s: float | None = Query(None, gt=0, allow_inf_nan=False),
+    k: int | None = Query(None, ge=1),
+) -> RecordingChannelClusters:
+    _, source = _raw_recording_source(project_id, recording)
+    try:
+        return await run_in_threadpool(cluster_recording_channels, source, recording, start_s, end_s, k)
+    except (ValueError, RuntimeError, ImportError, OSError) as exc:
+        raise HTTPException(status_code=422, detail=f"Could not cluster the recording's channels. {exc}") from exc
+
+
+@router.get("/api/projects/{project_id}/raw-recordings/annotations", response_model=list[RecordingAnnotation])
+def recording_annotations_endpoint(project_id: str, recording: str) -> list[RecordingAnnotation]:
+    uri, _ = _raw_recording_source(project_id, recording)
+    return list_recording_annotations(_store().runtime_dir(".recording-annotations.sqlite3"), project_id, str(uri))
+
+
+@router.put("/api/projects/{project_id}/raw-recordings/annotations/{annotation_id}", response_model=RecordingAnnotation)
+def save_recording_annotation_endpoint(
+    project_id: str, annotation_id: UUID, data: RecordingAnnotationWrite, recording: str,
+) -> RecordingAnnotation:
+    uri, source = _raw_recording_source(project_id, recording)
+    try:
+        validate_annotation_location(source, data.channel, data.time_s)
+    except (ValueError, RuntimeError, ImportError, OSError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    try:
+        return save_recording_annotation(
+            _store().runtime_dir(".recording-annotations.sqlite3"), project_id, str(uri), annotation_id, data,
+        )
+    except AnnotationConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.delete("/api/projects/{project_id}/raw-recordings/annotations/{annotation_id}", status_code=204)
+def delete_recording_annotation_endpoint(
+    project_id: str, annotation_id: UUID, recording: str, version: int = Query(..., ge=1),
+) -> None:
+    uri, _ = _raw_recording_source(project_id, recording)
+    try:
+        delete_recording_annotation(
+            _store().runtime_dir(".recording-annotations.sqlite3"), project_id, str(uri), annotation_id, version,
+        )
+    except AnnotationConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @router.post("/api/projects/{project_id}/participant-table", response_model=ParticipantTableImportResult)
 async def import_participant_table_endpoint(project_id: str, data: ParticipantTableImportRequest) -> Any:
     if _store().get(project_id) is None:
@@ -239,7 +413,7 @@ async def import_participant_table_endpoint(project_id: str, data: ParticipantTa
             suggested_action="Select an existing project",
         )
     try:
-        table_path, _ = resolve_project_data_path(
+        table_path, relative_path = resolve_project_data_path(
             _store(), project_id, data.path, label="Participant table path", must_be_file=True
         )
         result = import_project_participant_table(
@@ -261,6 +435,8 @@ async def import_participant_table_endpoint(project_id: str, data: ParticipantTa
             participant_role_column=data.participant_role_column,
             delimiter=data.delimiter,
             encoding=data.encoding,
+            ai_assistance=data.ai_assistance,
+            table_path=relative_path,
         )
     except (OSError, ValueError) as exc:
         raise api_error(

@@ -77,6 +77,7 @@ class ExecutionResult(BaseModel):
     run_results: list[RunExecutionResult] = Field(default_factory=list)
     artifacts: list[dict[str, Any]] = Field(default_factory=list)
     reports: list[str] = Field(default_factory=list)
+    methods: dict[str, Any] = Field(default_factory=dict)
     failure_ids: list[str] = Field(default_factory=list)
     started_at: str = ""
     completed_at: str = ""

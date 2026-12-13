@@ -22,6 +22,35 @@ export function normalizeFlowPayload(payload: FlowPayload): FlowPayload {
   return normalized;
 }
 
+export function withDiscoveredDatasetDefault(
+  flow: FlowPayload, datasetId?: string, previousFlow?: FlowPayload,
+): FlowPayload {
+  if (!datasetId || !flow.flow_atoms?.length) return flow;
+  // Discovery binds the project data separately. Auto-filling a reviewed
+  // Flow would change the parameter digest approved by the reviewer.
+  const metadata = flow.metadata as { ai_generation?: { confirmed_flow_sha256?: string } } | undefined;
+  if (metadata?.ai_generation?.confirmed_flow_sha256) return flow;
+  const existing = new Set(previousFlow?.flow_id === flow.flow_id
+    ? previousFlow?.flow_atoms?.map((value) => (value as Record<string, unknown> | null)?.id)
+    : []);
+  let changed = false;
+  const flow_atoms = flow.flow_atoms.map((value) => {
+    const atom = value as Record<string, unknown> | null;
+    if (!atom || (atom.operation || atom.template_id || atom.atom_type) !== 'dataset_discovery'
+      || existing.has(atom.id)) return value;
+    const config = atom.config as Record<string, unknown> | undefined;
+    if (typeof config?.dataset_id === 'string' && config.dataset_id.trim()) return value;
+    const parameterId = (atom.parameters as Record<string, unknown> | undefined)?.dataset_id;
+    changed = true;
+    return {
+      ...atom,
+      config: { ...config, dataset_id: typeof parameterId === 'string' && parameterId.trim() ? parameterId : datasetId },
+      readiness_status: atom.readiness_status === 'not_configured' ? 'configured' : atom.readiness_status,
+    };
+  });
+  return changed ? { ...flow, flow_atoms } : flow;
+}
+
 export function serializeFlowPayload(payload: FlowPayload, schemaVersion = '0.4.0'): FlowPayload {
   const canonical = normalizeFlowPayload(payload);
   if (schemaVersion === '0.1.0') {

@@ -19,7 +19,7 @@ from fnirs_flow.cli import main
 ])
 def test_run_id_options_use_the_same_verified_export_paths(monkeypatch, capsys, action, option):
     run = "attempt-original"
-    route = "/api/projects/demo/export-package"
+    route = "/api/projects/demo/guided-task/export-package"
     read = f"/api/projects/demo/guided-task/read/v1/export-package?run_id={run}"
     discovery = "/api/guided-task/actions?only=export_formal"
     response = {"project_id": "demo", "run_id": run, "snapshot_id": "snap-original",
@@ -58,7 +58,7 @@ def test_run_id_options_use_the_same_verified_export_paths(monkeypatch, capsys, 
 def test_read_formal_exports_only_the_verified_terminal_run(
     monkeypatch, tmp_path, capsys, scenario, expected, save_export,
 ):
-    root = "/api/projects/demo"
+    root = "/api/projects/demo/guided-task"
     run_id = "attempt-real"
     status_path = f"{root}/attempts/{run_id}"
     export_path = f"{root}/export-package"
@@ -219,7 +219,7 @@ def test_export_output_preserves_verified_run_scope(monkeypatch, tmp_path, capsy
     if case == "missing_identity":
         result["project_id"] = None
     catalog_path = "/api/guided-task/actions?only=export_formal"
-    route = "/api/projects/demo/export-package"
+    route = "/api/projects/demo/guided-task/export-package"
     read_path = f"/api/projects/demo/guided-task/read/v1/export-package?run_id={run}"
     calls = []
 

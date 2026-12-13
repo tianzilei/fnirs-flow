@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from importlib.resources import files
 from pathlib import Path
 
 from fnirs_flow.data.processed_hb_models import DataManifest, ProcessedHbRun
@@ -11,12 +12,19 @@ from fnirs_flow.infrastructure.uri import ProjectURI, resolve_external_data_uri
 
 
 def _resolve(uri_or_path: str, root: str | Path | None) -> Path:
+    if uri_or_path.startswith("external-data://"):
+        uri = ProjectURI(uri_or_path)
+        bindings = {uri.authority: Path(root)} if root else {}
+        local = resolve_external_data_uri(uri, bindings)
+        if local is not None and local.is_file():
+            return local
+        raise FileNotFoundError(uri_or_path)
     p = Path(uri_or_path)
-    if p.exists():
+    if p.is_file():
         return p
-    if root and not uri_or_path.startswith("external-data://"):
+    if root:
         candidate = Path(root) / uri_or_path
-        if candidate.exists():
+        if candidate.is_file():
             return candidate
     raise FileNotFoundError(uri_or_path)
 
@@ -27,6 +35,8 @@ def _window_reference(
     uri = row.get("window_set_uri") or row.get("window_set_path") or ""
     if not uri:
         return "", ""
+    if uri.startswith("frozen_inputs/windows/"):
+        return uri, (row.get("window_set_sha256") or "").strip()
     expected = (row.get("window_set_sha256") or "").strip()
     try:
         if uri.startswith("external-data://"):
@@ -94,7 +104,7 @@ def discover_frozen_processed_hb(
             continue
         if not window_uri:
             window_uri, window_sha = _window_reference(signal, signal_provenance_csv, runtime_root)
-        source = signal.get("fnirs_signal_path", signal.get("fnirs_signal_uri", ""))
+        source = signal.get("fnirs_signal_path") or signal.get("fnirs_signal_uri", "")
         runtime = ""
         sha = signal.get("input_sha256", "")
         try:
@@ -146,3 +156,14 @@ def discover_frozen_processed_hb(
         },
         runs=runs,
     )
+
+
+def ensure_processed_hb_preset(compiled: Path) -> None:
+    """Discovery may seed a new preset but must preserve existing study decisions."""
+    preset = files("fnirs_flow.resources.presets").joinpath("vendor_processed_hb_v1.json")
+    content = preset.read_bytes()
+    try:
+        with (compiled / "processed_hb_preset.json").open("xb") as stream:
+            stream.write(content)
+    except FileExistsError:
+        return

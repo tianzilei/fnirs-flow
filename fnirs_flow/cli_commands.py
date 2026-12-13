@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import argparse
-import csv
 import ipaddress
 import json
-import shutil
 import subprocess
 import zipfile
 from importlib.resources import files
@@ -228,7 +226,7 @@ def cmd_compile(args: argparse.Namespace) -> int:
 
 def cmd_discover(args: argparse.Namespace) -> int:
     if args.dataset_id == "vendor-processed-hb":
-        from fnirs_flow.data.frozen_manifest import discover_frozen_processed_hb
+        from fnirs_flow.data.processed_hb_staging import stage_processed_hb_inputs
 
         manifest_root = getattr(args, "manifest_root", None)
         if not manifest_root:
@@ -236,48 +234,8 @@ def cmd_discover(args: argparse.Namespace) -> int:
             return 1
         root = Path(manifest_root)
         try:
-            manifest = discover_frozen_processed_hb(
-                root / "fnirs_signal_provenance.csv",
-                root / "analysis_population_manifest.csv",
-                runtime_root=getattr(args, "data_root", None),
-                events_uri=str(root / "fnirs_events.tsv"),
-                contrast_matrix_uri=str(root / "contrast_matrix.csv"),
-            )
             compiled = Path(args.outdir) / "compiled"
-            compiled.mkdir(parents=True, exist_ok=True)
-            frozen_dir = compiled / "frozen_inputs"
-            frozen_dir.mkdir(exist_ok=True)
-            preset_resource = files("fnirs_flow.resources.presets").joinpath("vendor_processed_hb_v1.json")
-            (compiled / "processed_hb_preset.json").write_text(
-                preset_resource.read_text(encoding="utf-8"), encoding="utf-8"
-            )
-            for name in ("analysis_population_manifest.csv", "fnirs_events.tsv", "contrast_matrix.csv"):
-                shutil.copy2(root / name, frozen_dir / name)
-            portable_signal = frozen_dir / "fnirs_signal_provenance.csv"
-            with (root / "fnirs_signal_provenance.csv").open(newline="", encoding="utf-8-sig") as source:
-                signal_rows = list(csv.DictReader(source))
-                fields = list(signal_rows[0]) if signal_rows else ["fnirs_record_id", "fnirs_signal_uri"]
-            for row in signal_rows:
-                signal_value = row.get("fnirs_signal_uri") or row.get("fnirs_signal_path", "")
-                portable_uri = f"external-data://vendor-processed-hb/{Path(signal_value).name}"
-                row["fnirs_signal_uri"] = portable_uri
-                if "fnirs_signal_path" in row:
-                    row["fnirs_signal_path"] = portable_uri
-            portable_by_id = {row.get("fnirs_record_id", ""): row["fnirs_signal_uri"] for row in signal_rows}
-            for run in manifest.runs:
-                if run.fnirs_record_id in portable_by_id:
-                    run.signal_uri = portable_by_id[run.fnirs_record_id]
-            if "fnirs_signal_uri" not in fields:
-                fields.append("fnirs_signal_uri")
-            with portable_signal.open("w", newline="", encoding="utf-8") as stream:
-                writer = csv.DictWriter(stream, fieldnames=fields, extrasaction="ignore")
-                writer.writeheader()
-                writer.writerows(signal_rows)
-            manifest.signal_provenance_uri = "frozen_inputs/fnirs_signal_provenance.csv"
-            manifest.population_manifest_uri = "frozen_inputs/analysis_population_manifest.csv"
-            manifest.events_uri = "frozen_inputs/fnirs_events.tsv"
-            manifest.contrast_matrix_uri = "frozen_inputs/contrast_matrix.csv"
-            (compiled / "data_manifest.json").write_text(json.dumps(manifest.model_dump(), indent=2), encoding="utf-8")
+            manifest = stage_processed_hb_inputs(root, compiled, getattr(args, "data_root", None))
             print(f"Dataset '{args.dataset_id}' discovered")
             print(f"  Runs:       {len(manifest.runs)}")
             print(f"  Output:     {compiled}")
@@ -319,12 +277,21 @@ def cmd_dry_run(args: argparse.Namespace) -> int:
         if payload.get("data_branch") == "vendor_processed_hb":
             from fnirs_flow.execution.processed_hb_pipeline import dry_run_processed_hb
 
-            result = dry_run_processed_hb(
-                compiled,
-                data_root=getattr(args, "data_root", None),
-                fnirs_record_ids=getattr(args, "fnirs_record_id", None),
-                record_pair_ids=getattr(args, "record_pair_id", None),
-            )
+            if getattr(args, "task_label", None) or getattr(args, "run_label", None):
+                print("Use participant, session, record or record-pair filters for processed-Hb data.")
+                return 1
+            try:
+                result = dry_run_processed_hb(
+                    compiled,
+                    data_root=getattr(args, "data_root", None),
+                    fnirs_record_ids=getattr(args, "fnirs_record_id", None),
+                    record_pair_ids=getattr(args, "record_pair_id", None),
+                    participant_labels=getattr(args, "participant_label", None),
+                    session_labels=getattr(args, "session_label", None),
+                )
+            except ValueError as exc:
+                print(f"Error: {exc}")
+                return 1
             report = Path(args.outdir) / "derivatives" / "processed_hb_first_level" / "dry_run.json"
             report.parent.mkdir(parents=True, exist_ok=True)
             report.write_text(json.dumps(result, indent=2), encoding="utf-8")
@@ -370,18 +337,29 @@ def cmd_run(args: argparse.Namespace) -> int:
         if payload.get("data_branch") == "vendor_processed_hb":
             from fnirs_flow.execution.processed_hb_pipeline import run_processed_hb
 
-            result = run_processed_hb(
-                compiled,
-                args.outdir,
-                data_root=getattr(args, "data_root", None),
-                fnirs_record_ids=getattr(args, "fnirs_record_id", None),
-                record_pair_ids=getattr(args, "record_pair_id", None),
-            )
+            if getattr(args, "task_label", None) or getattr(args, "run_label", None):
+                print("Use participant, session, record or record-pair filters for processed-Hb data.")
+                return 1
+            try:
+                result = run_processed_hb(
+                    compiled,
+                    args.outdir,
+                    data_root=getattr(args, "data_root", None),
+                    fnirs_record_ids=getattr(args, "fnirs_record_id", None),
+                    record_pair_ids=getattr(args, "record_pair_id", None),
+                    participant_labels=getattr(args, "participant_label", None),
+                    session_labels=getattr(args, "session_label", None),
+                )
+            except ValueError as exc:
+                print(f"Error: {exc}")
+                return 1
             print("Processed-Hb execution complete")
             print(f"  Successful record pairs: {result['successful_record_pairs']}")
             print(f"  Exclusions:              {result['exclusions']}")
             print(f"  Derivatives:             {result['derivatives']}")
-            return 0 if result["exclusions"] == 0 else 1
+            if methods := result.get("artifacts", {}).get("methods"):
+                print(f"  Methods:                 {methods}")
+            return 1 if result["failed_runs"] or result["skipped_runs"] else 0
     from fnirs_flow.application.execution_use_cases import execute_compiled_project
     from fnirs_flow.execution.service import ExecutionRequest
 
@@ -413,6 +391,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         summary_path = outdir / "logs" / "execution_summary.json"
         if summary_path.exists():
             print(f"  Summary:        {summary_path}")
+        methods_path = outdir / "derivatives" / "reports" / "methods.txt"
+        if str(methods_path) in result.reports and methods_path.is_file():
+            print(f"  Methods:        {methods_path}")
 
         # Print per-run status
         for rr in result.run_results:
@@ -441,7 +422,8 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 def cmd_export(args: argparse.Namespace) -> int:
     """Export a compiled project as a .fnirsflow.zip package."""
-    from fnirs_flow.exporters.package_exporter import export_package, get_package_profile
+    from fnirs_flow.exporters.package_exporter import export_package
+    from fnirs_flow.exporters.package_policy import EXPORT_PROFILE, validate_export_profile
 
     compiled_dir = Path(args.plan_dir)
     if not (compiled_dir / "plan.json").exists():
@@ -452,12 +434,14 @@ def cmd_export(args: argparse.Namespace) -> int:
             print(f"Error: No plan.json found in {args.plan_dir}")
             return 1
 
-    profile_id = args.profile
     try:
-        profile = get_package_profile(profile_id)
+        validate_export_profile(args.profile)
     except ValueError as e:
         print(f"Error: {e}")
         return 1
+
+    if args.profile != EXPORT_PROFILE:
+        print(f"Legacy profile {args.profile} now exports a full package, including available results.")
 
     outdir = Path(args.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
@@ -471,7 +455,6 @@ def cmd_export(args: argparse.Namespace) -> int:
         export_package(
             export_root,
             pkg_path,
-            profile_id=profile_id,
             max_package_bytes=None if max_size_mb is None else int(max_size_mb * 1024**2),
             max_member_bytes=None if max_member_mb is None else int(max_member_mb * 1024**2),
             exclude_members=getattr(args, "exclude_name", ()),
@@ -480,7 +463,6 @@ def cmd_export(args: argparse.Namespace) -> int:
             manifest = json.loads(archive.read("manifest.json"))
             member_count = len(archive.infolist())
         print(f"Package exported: {pkg_path}")
-        print(f"  Profile:  {profile.name}")
         print(f"  Size:     {pkg_path.stat().st_size} bytes")
         print(f"  Members:  {member_count}")
         exclusions = manifest.get("excluded_members", [])
@@ -547,7 +529,10 @@ def cmd_relink_data(args: argparse.Namespace) -> int:
 
     try:
         result = relink_package_data(args.package_dir, args.data_root)
-        print(f"Package data relinked: {args.package_dir}")
+        if result["missing_paths"]:
+            print(f"Error: Missing package input: {result['missing_paths'][0]}")
+        else:
+            print(f"Package data relinked: {args.package_dir}")
         print(f"  Data root: {result['data_root']}")
         print(f"  Missing:   {len(result['missing_paths'])}")
         return 0 if not result["missing_paths"] else 1
@@ -1068,7 +1053,7 @@ def cmd_rerun(args: argparse.Namespace) -> int:
             print(f"  Failure IDs:    {', '.join(result['failure_ids'])}")
         if result["reports"]:
             print(f"  Reports:        {', '.join(result['reports'])}")
-        return 0 if result["failed_runs"] == 0 else 1
+        return 1 if result["failure_ids"] or result["failed_runs"] or result["skipped_runs"] else 0
     except (FileNotFoundError, ValueError) as e:
         print(f"Error: {e}")
         return 1
@@ -1094,10 +1079,12 @@ def cmd_processed_hb_acceptance(args: argparse.Namespace) -> int:
 
 def cmd_run_fixed_event_processed_hb(args: argparse.Namespace) -> int:
     """Run the standalone manifest-driven processed-Hb analysis."""
-    from fnirs_flow.processed_hb.pipeline import run_fixed_event_processed_hb_analysis
+    from importlib import import_module
 
+    # Only development installations include this optional command and its implementation.
+    pipeline = import_module("fnirs_flow.processed_hb.pipeline")
     try:
-        summary = run_fixed_event_processed_hb_analysis(
+        summary = pipeline.run_fixed_event_processed_hb_analysis(
             provenance_csv=args.provenance,
             population_csv=args.population,
             events_tsv=args.events,

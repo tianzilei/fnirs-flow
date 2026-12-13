@@ -1,5 +1,5 @@
 import type { AtomTemplate } from '../../api/client';
-import { flowAtoms } from '../../flow/atomFactory.ts';
+import { displayedAtomPorts, flowAtoms } from '../../flow/atomFactory.ts';
 import { atomToDetailWithDefaults, type NodeDetail } from './nodeModel.ts';
 
 export function selectAtomDetail(
@@ -9,5 +9,5 @@ export function selectAtomDetail(
 ): NodeDetail | null {
   if (!atomId) return null;
   const atom = flowAtoms(flow).find((item) => String(item.id) === String(atomId));
-  return atom ? atomToDetailWithDefaults(atom, templates) : null;
+  return atom ? atomToDetailWithDefaults({ ...atom, ports: displayedAtomPorts(flow, atom) }, templates) : null;
 }

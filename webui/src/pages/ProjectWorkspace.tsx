@@ -150,7 +150,7 @@ export function ProjectWorkspace() {
 
   const guidedActions = (
     <>
-      <button className="ghost-button" onClick={() => beginGuidedProject('example')}>Run the example</button>
+      <button className="ghost-button" onClick={() => beginGuidedProject('example')}>Set up the example</button>
       <button className="ghost-button" onClick={() => beginGuidedProject('own')}>Analyze my data</button>
     </>
   );
@@ -168,7 +168,7 @@ export function ProjectWorkspace() {
             className={showCreate ? 'ghost-button' : 'primary-button'}
             onClick={() => { setGuidedMode(null); setSetupError(''); setShowCreate(!showCreate); }}
           >
-            {showCreate ? 'Cancel' : '+ New Project'}
+            {showCreate ? 'Cancel' : '+ New project'}
           </button>
         </div>
       </section>
@@ -193,7 +193,7 @@ export function ProjectWorkspace() {
               <div className="create-step-index">1</div>
               <div className="create-step-body">
                 <div className="create-step-heading">
-                  <h3>Project Name</h3>
+                  <h3>Project name</h3>
                   <span>{nameReady ? 'Ready' : 'Required'}</span>
                 </div>
                 <input
@@ -211,7 +211,7 @@ export function ProjectWorkspace() {
               <div className="create-step-index">2</div>
               <div className="create-step-body">
                 <div className="create-step-heading">
-                  <h3>Data Path</h3>
+                  <h3>Project data folder</h3>
                   <span>{folderReady ? 'Available' : folderError ? 'Unavailable' : checkingFolder ? 'Checking' : 'Required'}</span>
                 </div>
                 <div className={`folder-select-card ${folderReady ? 'resolved' : folderError ? 'unavailable' : 'empty'}`}>
@@ -221,7 +221,7 @@ export function ProjectWorkspace() {
                     </span>
                     {folderReady && <code>{verifiedFolder?.current}</code>}
                     <span className="folder-select-message" role="status">
-                      {checkingFolder ? 'Checking whether the server can read this folder…' : folderReady ? 'The server can read this folder.' : 'Choose a local folder or enter its full path.'}
+                      {checkingFolder ? 'Checking whether the server can read this folder…' : folderReady ? 'The server can read this folder.' : 'Choose a folder the server can read, or enter its full path on the server.'}
                     </span>
                   </div>
                   <button
@@ -246,7 +246,7 @@ export function ProjectWorkspace() {
                 </label>
                 {folderError && <p id="new-project-folder-error" className="folder-error" role="alert">{folderError}</p>}
                 <p className="folder-upload-note">
-                  You can browse server-visible folders or type a local path directly. No data is uploaded; processing runs on the server.
+                  Choose a folder under Available roots. Processing runs on the server.
                 </p>
                 {folderPickerOpen && (
                   <section className="local-folder-picker" aria-labelledby="local-folder-picker-title"
@@ -324,13 +324,13 @@ export function ProjectWorkspace() {
             disabled={!nameReady || !folderReady || loading}
             title={!nameReady ? 'Enter a project name first' : !folderReady ? 'Choose an available data folder before creating the project' : undefined}
           >
-            {loading ? 'Creating...' : 'Create'}
+            {loading ? 'Creating…' : 'Create'}
           </button>
         </form>
       )}
 
       {loading && projects.length === 0 && (
-        <div className="loading-state">Loading projects...</div>
+        <div className="loading-state">Loading projects…</div>
       )}
 
       {detailProject ? (
@@ -360,7 +360,7 @@ export function ProjectWorkspace() {
               <header className="project-overview-heading">
                 <h3 id="project-detail-title">{detailProject.name}</h3>
                 <button className="primary-button" onClick={() => handleOpen(detailProject, guideStatus.data?.active ? 'task' : 'flow')}>
-                  <Boxes size={16} aria-hidden="true" /> {guideStatus.data?.active ? 'Continue guided analysis' : 'Open Project'}
+                  <Boxes size={16} aria-hidden="true" /> {guideStatus.data?.active ? 'Continue guided analysis' : 'Open project'}
                 </button>
               </header>
               {detailProject.description && <p className="project-description">{detailProject.description}</p>}
@@ -383,7 +383,7 @@ export function ProjectWorkspace() {
               {guideStatus.error && (
                 <div className="project-guide-status">
                   <p role="alert">Could not load guided analysis. You can still open the expert Flow.</p>
-                  <button type="button" className="ghost-button compact" onClick={() => setRetryGuide((count) => count + 1)}>Retry guided status</button>
+                  <button type="button" className="ghost-button compact" onClick={() => setRetryGuide((count) => count + 1)}>Retry guided analysis</button>
                 </div>
               )}
 
@@ -431,6 +431,7 @@ export function ProjectWorkspace() {
             <ProjectHistoryPanel
               key={detailProject.id}
               projectId={detailProject.id}
+              projectName={detailProject.name}
               onProjectChanged={handleHistoryChanged}
             />
           </section>

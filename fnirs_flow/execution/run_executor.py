@@ -88,12 +88,12 @@ class RunExecutor:
             if isinstance(exc, ImportError):
                 atom_id, code = "mne_import", "ATOM_MANIFEST_MISSING"
                 message = "MNE-Python is required for real execution."
+            elif isinstance(exc, TimeoutError):
+                atom_id, code, message = "execution", "EXECUTION_TIMEOUT", str(exc)
             elif isinstance(exc, OSError):
                 atom_id, code, message = "execution", "EXECUTION_IO_ERROR", str(exc)
             elif isinstance(exc, (ValueError, TypeError)):
                 atom_id, code, message = "execution", "EXECUTION_VALIDATION_ERROR", str(exc)
-            elif isinstance(exc, TimeoutError):
-                atom_id, code, message = "execution", "EXECUTION_TIMEOUT", str(exc)
             else:
                 logger.exception("Unexpected error during run %s", run_ctx.run_id)
                 atom_id, code, message = "execution", "EXECUTION_FAILED", str(exc)

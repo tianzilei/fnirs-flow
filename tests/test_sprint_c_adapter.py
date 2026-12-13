@@ -169,8 +169,8 @@ class TestPackageProfileIntegration:
         p = get_package_profile("reproducibility_package")
         assert "artifact_manifest.json" in p.include_patterns
 
-    def test_submission_excludes_artifacts(self):
+    def test_legacy_submission_includes_artifacts(self):
         from fnirs_flow.exporters.package_exporter import get_package_profile
 
         p = get_package_profile("submission_package")
-        assert "artifact_manifest.json" not in p.include_patterns
+        assert "artifact_manifest.json" in p.include_patterns

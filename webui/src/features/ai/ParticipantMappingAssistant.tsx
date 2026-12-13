@@ -1,18 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
 import { Sparkles } from 'lucide-react';
-import { formatApiError, suggestParticipantMapping, type AIParticipantAdvice } from '../../api/client';
+import { formatApiError, suggestParticipantMapping, type AIAcceptedAdvice, type AIParticipantAdvice } from '../../api/client';
 import { SelectMenu } from '../../components/SelectMenu';
 import { useAISettings } from './settings';
 
 interface ParticipantMappingAssistantProps {
   projectId: string;
   path: string;
-  onApply: (mapping: { id: string; group: string; label: string }) => void;
+  onApply: (mapping: { id: string; group: string; label: string }, acceptance?: AIAcceptedAdvice) => void;
 }
 
 export function ParticipantMappingAssistant({ projectId, path, onApply }: ParticipantMappingAssistantProps) {
   const settings = useAISettings((state) => state.settings);
   const [intent, setIntent] = useState('');
+  const [shareHeaders, setShareHeaders] = useState(false);
+  const [reviewer, setReviewer] = useState('');
   const [suggestion, setSuggestion] = useState<AIParticipantAdvice | null>(null);
   const [group, setGroup] = useState('');
   const [error, setError] = useState('');
@@ -22,7 +24,7 @@ export function ParticipantMappingAssistant({ projectId, path, onApply }: Partic
   useEffect(() => () => request.current?.abort(), []);
 
   async function ask() {
-    if (settings.mode !== 'openai-compatible' || !path || !intent.trim()) return;
+    if (settings.mode !== 'openai-compatible' || !path || !intent.trim() || !shareHeaders) return;
     const controller = new AbortController();
     request.current = controller;
     setLoading(true);
@@ -35,6 +37,7 @@ export function ParticipantMappingAssistant({ projectId, path, onApply }: Partic
         model: settings.model,
         path,
         grouping_intent: intent.trim(),
+        allow_header_sharing: true,
       }, controller.signal);
       if (controller.signal.aborted) return;
       setSuggestion(result);
@@ -66,8 +69,13 @@ export function ParticipantMappingAssistant({ projectId, path, onApply }: Partic
             }}
             placeholder="Use cohort membership for groups and the outcome column for labels." />
         </label>
-        <p className="muted">The model receives the table headers and your instructions. Enter grouping rules without participant values.</p>
-        <button type="button" className="ghost-button compact" disabled={loading || !path || !intent.trim()} onClick={ask}>
+        <label>
+          <input type="checkbox" checked={shareHeaders} disabled={loading}
+            onChange={(event) => setShareHeaders(event.target.checked)} />
+          Share column names and these instructions with the selected provider
+        </label>
+        <p className="muted">Column names can contain identifying information. The server removes common sensitive headers.</p>
+        <button type="button" className="ghost-button compact" disabled={loading || !path || !intent.trim() || !shareHeaders} onClick={ask}>
           {loading ? 'Reviewing headers…' : 'Suggest column mapping'}
         </button>
         {error && <p className="error-message" role="alert">{error}</p>}
@@ -88,11 +96,25 @@ export function ParticipantMappingAssistant({ projectId, path, onApply }: Partic
             )}
             {suggestion.explanation && <p>{suggestion.explanation}</p>}
             {suggestion.questions.length > 0 && <ul>{suggestion.questions.map((question) => <li key={question}>{question}</li>)}</ul>}
-            <button type="button" className="ghost-button compact" disabled={!id || !groupReady || applied}
-              onClick={() => { if (id) onApply({ id, group, label }); setApplied(true); }}>
+            {!!suggestion.withheld_header_count && <p>{suggestion.withheld_header_count} sensitive column names withheld.</p>}
+            {suggestion.provenance && <label>Reviewer
+              <input value={reviewer} maxLength={256} onChange={(event) => setReviewer(event.target.value)} />
+            </label>}
+            <button type="button" className="ghost-button compact"
+              disabled={!id || !groupReady || applied || Boolean(suggestion.provenance && !reviewer.trim())}
+              onClick={() => {
+                if (!id) return;
+                onApply({ id, group, label }, suggestion.provenance ? {
+                  provenance: suggestion.provenance,
+                  suggested: { ...suggestion.column_map, group_candidates: candidates },
+                  applied: { id_column: id, group_column: group || null, label_column: label || null },
+                  accepted_by: reviewer.trim(), accepted_at: new Date().toISOString(),
+                } : undefined);
+                setApplied(true);
+              }}>
               {group ? 'Use suggested mapping' : 'Use ID and label only'}
             </button>
-            {applied && <p role="status">Import fields updated. Review them and select Import Table.</p>}
+            {applied && <p role="status">Import fields updated. Review them and select Import table.</p>}
           </div>
         )}
       </div>

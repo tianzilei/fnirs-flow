@@ -170,6 +170,20 @@
     "sci_threshold",
     "significance_level"
   ],
+  "optional_by_template": {
+    "localization_projection_import": ["coordinate_set_id"],
+    "nirs_spm_surface_projection": ["coordinate_set_id"],
+    "ica_motion_correction": ["n_components"],
+    "mara_motion_correction": ["artifact_mask"],
+    "wtc_connectivity": ["pairs"],
+    "inter_brain_connectivity": ["surrogate"],
+    "group_summary": ["exclude_subjects"],
+    "group_design_matrix": ["covariates"],
+    "combat_harmonization": ["categorical_covariates", "continuous_covariates"],
+    "omm_reader": ["inf_path", "ext_path", "pat_path", "csv_path"],
+    "select_channels": ["include_channels", "exclude_channels"],
+    "assign_probe_geometry": ["point_mapping_path"]
+  },
   "positive_integer_name_parts": [
     "basis",
     "component",

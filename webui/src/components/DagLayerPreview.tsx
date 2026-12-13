@@ -19,7 +19,7 @@ export function DagLayerPreview({ layers, layerCount, stepCount }: DagLayerPrevi
       <header className="section-heading">
         <div>
           <h3 id="execution-dag-title">Execution DAG</h3>
-          <p className="muted">Layers show the dependency order of the compiled steps.</p>
+          <p className="muted">This directed acyclic graph (DAG) shows which steps depend on earlier layers.</p>
         </div>
         <ul className="dag-totals" aria-label="DAG totals">
           {totalLayers != null && <li><strong>{totalLayers}</strong> {totalLayers === 1 ? 'layer' : 'layers'}</li>}

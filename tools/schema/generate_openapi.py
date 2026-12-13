@@ -13,6 +13,7 @@ if str(REPOSITORY_ROOT) not in sys.path:
 
 OUTPUT = REPOSITORY_ROOT / "generated" / "openapi.json"
 TYPES_OUTPUT = REPOSITORY_ROOT / "webui" / "src" / "api" / "generated.ts"
+GUIDED_WRITE_OUTPUT = REPOSITORY_ROOT / "fnirs_flow" / "resources" / "schemas" / "guided_write_v1.json"
 
 
 def _ts_type(schema: dict[str, Any]) -> str:
@@ -82,6 +83,8 @@ def _generate_types(document: dict[str, Any]) -> str:
 
 def main() -> None:
     from fnirs_flow.api.app import app
+    from fnirs_flow.api.guided_actions import guided_action_catalog
+    from fnirs_flow.application.guided_contract import _GUIDED_WRITE_V1
 
     document = app.openapi()
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
@@ -89,6 +92,10 @@ def main() -> None:
     types_text = _generate_types(document)
     OUTPUT.write_text(openapi_text, encoding="utf-8")
     TYPES_OUTPUT.write_text(types_text, encoding="utf-8")
+    guided_writes = {
+        action: guided_action_catalog(document, only=action, include_host=True)[0] for action in _GUIDED_WRITE_V1
+    }
+    GUIDED_WRITE_OUTPUT.write_text(json.dumps(guided_writes, indent=2) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

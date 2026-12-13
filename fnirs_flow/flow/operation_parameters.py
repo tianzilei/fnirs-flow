@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from math import isclose, isfinite
+from sys import float_info
 from typing import Any
 
 OPERATION_ALIASES: dict[str, str] = {
@@ -43,6 +44,13 @@ REQUIRED_ATOM_PARAMETERS = {
     "short_channel_pca_design": ("short_channel_threshold", "n_components"),
 }
 
+_BAD_CHANNEL_DEFAULTS = {"sci_threshold": 0.8, "cv_threshold": 0.15, "snr_threshold": 2.0}
+_REVIEW_FIELDS = {
+    "bad_channel_detection": tuple(_BAD_CHANNEL_DEFAULTS),
+    "beer_lambert_law": ("ppf",),
+    "short_channel_regression": ("short_channel_threshold", "method", "require_short_channels"),
+}
+
 _BUILTIN_DEFAULTS: dict[str, dict[str, Any]] = {
     "beer_lambert_law": {"ppf": 6.0},
     "motion_correction": {"method": "tddr"},
@@ -57,8 +65,18 @@ def validate_recording_index(recording_index: int | None) -> None:
         raise ValueError("recording_index must be a non-negative integer")
 
 
+def resolve_operation(operation: Any, config: Any, atom_type: Any) -> str:
+    """Apply the compiler's precedence to typed atoms and unvalidated input."""
+    fallback = config.get("operation", atom_type) if isinstance(config, dict) else atom_type
+    return str(operation or fallback)
+
+
 def canonical_operation(operation_id: str) -> str:
     return OPERATION_ALIASES.get(operation_id, operation_id)
+
+
+def high_impact_parameter_names(operation: str) -> tuple[str, ...]:
+    return _REVIEW_FIELDS.get(operation, _REVIEW_FIELDS.get(canonical_operation(operation), ()))
 
 
 def is_legacy_mne_ar1_label(
@@ -123,7 +141,20 @@ def _positive_parameter(config: dict[str, Any], key: str) -> float:
 def resolve_builtin_parameters(operation: str, configured: dict[str, Any]) -> dict[str, Any]:
     """Return the parameters consumed by built-in handlers and recorded in the plan."""
     canonical = canonical_operation(operation)
+    if canonical == "filtering" and isinstance(configured.get("parameters"), dict):
+        configured = {**configured["parameters"], **{k: v for k, v in configured.items() if k != "parameters"}}
     parameters = {**_BUILTIN_DEFAULTS.get(canonical, {}), **configured}
+    if operation == "bad_channel_detection":
+        parameters = {**_BAD_CHANNEL_DEFAULTS, **parameters}
+    if canonical == "compute_qc":
+        for key in _BAD_CHANNEL_DEFAULTS:
+            if key not in parameters:
+                continue
+            value = parameters[key]
+            maximum = 1 if key == "sci_threshold" else float_info.max
+            if type(value) not in (int, float) or not 0 <= value <= maximum:
+                bounds = "between 0 and 1" if key == "sci_threshold" else "non-negative"
+                raise ValueError(f"{key} must be a finite number {bounds}.")
     if operation == "hardware_import" and parameters.get("hardware_format", "snirf") != "snirf":
         raise ValueError("Hardware import requires a SNIRF export. Native formats use their own readers.")
     if operation == "connectivity_analysis":
@@ -136,7 +167,14 @@ def resolve_builtin_parameters(operation: str, configured: dict[str, Any]) -> di
             )
         for key in ("metric", "frequency_band", "fisher_z"):
             parameters.pop(key, None)
-    if canonical == "cardiac_coupling_report":
+    if canonical == "beer_lambert_law":
+        ppf = parameters["ppf"]
+        factors = list(ppf.values()) if isinstance(ppf, dict) else ppf if isinstance(ppf, list | tuple) else [ppf]
+        if not factors:
+            raise ValueError("ppf must contain at least one positive factor.")
+        for factor in factors:
+            _positive_parameter({"ppf": factor}, "ppf")
+    elif canonical == "cardiac_coupling_report":
         parameters.update({key: _positive_parameter(configured, key) for key in REQUIRED_ATOM_PARAMETERS[canonical]})
         if parameters["band_low_hz"] >= parameters["band_high_hz"]:
             raise ValueError("The cardiac band's lower edge must be below its upper edge.")
@@ -153,7 +191,9 @@ def resolve_builtin_parameters(operation: str, configured: dict[str, Any]) -> di
     elif canonical == "filtering":
         if operation in {"bandpass", "notch", "lowpass"}:
             parameters["filter_type"] = operation
-        if "implementation" not in configured and "method" in configured:
+        if configured.get("method") in ("bandpass", "notch", "lowpass"):
+            parameters["filter_type"] = configured.get("filter_type", configured["method"])
+        elif "implementation" not in configured and "method" in configured:
             parameters["implementation"] = configured["method"]
         parameters.pop("method", None)
     elif canonical == "motion_correction" and operation in {"tddr", "wavelet", "spline", "ica", "pca", "cbsi"}:

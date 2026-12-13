@@ -9,7 +9,7 @@ for request and receipt details.
 
 ## 1. Bind and inspect the input
 
-- Create a project with **Analyze my data** or **Run the example**. Supply
+- Create a project with **Analyze my data** or **Set up the example**. Supply
   the root of a BIDS-NIRS task dataset with SNIRF recordings and their
   `events.tsv` files.
 - Confirm that discovery identifies the intended recordings and that
@@ -21,7 +21,8 @@ for request and receipt details.
 
 - Select **Save and check task**. Review the effective model, conditions,
   contrast weights, recording eligibility, short-channel policy, and risks.
-- Enter the approving researcher's name and select **Confirm analysis plan**.
+- Enter a name in **Operator Signature** and select **Sign & Confirm**.
+  Check the name and timestamp on the saved confirmation.
   The confirmation applies to the displayed plan revision and its recording
   scope.
 - After a change to the plan, obtain a current confirmation before submitting
@@ -32,7 +33,7 @@ for request and receipt details.
 
 - Select **Run recording preview**. Review QC, execution status, channel
   results, and any deviations in the preview.
-- Select **Run confirmed analysis** after the preview completes. Check the
+- Select **Run full analysis** after the preview completes. Check the
   formal batch scope and retain its run ID.
 - Verify the final status and successful, failed, and skipped recording
   counts. Use the artifact and failure manifests to inspect individual
@@ -46,12 +47,15 @@ estimate and reports undefined inference as missing. OLS is the default.
 
 ## 4. Verify the formal export and rehearse a rerun
 
-- Select **Export formal run package** for the completed batch. Confirm that
-  the run ID and snapshot ID match the reviewed results.
+- Select **Export full analysis package** for the completed batch. Check the run
+  and files, cancel, then reopen and sign for a new local archive. Select
+  **Confirm & Create ZIP**. Check that the ZIP matches the review, the run
+  and snapshot IDs match the results, and local archiving succeeds once.
 - The reproducibility archive contains the original compiled inputs, result
   tables, and artifact and failure manifests when available. Verify it with
   `fnirs-flow verify-package`.
-- Import the archive for read-only inspection and relink to the recordings.
+- Import the ZIP into a fresh project. Inspect the original workflow, execution
+  record and results in read-only mode, then relink to the recordings.
   To edit the Flow, fork the import into an editable project. Custom
   executable atoms require an explicit trust decision before execution.
 - Rerun using the relinked data and compatible backend environment. Review
@@ -82,7 +86,7 @@ produced each result.
 
 | ID | User task | Observable pass condition | Evidence |
 |---|---|---|---|
-| UX-01 | Start the right kind of project | **Analyze my data** and **Run the example** explain which data to use and open Guided analysis after creation. **New Project** opens the expert Flow. | Exercise all three entry points with a fresh Projects page. |
+| UX-01 | Start the right kind of project | **Analyze my data** and **Set up the example** explain which data to use and open Guided analysis after creation. **New project** opens the expert Flow. | Exercise all three entry points with a fresh Projects page. |
 | UX-02 | Resume a project and switch views | An existing guided project offers **Continue guided analysis** and **Open expert Flow**. Expert projects offer Flow directly. Switching views, refreshing, and opening another project show the correct project and saved plan. A pending status check leaves expert entry usable and preserves keyboard focus. | Browser routes, project and plan labels, and focus after a delayed response. |
 | UX-03 | Know the next step and approve a plan | The current stage is identifiable by text or an accessible state. Each stage has a heading and gives the prerequisite for its disabled action. The user can review the contrast, recording scope, and short-channel choice before confirmation. Preview requires the current confirmation and formal execution requires its successful preview. | Four-stage walkthrough, plan details, approval receipt, and disabled-action checks. |
 | UX-04 | Identify which analysis produced an output | Editing a choice or loading a different confirmation takes old evidence out of the current workflow. Previous attempts are labelled beside their results, and hidden preview evidence opens on request. The active formal action uses a preview tied to the current confirmation. | Old and current confirmation fixtures, UI state, and formal submission or absence of it. |
@@ -103,6 +107,13 @@ Friction with a workable alternative warrants medium priority. A confirmed
 failure keeps the checklist open. Keep UX-11 Pending until observed sessions
 provide evidence. Automated checks and an accessibility tree inspection
 support the evaluation alongside those sessions.
+The WebUI suite exercises keyboard interaction and axe checks for AI Settings
+and AI Draft Review. Its packaged AI scenario uses a local provider fixture
+in Chromium, Firefox, and WebKit. UX-11 still requires observed first-use
+and screen-reader sessions.
+The [automated UX-11 walkthrough](../../webui/e2e/guided-ux11-real.spec.ts)
+checks keyboard navigation and recovery in the packaged WebUI. Record each
+observed session separately, including the task, outcome and any assistance.
 
 ### Run the checks
 
@@ -115,8 +126,15 @@ result beside the expected behavior.
 npm --prefix webui run test:unit
 npm --prefix webui run build
 npm --prefix webui run test:e2e -- --project=chromium --project=firefox --project=webkit
+FNIRS_AI_PROVIDER_E2E=1 npm --prefix webui run test:e2e -- --project=chromium ai-assistance-real.spec.ts
 FNIRS_GUIDED_TEST_DATA=/path/to/public/bids-nirs npm --prefix webui run test:e2e -- --project=chromium guided-task-real.spec.ts
+FNIRS_GUIDED_TEST_DATA=/path/to/public/bids-nirs npm --prefix webui run test:e2e -- guided-ux11-real.spec.ts
 ```
+
+The provider test serves the packaged WebUI and uses a loopback HTTP provider
+with a test credential. It checks all three AI assistance entry points and
+failure recovery. The runner starts a separate project store and provider
+catalog for the test.
 
 - For UX-06, type a missing folder under a server-allowed root. Record what
   Projects says before creation and what Guided analysis reports after

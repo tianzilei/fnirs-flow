@@ -21,13 +21,17 @@ def import_project_package(
     with store.write_transaction(project_id, "flow_saved") as transaction:
         outdir = transaction.output_dir
         compiled = outdir / "compiled"
-        if compiled.exists():
-            remove_macos_metadata_paths(compiled)
-            shutil.rmtree(compiled)
+        # The previous revision is retained by the store. Replace only the
+        # transaction's staging tree, including any results of the old Flow.
+        if outdir.exists():
+            remove_macos_metadata_paths(outdir)
+            shutil.rmtree(outdir)
         result = import_package(package, outdir, relink_data=data_root is not None, data_root=data_root,
                                 project_layout=True, persist_binding=False)
         try:
             flow = load_flow_from_compiled_package(compiled)
+            if not (compiled / "flow.json").exists():
+                (compiled / "flow.json").write_text(json.dumps(flow, indent=2), encoding="utf-8")
         except FileNotFoundError as exc:
             raise ValueError("The package must include its Flow or both the plan and execution DAG.") from exc
         dataset_id = ""
@@ -51,6 +55,8 @@ def fork_imported_project(store: ProjectStore, project_id: str, fork_name: str) 
             result = fork_package(source.output_dir, copied, unfork=True)
             compiled = copied / "compiled"
             flow = load_flow_from_compiled_package(compiled)
+            if not (compiled / "flow.json").exists():
+                (compiled / "flow.json").write_text(json.dumps(flow, indent=2), encoding="utf-8")
             manifest = compiled / "data_manifest.json"
             dataset_id = ""
             binding = None
@@ -72,6 +78,8 @@ def fork_imported_project(store: ProjectStore, project_id: str, fork_name: str) 
 def relink_project_package(store: ProjectStore, project_id: str, root: Path) -> str:
     with store.write_transaction(project_id, "project_state_updated") as transaction:
         result = relink_package_data(transaction.output_dir, root, persist_binding=False)
+        if result["missing_paths"]:
+            raise ValueError(f"Missing package input: {result['missing_paths'][0]}")
         manifest = json.loads(Path(result["manifest_path"]).read_text(encoding="utf-8"))
         dataset_id = str(manifest.get("dataset_id") or "dataset")
         store.update_state(project_id, relinked_dataset_id=dataset_id, relinked_data_uri=f"external-data://{dataset_id}/")

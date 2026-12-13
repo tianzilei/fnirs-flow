@@ -46,7 +46,7 @@ export function DataImport({ onDiscover, datasets = DEFAULT_DATASETS }: DataImpo
         </div>
         <div className="page-actions">
           <button className="primary-button" onClick={handleDiscover} disabled={!selectedDataset || loading}>
-            {loading ? 'Discovering...' : 'Discover Dataset'}
+            {loading ? 'Discovering…' : 'Discover Dataset'}
           </button>
         </div>
       </section>

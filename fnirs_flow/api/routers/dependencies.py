@@ -64,7 +64,7 @@ async def get_dependency_plan(plan_id: str) -> dict[str, Any]:
     return found[0]
 
 
-async def _record_approval(plan_id: str) -> dict[str, Any]:
+async def _record_approval(plan_id: str, *, reject: bool = False) -> dict[str, Any]:
     from fnirs_flow.api.transaction import ProjectTransaction
     from fnirs_flow.dependencies.models import ApprovalRecord, DependencyPlan, InstallPolicy, PlanStatus
     from fnirs_flow.dependencies.policies import get_policy_manager
@@ -74,21 +74,29 @@ async def _record_approval(plan_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="Plan not found")
     plan_data, project_id = found
     plan = DependencyPlan.model_validate(plan_data)
-    if plan.status == PlanStatus.BLOCKED:
+    if not reject and plan.status == PlanStatus.BLOCKED:
         raise HTTPException(status_code=409, detail=plan.format_user_error())
     plan_key = f"{plan.plan_id}:{plan.revision}"
-    get_policy_manager().approve_plan(plan_key)
     approval = ApprovalRecord(
         plan_id=plan.plan_id,
         plan_revision=plan.revision,
-        decision=InstallPolicy.APPROVED_ONCE,
+        decision=InstallPolicy.NEVER if reject else InstallPolicy.APPROVED_ONCE,
         approved_at=datetime.now(timezone.utc).isoformat(),
     )
-    with ProjectTransaction(_store(), project_id, reason="dependency_plan_approved") as tx:
+    reason = "dependency_plan_rejected" if reject else "dependency_plan_approved"
+    with ProjectTransaction(_store(), project_id, reason=reason) as tx:
+        current_path = tx.output_dir / "compiled" / "dependency_plan.json"
+        if not current_path.exists() or json.loads(current_path.read_text(encoding="utf-8")) != plan_data:
+            raise HTTPException(status_code=409, detail="Dependency plan changed. Review the latest plan.")
         (tx.output_dir / "compiled" / "approval_record.json").write_text(
             approval.model_dump_json(indent=2), encoding="utf-8"
         )
         tx.commit()
+        # Publish the in-process decision only after durable approval, while still holding the lease.
+        if reject:
+            get_policy_manager().reject_plan(plan_key)
+            return {"status": "rejected", "plan_id": plan_id}
+        get_policy_manager().approve_plan(plan_key)
     return {
         "status": "approval_recorded",
         "plan_id": plan_id,
@@ -110,15 +118,7 @@ async def approve_dependency_plan(plan_id: str) -> dict[str, Any]:
 
 @router.post("/api/dependencies/plans/{plan_id}/reject")
 async def reject_dependency_plan(plan_id: str) -> dict[str, Any]:
-    from fnirs_flow.dependencies.models import DependencyPlan
-    from fnirs_flow.dependencies.policies import get_policy_manager
-
-    found = _find_plan(plan_id)
-    if found is None:
-        raise HTTPException(status_code=404, detail="Plan not found")
-    plan = DependencyPlan.model_validate(found[0])
-    get_policy_manager().reject_plan(f"{plan.plan_id}:{plan.revision}")
-    return {"status": "rejected", "plan_id": plan_id}
+    return await _record_approval(plan_id, reject=True)
 
 
 @router.get("/api/dependencies/installations/{task_id}")

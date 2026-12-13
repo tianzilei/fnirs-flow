@@ -6,8 +6,12 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
+from fnirs_flow.ai.parameter_contract import populate_parameter_reviews
 from fnirs_flow.flow.atoms import Position
-from fnirs_flow.registry.node_library import create_builtin_library
+from fnirs_flow.flow.operation_parameters import canonical_operation
+from fnirs_flow.flow.port_schemas import schema_accepts
+from fnirs_flow.registry.atom_templates import method_atom_catalog
+from fnirs_flow.registry.node_library import MethodAtomLibrary, create_builtin_library
 from fnirs_flow.registry.presets import create_builtin_preset_library
 from fnirs_flow.registry.scenarios import ScenarioRegistry
 from fnirs_flow.resources import load_example_flow
@@ -37,7 +41,9 @@ TASK_GLM_TEMPLATE_ORDER = [
     ("roi_output", "roi_output"),
 ]
 
-HIGH_IMPACT_TYPES = {"motion_correction", "filtering", "design_matrix", "first_level_glm", "contrast"}
+GENERAL_REVIEW_OPERATIONS = {
+    "motion_correction", "filtering", "build_design_matrix", "first_level_glm", "estimate_contrast",
+}
 
 
 def _scenario_template_plan(scenario_id: str, required_atom_types: list[str]) -> list[tuple[str, str]]:
@@ -83,7 +89,8 @@ def _connect_schema_matched_ports(nodes: list[dict[str, Any]]) -> list[dict[str,
                     (
                         port
                         for port in source.get("ports", [])
-                        if port.get("direction") == "out" and port.get("schema") == target_schema
+                        if port.get("direction") == "out" and isinstance(port.get("schema"), str)
+                        and isinstance(target_schema, str) and schema_accepts(port["schema"], target_schema)
                     ),
                     None,
                 )
@@ -144,7 +151,7 @@ def generate_draft_flow(
         data_format: Data format (snirf, nirx, hitachi, etc.)
         conditions: Planned comparison conditions for task-based designs.
         model_conditions: Ordered model labels, including any additional recorded regressors.
-        model_name: Identifier for the generation model.
+        model_name: Accepted for compatibility with callers of the template builder.
         assumptions: List of assumptions made during generation.
         user_confirmations: Items requiring user confirmation.
 
@@ -156,8 +163,9 @@ def generate_draft_flow(
         flow["flow_id"] = f"draft-processed-hb-{uuid.uuid4().hex[:8]}"
         flow["name"] = study_name or "Vendor-processed Hb draft"
         flow["metadata"]["ai_generation"] = {
-            "generated_by": "generative_ai",
-            "model": model_name,
+            "generated_by": "template_based",
+            "generation_source": "template",
+            "model": "template_based",
             "created_at": datetime.now(timezone.utc).isoformat(),
             "input_summary": "Vendor-processed Hb from the frozen manifest",
             "assumptions": ["Signal is vendor-processed Hb. Absolute units are unverified.", *(assumptions or [])],
@@ -168,6 +176,7 @@ def generate_draft_flow(
             "confirmed_parameters": [],
             "not_used_for_execution": True,
         }
+        populate_parameter_reviews(flow)
         return flow
 
     if data_format.casefold() not in {"snirf", "bids-snirf"}:
@@ -178,7 +187,9 @@ def generate_draft_flow(
     if scenario is None:
         raise ValueError(f"Unknown scenario: {scenario_id}. Available: {list(registry._scenarios.keys())}")
 
-    node_lib = create_builtin_library()
+    templates, _, _ = method_atom_catalog(create_builtin_library().all())
+    node_lib = MethodAtomLibrary()
+    node_lib.register_many(templates)
     preset_lib = create_builtin_preset_library()
 
     planned_conditions = list(dict.fromkeys(conditions or []))
@@ -191,6 +202,7 @@ def generate_draft_flow(
     # default path; broad optional branches that need unavailable external
     # inputs (physiology/confounds/etc.) stay in the library for manual use.
     nodes: list[dict[str, Any]] = []
+    default_confirmations = []
     template_plan = _scenario_template_plan(scenario_id, scenario.required_atom_types)
     missing_templates = [
         f"{atom_type} ({template_id})" for atom_type, template_id in template_plan if node_lib.get(template_id) is None
@@ -233,15 +245,9 @@ def generate_draft_flow(
         node["readiness_status"] = "configured"
 
         # Mark high-impact atoms
-        if atom_type in HIGH_IMPACT_TYPES or node.get("atom_type") in HIGH_IMPACT_TYPES:
+        if canonical_operation(node["operation"]) in GENERAL_REVIEW_OPERATIONS:
             node["readiness_status"] = "needs_attention"
-            node["requires_review"] = True
-        if atom_type == "design_matrix":
-            metadata = node.setdefault("metadata", {})
-            metadata["order_contract"] = {
-                "allowed_upstream_categories": ["design", "preprocessing"],
-            }
-
+            default_confirmations.append(f"{node_id}: confirm parameters match study design")
         nodes.append(node)
 
     edges = _connect_schema_matched_ports(nodes)
@@ -273,10 +279,6 @@ def generate_draft_flow(
     all_assumptions = default_assumptions + (assumptions or [])
 
     # Build confirmations
-    default_confirmations = []
-    for atom_type in scenario.required_atom_types:
-        if atom_type in ("motion_correction", "filtering", "design_matrix", "first_level_glm", "contrast"):
-            default_confirmations.append(f"{atom_type}: confirm parameters match study design")
     if scenario_id == "task":
         default_confirmations.append(
             "Verify condition names, event mapping, and contrast weights against the study design."
@@ -285,19 +287,18 @@ def generate_draft_flow(
 
     # Build flow
     now = datetime.now(timezone.utc).isoformat()
-    flow: dict[str, Any] = {
+    flow = {
         "schema_version": "0.4.0",
         "flow_id": f"draft-{scenario_id}-{uuid.uuid4().hex[:8]}",
         "name": study_name or f"AI Draft: {scenario.name}",
-        "description": (
-            f"AI-generated candidate flow for {scenario.description}. Requires user review before execution."
-        ),
+        "description": f"Candidate flow based on {scenario.description}. Requires user review before execution.",
         "metadata": {
-            "author": "ai-draft",
-            "tags": [scenario_id, "ai-generated"],
+            "author": "fnirs-flow",
+            "tags": [scenario_id, "template-draft"],
             "ai_generation": {
-                "generated_by": "generative_ai",
-                "model": model_name,
+                "generated_by": "template_based",
+                "generation_source": "template",
+                "model": "template_based",
                 "created_at": now,
                 "input_summary": f"Scenario: {scenario_id}, format: {data_format}",
                 "assumptions": all_assumptions,
@@ -310,4 +311,5 @@ def generate_draft_flow(
         "edges": edges,
     }
 
+    populate_parameter_reviews(flow)
     return flow

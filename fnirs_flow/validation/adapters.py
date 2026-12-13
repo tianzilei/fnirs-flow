@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-from fnirs_flow.flow.models import FlowGraph
+from fnirs_flow.flow.models import AdapterDefinition, FlowGraph
+from fnirs_flow.flow.port_schemas import schema_accepts as schema_accepts
 from fnirs_flow.validation.models import RiskItem
 
 
-def schema_accepts(source: str, target: str) -> bool:
-    """A typed input must handle every alternative offered by its source."""
-    source_types = {member.strip() for member in source.split("|")}
-    target_types = {member.strip() for member in target.split("|")}
-    return source_types <= target_types
+def matching_adapters(flow: FlowGraph, source: str, target: str) -> list[AdapterDefinition]:
+    return [a for a in flow.adapter_registry if a.source_type == source and a.target_type == target]
 
 
 def validate_adapters(flow: FlowGraph) -> list[RiskItem]:
@@ -129,11 +127,7 @@ def validate_adapters(flow: FlowGraph) -> list[RiskItem]:
         else:
             # No adapter specified and types don't match directly
             # Try to find a compatible adapter
-            candidates = [
-                a
-                for a in flow.adapter_registry
-                if (a.source_type == source_port.port_schema and a.target_type == target_port.port_schema)
-            ]
+            candidates = matching_adapters(flow, source_port.port_schema, target_port.port_schema)
             if len(candidates) == 1:
                 # Auto-resolve
                 risks.append(

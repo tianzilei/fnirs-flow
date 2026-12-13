@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 from threading import Event
 
@@ -25,6 +26,18 @@ from fnirs_flow.application.task_preview import TaskPreviewScope, first_level_da
 from fnirs_flow.execution.errors import ExecutionCancelledError
 
 _RECORD = "sub-01_task-test"
+_OPERATOR = {"X-FNIRS-Operator-Token": "fixture-guided-operator-credential"}
+
+
+@pytest.fixture(autouse=True)
+def guided_http_settings(tmp_path, monkeypatch):
+    from fnirs_flow.api.app import app
+    from fnirs_flow.settings import settings
+
+    monkeypatch.setitem(app.state._state, "settings", replace(
+        settings, allowed_path_roots=(tmp_path.resolve(),),
+        guided_operator_name="Fixture owner", guided_operator_token=_OPERATOR["X-FNIRS-Operator-Token"],
+    ))
 
 
 @pytest.fixture()
@@ -207,12 +220,30 @@ def test_guided_submission_validation_does_not_echo_rejected_input(tmp_path, mon
 
 def test_guided_action_catalog_exposes_scoped_native_tools(monkeypatch):
     from fnirs_flow.api.app import app
+    from fnirs_flow.api.guided_actions import _resolve_schema
 
     client = TestClient(app)
     result = client.get("/api/guided-task/actions")
     assert result.status_code == 200 and result.json()["enabled"]
-    actions = {entry["tool"]["function"]["name"]: entry for entry in result.json()["actions"]}
-    assert len(actions) == 17
+    model_actions = {entry["tool"]["function"]["name"]: entry for entry in result.json()["actions"]}
+    assert len(model_actions) == 19
+    assert "create_project" not in model_actions
+    limited = client.get("/api/guided-task/actions", params={"only": "create_project"})
+    assert limited.json() == {"enabled": True, "actions": []}
+    for name, signer in (("confirm_task", "approved_by"), ("archive_formal", "archived_by")):
+        entry = model_actions[name]
+        assert "headers" not in entry["http"]
+        assert signer in entry["http"]["arguments"]["body"]
+        assert signer in entry["tool"]["function"]["parameters"]["required"]
+    assert client.get("/api/guided-task/actions", params={"audience": "host"}).status_code == 403
+    host = client.get("/api/guided-task/actions", params={"audience": "host"}, headers=_OPERATOR)
+    assert host.status_code == 200
+    actions = {entry["tool"]["function"]["name"]: entry for entry in host.json()["actions"]}
+    assert len(actions) == 20
+    creation_headers = actions["create_project"]["http"]["headers"]
+    assert set(creation_headers) == {"Idempotency-Key", "X-FNIRS-Operator-Token"}
+    assert creation_headers["Idempotency-Key"]["required"] is False
+    assert creation_headers["X-FNIRS-Operator-Token"]["required"] is True
     assert actions["bind_task_data"]["http"]["arguments"]["body"] == ["revision"]
     bind_parameters = actions["bind_task_data"]["tool"]["function"]["parameters"]
     assert list(bind_parameters["properties"]) == bind_parameters["required"] == ["revision"]
@@ -234,15 +265,16 @@ def test_guided_action_catalog_exposes_scoped_native_tools(monkeypatch):
         assert set(action["http"]["arguments"]["body"]) == set(parameters["required"]) == body_fields
         assert set(parameters["properties"]) == body_fields | {"view"}
         assert parameters["additionalProperties"] is False
-        assert parameters["properties"]["idempotency_key"] == {
-            "minLength": 1, "maxLength": 200, "type": "string",
-        }
+        key_schema = {"minLength": 1, "maxLength": 200, "type": "string"}
+        if name == "start_preview":
+            key_schema["pattern"] = r"\S"
+        assert parameters["properties"]["idempotency_key"] == key_schema
     assert actions["read_preview"]["http"]["arguments"]["path"] == ["attempt_id"]
     for name in ("read_preview", "read_formal"):
         scoped = client.get("/api/guided-task/actions", params={"only": name}).json()
         assert scoped["status_wait_max_seconds"] == 5
-        assert "wait_seconds" not in actions[name]["http"]["arguments"]["query"]
         (action,) = scoped["actions"]
+        assert action == actions[name]
         assert "wait_seconds" in action["http"]["arguments"]["query"]
         wait = action["tool"]["function"]["parameters"]["properties"]["wait_seconds"]
         assert (wait["minimum"], wait["maximum"], wait["default"]) == (0, 5, 0)
@@ -252,11 +284,17 @@ def test_guided_action_catalog_exposes_scoped_native_tools(monkeypatch):
     assert actions["export_formal"]["http"]["arguments"]["body"] == ["run_id"]
     assert actions["read_export"]["http"]["method"] == "GET"
     assert actions["read_export"]["http"]["arguments"]["query"] == ["run_id"]
-    for name in ("export_formal", "read_export"):
+    confirm = actions["confirm_export"]["tool"]["function"]["parameters"]
+    assert set(confirm["properties"]) == {"run_id", "review_id", "archived_by"}
+    assert set(confirm["required"]) == {"run_id", "review_id"}
+    direct = actions["export_formal"]["tool"]["function"]["parameters"]
+    assert confirm["properties"]["run_id"] == direct["properties"]["run_id"]
+    for name in ("export_formal", "preview_export", "read_export"):
         parameters = actions[name]["tool"]["function"]["parameters"]
         assert parameters["additionalProperties"] is False
         assert list(parameters["properties"]) == parameters["required"] == ["run_id"]
     assert actions["archive_formal"]["http"]["arguments"]["path"] == ["attempt_id"]
+    assert actions["cancel_preview"]["http"]["arguments"] == {"body": [], "path": ["attempt_id"], "query": []}
     for name in (
         "prepare_task", "read_task_plan", "confirm_task", "read_confirmation", "start_preview", "read_preview",
         "start_formal", "read_formal", "recover_submission",
@@ -268,16 +306,163 @@ def test_guided_action_catalog_exposes_scoped_native_tools(monkeypatch):
         assert actions[name]["tool"]["function"]["parameters"]["required"] == []
     assert actions["read_task_history"]["http"]["method"] == "GET"
     assert actions["read_task_history"]["http"]["arguments"]["query"] == ["before"]
+    schema = app.openapi()
     for action in actions.values():
         target = action["http"]
-        assert target["method"].lower() in app.openapi()["paths"][target["path"]]
-    limited = client.get("/api/guided-task/actions", params={"only": "confirm_task"})
+        operation = schema["paths"][target["path"]][target["method"].lower()]
+        body_schema = operation.get("requestBody", {}).get("content", {}).get("application/json", {}).get("schema", {})
+        body = _resolve_schema(schema, body_schema)
+        fields = dict(body.get("properties", {}))
+        required = set(body.get("required", []))
+        arguments = {"body": list(fields), "path": [], "query": []}
+        headers = {}
+        for field in operation.get("parameters", []):
+            name, location = field["name"], field["in"]
+            if location == "header":
+                headers[name] = {"schema": field["schema"], "required": field["required"]}
+            elif name != "project_id":
+                arguments[location].append(name)
+                fields[name] = field["schema"]
+                if field["required"]:
+                    required.add(name)
+        if any("GuidedOperator" in rule for rule in operation.get("security", [])):
+            headers["X-FNIRS-Operator-Token"] = {"schema": {"type": "string"}, "required": True}
+        parameters = action["tool"]["function"]["parameters"]
+        assert target["arguments"] == arguments and target.get("headers", {}) == headers
+        assert set(parameters["properties"]) == fields.keys() and set(parameters["required"]) == required
+        strict_body = not body or body.get("additionalProperties") is False
+        assert (parameters.get("additionalProperties") is False) == strict_body
+    guided_writes = {(path, method.upper()) for path, methods in schema["paths"].items()
+                     if "/guided-task" in path
+                     for method in methods if method in {"post", "put", "patch", "delete"}}
+    assert guided_writes <= {(binding["path"], binding["method"])
+                             for action in actions.values() for binding in (action["http"],)}
+    limited = client.get(
+        "/api/guided-task/actions", params={"only": "confirm_task", "audience": "host"}, headers=_OPERATOR,
+    )
     assert limited.json() == {"enabled": True, "actions": [actions["confirm_task"]]}
     assert client.get("/api/guided-task/actions", params={"only": "unknown"}).json() == {
         "enabled": True, "actions": [],
     }
     monkeypatch.setenv("FNIRS_GUIDED_TASK", "0")
     assert client.get("/api/guided-task/actions").json() == {"enabled": False, "actions": []}
+
+
+def test_guided_project_creation_route_requires_operator_and_replays_header(tmp_path, monkeypatch):
+    import fnirs_flow.api.app as api_module
+
+    store = ProjectStore(tmp_path / "projects")
+    monkeypatch.setattr(api_module, "_store", store)
+    client = TestClient(api_module.app)
+    response = client.get("/api/guided-task/actions", params={"only": "create_project", "audience": "host"},
+                          headers=_OPERATOR)
+    binding = response.json()["actions"][0]["http"]
+    key_header = "Idempotency-Key"
+    assert key_header in binding["headers"]
+    headers = {**_OPERATOR, key_header: "a-guided-creation-key"}
+    body = {"name": "Guided project", "data_root": str(tmp_path)}
+    assert client.post(binding["path"], json=body).status_code == 403
+    assert client.post(binding["path"], json={**body, "revision": 0}, headers=headers).status_code == 422
+    assert store.list_all() == []
+    created = client.post(binding["path"], json=body, headers=headers)
+    replayed = client.post(binding["path"], json=body, headers=headers)
+    assert created.status_code == replayed.status_code == 200
+    assert replayed.json()["id"] == created.json()["id"]
+    assert len(store.list_all()) == 1
+
+
+def test_guided_task_uses_only_the_authorized_project_folder(prepared, monkeypatch, tmp_path):
+    from fnirs_flow.api import app as api_module
+
+    store, project_id, _ = prepared
+    monkeypatch.setattr(api_module, "_store", store)
+    client = TestClient(api_module.app)
+    base = f"/api/projects/{project_id}/guided-task"
+    revision = store.get(project_id).revision
+    for suffix in ("bind", "write/v1/bind"):
+        from fnirs_flow.application.guided_contract import (
+            GUIDED_WRITE_CONTRACT_HEADER,
+            guided_write_contract,
+            guided_write_v1,
+        )
+
+        _, entry = guided_write_v1("bind_task_data")
+        response = client.post(f"{base}/{suffix}", json={"revision": revision, "data_path": "elsewhere"},
+                               headers={GUIDED_WRITE_CONTRACT_HEADER: guided_write_contract(entry)})
+        assert response.status_code == 422
+    assert store.get(project_id).revision == revision
+    assert client.get(base, params={"record_id": _RECORD}).status_code == 200
+    new_root = tmp_path / "revoked-scope"
+    new_root.mkdir()
+    settings = api_module.app.state.settings
+    monkeypatch.setitem(api_module.app.state._state, "settings", replace(settings, allowed_path_roots=(new_root,)))
+    blocked = client.get(base, params={"record_id": _RECORD})
+    assert blocked.status_code == 403 and blocked.json()["detail"]["code"] == "DATA_ROOT_NOT_AUTHORIZED"
+
+
+def test_operator_token_must_be_separate_from_general_api_key(monkeypatch):
+    from fnirs_flow.api.app import app
+
+    settings = app.state.settings
+    monkeypatch.setitem(app.state._state, "settings", replace(settings, api_key=settings.guided_operator_token))
+    denied = TestClient(app).get("/api/guided-task/actions", params={"audience": "host"}, headers=_OPERATOR)
+    assert denied.status_code == 403
+    assert denied.json()["detail"]["code"] == "GUIDED_OPERATOR_REQUIRED"
+
+
+def test_unconfirmed_guided_job_is_rejected_before_execution(prepared):
+    from fnirs_flow.application.execution_use_cases import execute_project_runs
+
+    store, project_id, _ = prepared
+    with pytest.raises(ValueError, match="approved formal run"):
+        execute_project_runs(store, project_id)
+
+
+def test_flow_editor_preserves_server_owned_guided_setup(prepared, monkeypatch):
+    import fnirs_flow.api.app as api_module
+
+    store, project_id, _ = prepared
+    monkeypatch.setattr(api_module, "_store", store)
+    client = TestClient(api_module.app)
+    base = f"/api/projects/{project_id}"
+    current = client.get(f"{base}/flow")
+    flow = current.json()
+    guided = flow["metadata"]["checklist"].pop("guided_task")
+    flow["name"] = "Edited Flow name"
+    saved = client.put(f"{base}/flow", json={"flow": flow}, headers={"If-Match": current.headers["etag"]})
+    assert saved.status_code == 200
+    persisted = client.get(f"{base}/flow").json()
+    assert persisted["name"] == "Edited Flow name"
+    assert persisted["metadata"]["checklist"]["guided_task"] == guided
+    denied = client.post(f"{base}/execute")
+    assert denied.status_code == 409 and denied.json()["detail"]["code"] == "GUIDED_EXECUTION_REQUIRED"
+
+def test_legacy_unverified_approval_requires_operator_to_renew_it(prepared, monkeypatch):
+    from fnirs_flow.api import app as api_module
+
+    store, project_id, _ = prepared
+    monkeypatch.setattr(api_module, "_store", store)
+    monkeypatch.setattr(
+        task_confirmation, "inspect_mne_task_inputs", lambda *_args, **_kwargs: ({"task": 1, "control": 1}, 0),
+    )
+    plan = task_confirmation.prepare_guided_task(store, project_id, _choice(store, project_id))
+    approval = task_confirmation.TaskApprovalRequest(
+        plan_id=plan.plan_id, approved_by="Fixture owner", preview_record_id=_RECORD, formal_record_ids=[_RECORD],
+    )
+    saved = task_confirmation.confirm_task(store, project_id, approval)
+    with store.write_transaction(project_id, "write_legacy_confirmation") as tx:
+        old_record = tx.output_dir / "guided_task/confirmation.json"
+        old_record.write_text(saved.model_dump_json(exclude={"operator_verified", "approval_method"}))
+        tx.commit()
+    base = f"/api/projects/{project_id}/guided-task"
+    client = TestClient(api_module.app)
+    assert client.get(f"{base}/confirmation").json()["status"] == "stale"
+    with pytest.raises(task_confirmation.TaskConfirmationError, match="Sign the current task plan"):
+        task_confirmation.check_confirmation(store, project_id, saved.confirmation_id)
+    renewal = client.post(f"{base}/confirmation", json=approval.model_dump(), headers=_OPERATOR)
+    assert renewal.status_code == 200, renewal.text
+    assert renewal.json()["confirmation"]["confirmation_id"] != saved.confirmation_id
+    assert client.get(f"{base}/confirmation").json()["status"] == "current"
 
 
 def test_guided_history_uses_saved_snapshots_and_project_scoped_paging(prepared, monkeypatch):
@@ -305,7 +490,7 @@ def test_guided_history_uses_saved_snapshots_and_project_scoped_paging(prepared,
     ):
         attempt = f"attempt-{index:02d}"
         prefix = f"/api/projects/{owner}"
-        route = "guided-task/previews" if preview else "attempts"
+        route = "guided-task/previews" if preview else "guided-task/attempts" if formal else "attempts"
         result = None
         if snapshot_id:
             result = ExecuteResult(
@@ -381,7 +566,8 @@ def test_guided_history_uses_saved_snapshots_and_project_scoped_paging(prepared,
         for entry in (previous, recent):
             assert entry["next_request"] == {
                 "action": "export_formal", "method": "POST",
-                "path": f"/api/projects/{project_id}/export-package", "body": {"run_id": entry["attempt_id"]},
+                "path": f"/api/projects/{project_id}/guided-task/export-package",
+                "body": {"run_id": entry["attempt_id"]},
             }
         large_attempt = remember(11, snapshot_id=later.snapshot_id, record_prefix="long-recording-label-" * 6)
         large = client.get(path).json()["attempts"][0]
@@ -645,9 +831,14 @@ def test_action_receipts_prefill_state_and_leave_scientific_choices_and_authoriz
     assert missing["status"] == "missing"
     assert missing["confirmation"] is None and missing["next_request"] is None
 
-    authorization = {**plan["next_request"]["body"], "approved_by": "Fixture owner"}
+    authorization = {**plan["next_request"]["body"], "approved_by": "  \u738b \u7814  "}
+    for invalid in (None, "", "   ", "x" * 201):
+        denied = client.post(f"{path}/confirmation", json={**authorization, "approved_by": invalid}, params=params)
+        assert denied.status_code == 422
+    assert client.post(f"{path}/confirmation", json=plan["next_request"]["body"], headers=_OPERATOR).status_code == 422
+    assert client.post(f"/api/projects/{project_id}/execute").json()["detail"]["code"] == "GUIDED_EXECUTION_REQUIRED"
     unsolicited = client.post(
-        f"{path}/confirmation", params=params,
+        f"{path}/confirmation", params=params, headers=_OPERATOR,
         json={**authorization, "execution_plan_sha256": "different", "project_id": "other"},
     )
     assert unsolicited.status_code == 422
@@ -657,7 +848,8 @@ def test_action_receipts_prefill_state_and_leave_scientific_choices_and_authoriz
     }
     assert store.get(project_id).revision == plan["revision"]
     rejected = client.post(
-        f"{path}/confirmation", json={**authorization, "formal_record_ids": ["other"]}, params=params,
+        f"{path}/confirmation", json={**authorization, "formal_record_ids": ["other"]},
+        params=params, headers=_OPERATOR,
     )
     assert rejected.status_code == 409 and rejected.json()["detail"]["code"] == "TASK_CONFIRMATION_STALE"
     review_request = rejected.json()["detail"]["next_request"]
@@ -673,6 +865,12 @@ def test_action_receipts_prefill_state_and_leave_scientific_choices_and_authoriz
     approval = response.json()
     assert client.get(path).json()["guided_write_sha256"] is None
     confirmation = approval["confirmation"]
+    assert confirmation["approved_by"] == "\u738b \u7814" and confirmation["approved_at"]
+    assert confirmation["approval_method"] == "operator_signature"
+    assert not confirmation.get("operator_verified")
+    retry = client.post(f"{path}/confirmation", json=authorization, params=params)
+    assert retry.json()["confirmation"] == confirmation
+    assert store.get(project_id).revision == approval["revision"]
     assert confirmation["plan"]["plan_id"] == plan["plan_id"]
     assert "next_request" not in confirmation["plan"]
     assert approval["next_request"]["body"] == {
@@ -690,7 +888,7 @@ def test_action_receipts_prefill_state_and_leave_scientific_choices_and_authoriz
     assert current["revision"] == stored["revision"] == approval["revision"] == store.get(project_id).revision
     if view == "receipt":
         assert approval["view"] == "receipt" and approval["details_url"] == f"{path}/confirmation"
-        assert confirmation["approved_by"] == "Fixture owner"
+        assert confirmation["approved_by"] == "\u738b \u7814"
         assert confirmation["plan"]["formal_record_ids"] == [_RECORD]
         assert confirmation["plan"]["data_sha256"] == plan["data_sha256"]
         assert confirmation["plan"]["execution_plan_sha256"] == plan["execution_plan_sha256"]
@@ -708,6 +906,78 @@ def test_action_receipts_prefill_state_and_leave_scientific_choices_and_authoriz
     assert unavailable.status_code == 409
     detail = unavailable.json()["detail"]
     assert detail["code"] == "TASK_CONFIRMATION_STALE" and "next_request" not in detail
+
+
+def test_guided_preview_requires_approval_before_queueing_canonical_and_v1(prepared, monkeypatch):
+    import fnirs_flow.api.app as api_module
+    from fnirs_flow.application.guided_contract import (
+        GUIDED_WRITE_CONTRACT_HEADER,
+        guided_write_contract,
+        guided_write_v1,
+    )
+
+    store, project_id, _ = prepared
+    monkeypatch.setattr(
+        task_confirmation, "inspect_mne_task_inputs", lambda *args, **kwargs: ({"task": 1, "control": 1}, 0),
+    )
+    plan = task_confirmation.prepare_guided_task(store, project_id, _choice(store, project_id))
+    jobs = ExecutionJobManager(store, recover=False)
+    monkeypatch.setattr(api_module, "_store", store)
+    monkeypatch.setattr(api_module, "_job_manager", jobs)
+    submitted = []
+    monkeypatch.setattr(jobs, "_submit", submitted.append)
+    client = TestClient(api_module.app)
+    root = f"/api/projects/{project_id}/guided-task"
+    suffix, contract = guided_write_v1("confirm_task")
+    response = client.post(
+        f"{root}/write/v1/{suffix}",
+        json={"plan_id": plan.plan_id, "approved_by": "Fixture owner", "preview_record_id": _RECORD,
+              "formal_record_ids": [_RECORD]},
+        headers={**_OPERATOR, GUIDED_WRITE_CONTRACT_HEADER: guided_write_contract(contract)},
+    )
+    assert response.status_code == 200, response.text
+    confirmation_id = response.json()["confirmation"]["confirmation_id"]
+    revision = store.get(project_id).revision
+    suffix, contract = guided_write_v1("start_preview")
+    valid = {"record_id": _RECORD, "confirmation_id": confirmation_id, "idempotency_key": "key"}
+    try:
+        for endpoint, headers in (
+            (f"{root}/previews", {}),
+            (f"{root}/write/v1/{suffix}", {GUIDED_WRITE_CONTRACT_HEADER: guided_write_contract(contract)}),
+        ):
+            for body in (
+                {"record_id": _RECORD},
+                {"record_id": _RECORD, "confirmation_id": confirmation_id},
+                {"record_id": _RECORD, "idempotency_key": "key"},
+                {**valid, "idempotency_key": ""},
+                {**valid, "idempotency_key": " "},
+                {**valid, "confirmation_id": " "},
+                {**valid, "data_path": "/other"},
+            ):
+                response = client.post(endpoint, json=body, headers=headers)
+                assert response.status_code == 422, response.text
+            response = client.post(endpoint, json={**valid, "confirmation_id": "missing"}, headers=headers)
+            assert response.status_code == 409 and response.json()["detail"]["code"] == "TASK_CONFIRMATION_STALE"
+        assert jobs.list(project_id, preview=True) == [] and submitted == []
+        assert client.put(root, json=_choice(store, project_id).model_dump()).status_code == 405
+        assert store.get(project_id).revision == revision
+
+        for n, (endpoint, headers) in enumerate((
+            (f"{root}/previews", {}),
+            (f"{root}/write/v1/{suffix}", {GUIDED_WRITE_CONTRACT_HEADER: guided_write_contract(contract)}),
+        )):
+            key = f" key-{n} "
+            response = client.post(endpoint, json={**valid, "idempotency_key": key}, headers=headers)
+            assert response.status_code == 202, response.text
+            attempt_id = response.json()["attempt_id"]
+            assert submitted[-1] == (project_id, attempt_id)
+            assert jobs.find_submission(project_id, key).attempt_id == attempt_id
+            cancel = f"{root}/previews/{attempt_id}/cancel"
+            assert client.post(cancel, json={"run_id": "other"}).status_code == 422
+            assert client.get(f"{root}/previews/{attempt_id}").json()["status"] == "queued"
+            assert client.post(cancel).status_code == 200
+    finally:
+        jobs.shutdown()
 
 
 def test_guided_run_returns_read_only_preview_recovery_under_valid_confirmation(prepared, monkeypatch):
@@ -751,6 +1021,7 @@ def test_guided_run_returns_read_only_preview_recovery_under_valid_confirmation(
             if state:
                 jobs._remember(ExecutionJobRead(
                     attempt_id="preview-01", project_id=project_id, confirmation_id=confirmation_id,
+                    submission_scope=f"preview:{_RECORD}",
                     status=state, status_url=preview_path, created_at="now",
                     error="Preview interrupted" if state == "failed" else None,
                 ), scope)
@@ -793,6 +1064,7 @@ def test_guided_run_rechecks_confirmation_when_revision_changes_before_queueing(
     scope = prepare_task_preview(store, project_id, _RECORD)
     jobs._remember(ExecutionJobRead(
         attempt_id=preview_id, project_id=project_id, confirmation_id=approval.confirmation_id,
+        submission_scope=f"preview:{_RECORD}",
         status="completed", status_url=f"{path}/previews/{preview_id}", created_at="now",
         result=ExecuteResult(total_runs=1, successful=1, failed=0),
     ), scope)
@@ -912,6 +1184,7 @@ def test_guided_submission_rejects_replaced_approval_during_validation(prepared,
     if kind == "formal":
         jobs._remember(ExecutionJobRead(
             attempt_id="preview", project_id=project_id, confirmation_id=approved.confirmation_id,
+            submission_scope=f"preview:{_RECORD}",
             status="completed", status_url=f"{path}/previews/preview", created_at="now",
             result=ExecuteResult(total_runs=1, successful=1, failed=0),
         ), prepare_task_preview(store, project_id, _RECORD))
@@ -1041,10 +1314,11 @@ def test_confirmation_write_receipt_keeps_committed_revision(prepared, monkeypat
     monkeypatch.setattr(router, "confirm_task_with_revision", change_after_commit)
     path = f"/api/projects/{project_id}/guided-task/confirmation"
     client = TestClient(api_module.app)
-    response = client.post(path, params={"view": view}, json=request.model_dump())
+    response = client.post(path, params={"view": view}, json=request.model_dump(), headers=_OPERATOR)
     assert response.status_code == 200
     receipt = response.json()
     assert receipt["revision"] == plan.revision + 1
+    assert receipt["plan_revision"] == plan.revision
     assert receipt["confirmation"]["approved_by"] == request.approved_by
     assert receipt["next_action"] == "read_confirmation"
     assert receipt["next_request"] == {
@@ -1052,6 +1326,8 @@ def test_confirmation_write_receipt_keeps_committed_revision(prepared, monkeypat
     }
     current = client.get(path, params=receipt["next_request"]["arguments"]).json()
     assert current["revision"] == receipt["revision"] + 1
+    if scenario == "plan":
+        assert current["plan_revision"] == receipt["plan_revision"]
     if scenario == "plan":
         assert current["status"] == "stale" and current["next_request"] is None
     else:

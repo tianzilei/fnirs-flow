@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import zipfile
 from copy import deepcopy
 from hashlib import sha256
 from http.client import IncompleteRead, RemoteDisconnected
@@ -22,7 +23,34 @@ class _TruncatedBody(BytesIO):
         raise IncompleteRead(b'{"detail":', 32)
 
 
+@pytest.fixture(autouse=True)
+def operator_environment(monkeypatch):
+    monkeypatch.setenv("FNIRS_GUIDED_OPERATOR_TOKEN", "fixture-local-operator-token")
+
+
 class TestCLI:
+    def test_export_needs_no_profile_and_legacy_names_write_full_packages(self, tmp_path, capsys):
+        with pytest.raises(SystemExit) as help_exit:
+            main(["export", "--help"])
+        assert help_exit.value.code == 0
+        assert "--profile" not in capsys.readouterr().out
+        compiled = tmp_path / "compiled"
+        compiled.mkdir()
+        for name in ("plan.json", "execution_dag.json", "risk_register.json", "adapter_manifest.json",
+                     "reproducibility_manifest.json"):
+            (compiled / name).write_text("{}", encoding="utf-8")
+        results = tmp_path / "derivatives"
+        results.mkdir()
+        (results / "values.csv").write_text("estimate\n0.5\n", encoding="utf-8")
+        for name in ("", "submission_package", "reviewer_package", "reproducibility_package"):
+            target = tmp_path / (name or "default")
+            args = ["export", str(compiled), "--outdir", str(target)]
+            assert main(args + (["--profile", name] if name else [])) == 0
+            [package] = target.glob("*.fnirsflow.zip")
+            with zipfile.ZipFile(package) as archive:
+                assert json.loads(archive.read("manifest.json"))["profile"] == "reproducibility_package"
+                assert archive.read("derivatives/values.csv") == b"estimate\n0.5\n"
+
     def test_no_command_returns_0(self):
         result = main([])
         assert result == 0
@@ -84,8 +112,9 @@ class TestCLI:
 
         def request(self, method, path, body=None, *, timeout=None):
             if method == "GET":
-                assert path == "/api/guided-task/actions?only=create_project"
-                return {"enabled": True, "actions": guided_action_catalog(app.openapi(), only="create_project")}
+                assert path == "/api/guided-task/actions?only=create_project&audience=host"
+                host_actions = guided_action_catalog(app.openapi(), only="create_project", include_host=True)
+                return {"enabled": True, "actions": host_actions}
             writes.append((path, body))
             return {"id": "fixture"}
 
@@ -95,7 +124,7 @@ class TestCLI:
             arguments = ["task", "create_project", "--name", expected["name"], "--data-root", expected["data_root"],
                          "--input", json.dumps({"name": expected["name"], "description": expected["description"]})]
         assert main(arguments) == 0
-        assert writes == [("/api/projects", expected)]
+        assert writes == [("/api/guided-task/projects", expected)]
         assert json.loads(capsys.readouterr().out) == {"id": "fixture"}
 
     @pytest.mark.parametrize(("arguments", "diagnostic"), [
@@ -133,8 +162,8 @@ class TestCLI:
         monkeypatch.chdir(tmp_path)
 
         def request(self, method, path, *, timeout=None):
-            assert method == "GET" and path == "/api/guided-task/actions?only=create_project"
-            return {"enabled": True, "actions": guided_action_catalog(app.openapi(), only="create_project")}
+            assert method == "GET" and path == "/api/guided-task/actions?only=create_project&audience=host"
+            return {"enabled": True, "actions": guided_action_catalog(app.openapi(), include_host=True)}
 
         monkeypatch.setattr(_TaskClient, "request", request)
         assert main(["task", "create_project", "--input", source]) == 1
@@ -146,7 +175,7 @@ class TestCLI:
         from fnirs_flow.api.app import app
         from fnirs_flow.api.guided_actions import guided_action_catalog
 
-        actions = guided_action_catalog(app.openapi(), only="create_project")
+        actions = guided_action_catalog(app.openapi(), only="create_project", include_host=True)
         route = "/api/projects/creation/receipt"
         project = {"name": "Public fixture", "data_root": "/approved"}
         receipt = {
@@ -185,8 +214,8 @@ class TestCLI:
         status = main(["task", "create_project", "--input", str(arguments), "--timeout", "0.6"])
         output = capsys.readouterr()
         key = calls[1][3]
-        assert calls[:2] == [("GET", "/api/guided-task/actions?only=create_project", None, ""),
-                             ("POST", "/api/projects", project, key)]
+        assert calls[:2] == [("GET", "/api/guided-task/actions?only=create_project&audience=host", None, ""),
+                             ("POST", "/api/guided-task/projects", project, key)]
         if outcome == "legacy":
             assert status == 0 and not key and len(calls) == 2
         elif outcome == "rejected":
@@ -214,7 +243,7 @@ class TestCLI:
 
         monkeypatch.setattr(_TaskClient, "request", request)
         assert main(["task", "recover_project_creation", "--creation-key", key]) == 0
-        assert calls == [("GET", "/api/guided-task/actions?only=create_project", ""), ("GET", route, key)]
+        assert calls == [("GET", "/api/guided-task/actions?only=create_project&audience=host", ""), ("GET", route, key)]
         assert json.loads(capsys.readouterr().out) == {**receipt, "creation_recovered": True}
 
     @pytest.mark.usefixtures("legacy_guided_cli_reads")
@@ -267,6 +296,11 @@ class TestCLI:
         expected = deepcopy(catalog)
         for row in expected["actions"]:
             function = row["tool"]["function"]
+            function.pop("description")
+            row["http"].pop("arguments")
+            for field in function["parameters"]["properties"].values():
+                if field.get("type") == "string" and field.get("enum"):
+                    field.pop("type")
             if function["name"] in {
                 "prepare_task", "read_task_plan", "confirm_task", "read_confirmation", "read_preview", "read_formal",
                 "recover_submission", "start_preview", "start_formal",
@@ -278,10 +312,9 @@ class TestCLI:
         assert any(row["tool"]["function"]["name"] == "read_export" for row in expected["actions"])
 
         assert main(["task", "actions", "--only", "confirm_task"]) == 0
-        selected = json.loads(capsys.readouterr().out)
-        assert selected == {"enabled": True, "actions": [
-            row for row in expected["actions"] if row["tool"]["function"]["name"] == "confirm_task"
-        ]}
+        [confirm] = json.loads(capsys.readouterr().out)["actions"]
+        assert "approved_by" in confirm["http"]["arguments"]["body"]
+        assert "headers" not in confirm["http"]
         assert main(["task", "actions", "--only", "missing"]) == 1
         assert "Unknown guided action 'missing'" in capsys.readouterr().err
         assert queries == [
@@ -289,6 +322,20 @@ class TestCLI:
             ("GET", "/api/guided-task/actions?only=confirm_task"),
             ("GET", "/api/guided-task/actions?only=missing"),
         ]
+
+    def test_task_host_overview_preserves_schemas_and_credentials_within_budget(self, capsys):
+        from fnirs_flow.api.app import app
+        from fnirs_flow.api.guided_actions import guided_action_catalog
+        from fnirs_flow.cli_task import _list_actions
+
+        actions = guided_action_catalog(app.openapi(), include_host=True)
+        assert _list_actions({"enabled": True, "actions": actions}, None, None, include_host=True) == 0
+        listing = capsys.readouterr().out
+        assert len(listing.encode("utf-8")) < 8192
+        items = {row["tool"]["function"]["name"]: row for row in json.loads(listing)["actions"]}
+        assert len(items) == len(actions)
+        assert "X-FNIRS-Operator-Token" in items["create_project"]["http"]["headers"]
+        assert set(items["confirm_export"]["tool"]["function"]["parameters"]["required"]) == {"run_id", "review_id"}
 
     @pytest.mark.parametrize("enabled, selected", [(True, None), (True, "read_formal"), (False, None)])
     def test_task_catalog_output_matches_listing(self, monkeypatch, tmp_path, capsys, enabled, selected):
@@ -314,7 +361,15 @@ class TestCLI:
         destination = tmp_path / "actions.json"
         assert main([*args, "--output", str(destination)]) == 0
         saved = destination.read_bytes()
-        assert saved == listing
+        if selected or not enabled:
+            assert saved == listing
+        else:
+            full = json.loads(saved)["actions"]
+            assert all("arguments" in row["http"] for row in full)
+            assert [{k: v for k, v in row["http"].items() if k != "arguments"} for row in full] == [
+                row["http"] for row in json.loads(listing)["actions"]
+            ]
+            assert all(row["tool"]["function"]["description"] for row in full)
         assert json.loads(capsys.readouterr().out) == {
             "enabled": enabled, "action_count": len(json.loads(listing)["actions"]),
             "details_status": "saved", "details_path": str(destination), "details_sha256": sha256(saved).hexdigest(),
@@ -400,7 +455,6 @@ class TestCLI:
     @pytest.mark.parametrize("action, route, method", [
         ("prepare_task", "prepare", "POST"),
         ("read_task_plan", "plan", "GET"),
-        ("confirm_task", "confirmation", "POST"),
         ("read_confirmation", "confirmation", "GET"),
     ])
     @pytest.mark.parametrize("mode", ["receipt_default", "explicit_full", "legacy_server"])
@@ -547,7 +601,7 @@ class TestCLI:
         ("recover_submission", {"idempotency_key": "original&key", "view": "receipt"},
          "/api/projects/demo/guided-task/submission?idempotency_key=original%26key&view=receipt"),
         ("read_export", {"run_id": "attempt-original"},
-         "/api/projects/demo/export-package?run_id=attempt-original"),
+         "/api/projects/demo/guided-task/export-package?run_id=attempt-original"),
     ])
     @pytest.mark.parametrize("outcome", [
         "recovered", "deadline", "late_response", "wrong_project", "wrong_lookup", 401, 403, 404, 409,
@@ -817,24 +871,22 @@ class TestCLI:
             assert status == 1 and not out.out and "read_task_state" in out.err
             assert ("Timed out" if outcome == "timeout" else "does not match") in out.err
 
-    @pytest.mark.parametrize("view", [None, "full"])
     @pytest.mark.parametrize("outcome", [
         "recovered", "late", "missing", "stale", "wrong_project", "wrong_approver", "late_wrong_approver", "wrong_plan",
         "wrong_preview", "wrong_formal", "lookup_error", "lookup_denied", "transient_lookup", "rejected",
     ])
-    def test_task_recovers_confirmation_only_for_the_approved_scope(self, monkeypatch, tmp_path, capsys, outcome, view):
+    def test_task_recovers_confirmation_only_for_the_approved_scope(self, monkeypatch, tmp_path, capsys, outcome):
         from fnirs_flow import cli_task
-        from fnirs_flow.api.app import app
-        from fnirs_flow.api.guided_actions import guided_action_catalog
 
-        catalog_path = "/api/guided-task/actions?only=confirm_task"
-        path = f"/api/projects/demo/guided-task/confirmation?view={view or 'receipt'}"
-        body = {"plan_id": "plan-original", "approved_by": " Researcher ",
-                "preview_record_id": "record-1", "formal_record_ids": ["record-2", "record-1"]}
+        review_path = "/api/projects/demo/guided-task/plan?view=receipt"
+        path = "/api/projects/demo/guided-task/confirmation?view=receipt"
+        body = {"plan_id": "a" * 64, "approved_by": "Researcher",
+                "preview_record_id": "record-1", "formal_record_ids": ["record-1", "record-2"]}
+        review = {**{key: value for key, value in body.items() if key != "approved_by"},
+                  "execution_plan_sha256": "b" * 64}
         saved = {
             "confirmation_id": "confirmed", "project_id": "demo", "approved_by": "Researcher",
-            "plan": {"plan_id": "plan-original", "preview_record_id": "record-1",
-                     "formal_record_ids": ["record-1", "record-2"]},
+            "plan": dict(review),
         }
         receipt = {"status": "current", "confirmation": saved, "revision": 15}
         if outcome == "missing":
@@ -861,8 +913,8 @@ class TestCLI:
 
         def request(self, method, requested_path, data=None, *, timeout=None):
             calls.append((method, requested_path, data))
-            if requested_path == catalog_path:
-                return {"enabled": True, "actions": guided_action_catalog(app.openapi(), only="confirm_task")}
+            if requested_path == review_path:
+                return review
             if method == "POST":
                 if outcome == "rejected":
                     raise HTTPError(requested_path, 409, "approval stale", {}, None)
@@ -880,10 +932,10 @@ class TestCLI:
         monkeypatch.setattr(cli_task, "monotonic", lambda: now)
         monkeypatch.setattr(cli_task, "sleep", sleep)
         args = tmp_path / "approval.json"
-        args.write_text(json.dumps({**body, **({"view": view} if view else {})}), encoding="utf-8")
-        status = main(["task", "confirm_task", "--project-id", "demo", "--input", str(args), "--timeout", "0.6"])
+        args.write_text(json.dumps({**body, "project_id": "demo", "execution_plan_sha256": "b" * 64}), encoding="utf-8")
+        status = main(["task", "confirm_task", "--project-id", "demo", "--approval", str(args), "--timeout", "0.6"])
         output = capsys.readouterr()
-        assert calls[:2] == [("GET", catalog_path, None), ("POST", path, body)]
+        assert calls[:2] == [("GET", review_path, None), ("POST", path, body)]
         two_reads = {"late", "late_wrong_approver", "missing", "lookup_error", "transient_lookup"}
         reads = 0 if outcome == "rejected" else 2 if outcome in two_reads else 1
         assert calls[2:] == [("GET", path, None)] * reads
@@ -1038,7 +1090,7 @@ class TestCLI:
         from fnirs_flow.api.app import app
         from fnirs_flow.api.guided_actions import guided_action_catalog
 
-        export_path = "/api/projects/demo/export-package"
+        export_path = "/api/projects/demo/guided-task/export-package"
         lookup_path = f"{export_path}?run_id=attempt-original"
         catalog_path = "/api/guided-task/actions?only=export_formal"
         receipt = {"project_id": "demo", "run_id": "attempt-original", "snapshot_id": "snap-1",
@@ -1167,7 +1219,7 @@ class TestCLI:
             "attempt_id": "attempt-01", "project_id": "demo", "status": "completed",
             "next_request": {"action": "export_formal", "body": {"run_id": "attempt-01"}},
             "details_request": {"action": "read_formal", "method": "GET",
-                                "path": "/api/projects/demo/attempts/attempt-01",
+                                "path": "/api/projects/demo/guided-task/attempts/attempt-01",
                                 "arguments": {"attempt_id": "attempt-01", "view": "full"}},
             "result": {"total_runs": 1, "successful": 1, "failed": 0, "runs": [{
                 "run_id": "record-01", "status": "completed", "output": "x" * 20000,
@@ -1200,7 +1252,7 @@ class TestCLI:
         assert json.loads(output.read_text()) == detail
         assert calls == [
             ("GET", "/api/guided-task/actions?only=read_formal"),
-            ("GET", "/api/projects/demo/attempts/attempt-01?view=full"),
+            ("GET", "/api/projects/demo/guided-task/attempts/attempt-01?view=full"),
         ]
         saved = output.read_bytes()
         assert main(command) == 1
@@ -1214,7 +1266,7 @@ class TestCLI:
         assert json.loads(continued_output.read_text()) == detail
         assert calls == [
             ("GET", "/api/guided-task/actions?only=read_formal"),
-            ("GET", "/api/projects/demo/attempts/attempt-01?view=full"),
+            ("GET", "/api/projects/demo/guided-task/attempts/attempt-01?view=full"),
         ]
 
         arguments.write_text('{"attempt_id":"attempt-01"}', encoding="utf-8")
@@ -1310,7 +1362,7 @@ class TestCLI:
                      "--input", str(arguments)]) == 1
         assert "same attempt ID" in capsys.readouterr().err
         assert requests[0] == ("GET", "/api/guided-task/actions?only=read_formal")
-        assert requests[1:] == [("GET", "/api/projects/demo/attempts/attempt-01?view=receipt")] * 2
+        assert requests[1:] == [("GET", "/api/projects/demo/guided-task/attempts/attempt-01?view=receipt")] * 2
 
     @pytest.mark.parametrize("wait", [False, True])
     @pytest.mark.parametrize("failure_kind", ["disconnect", "truncated", "unavailable", "forbidden_truncated"])
@@ -1345,7 +1397,7 @@ class TestCLI:
         wait_args = ["--wait"] if wait else []
         code = main(["task", "read_formal", *wait_args, "--timeout", "5",
                      "--project-id", "demo", "--input", str(arguments)])
-        expected_request = ("GET", "/api/projects/demo/attempts/attempt-01?view=receipt", None)
+        expected_request = ("GET", "/api/projects/demo/guided-task/attempts/attempt-01?view=receipt", None)
         output = capsys.readouterr()
         if failure_kind == "forbidden_truncated":
             assert code == 1 and f"HTTP {failure.code}" in output.err and not output.out
@@ -1363,7 +1415,7 @@ class TestCLI:
         from fnirs_flow.api.guided_actions import guided_action_catalog
 
         now = 0.0
-        status_path = "/api/projects/demo/attempts/attempt-01?view=full"
+        status_path = "/api/projects/demo/guided-task/attempts/attempt-01?view=full"
         requests = []
 
         def request(self, method, path, body=None, *, timeout=None):

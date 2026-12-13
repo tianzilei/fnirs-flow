@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import csv
-import gzip
 import json
 import math
 import re
@@ -12,7 +11,7 @@ from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any, cast
 
-from fnirs_flow.infrastructure.filesystem import sha256_file
+from fnirs_flow.infrastructure.filesystem import csv_output, sha256_file
 
 
 def _safe_path_component(value: str, *, label: str) -> str:
@@ -87,8 +86,7 @@ def write_table(path: str | Path, fields: list[str], rows: Iterable[Mapping[str,
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(f".{target.name}.tmp")
-    opener = gzip.open if target.suffix == ".gz" else open
-    with opener(temporary, "wt", newline="", encoding="utf-8") as stream:
+    with csv_output(temporary, compressed=target.suffix == ".gz") as stream:
         writer = csv.DictWriter(stream, fieldnames=fields, extrasaction="ignore")
         writer.writeheader()
         for row in rows:

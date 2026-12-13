@@ -1,9 +1,11 @@
+import { countLabel } from '../utils/wording';
 import { useEffect, useState } from 'react';
 import { CheckCircle2, ChevronLeft, FolderOpen } from 'lucide-react';
-import type { DiscoverResult, Project } from '../api/client';
+import type { AIAcceptedAdvice, DiscoverResult, Project } from '../api/client';
 import { useStore } from '../store';
 import { selectDiscoverResult, selectParticipantTableResult } from '../features/data/store';
 import { useDataCommands, useDatasetCatalog, useProjectFolders } from '../features/data/useDataWorkspace';
+import { RawRecordingPanel } from '../features/data/RawRecordingPanel';
 import { selectProject } from '../features/project/store';
 import { resultRows, useProjectResults } from '../features/results/useProjectResults';
 import { SelectMenu } from '../components/SelectMenu';
@@ -17,7 +19,8 @@ const JOIN_LIST_LIMIT = 12;
 const DATA_STEPS = [
   { id: 'dataset', label: 'Dataset' },
   { id: 'participants', label: 'Participants' },
-  { id: 'join', label: 'Join Preview' },
+  { id: 'raw', label: 'Raw Recordings' },
+  { id: 'join', label: 'Participant matching' },
   { id: 'ready', label: 'Ready' },
 ] as const;
 
@@ -71,6 +74,7 @@ export function DataWorkspace() {
 
 function DataWorkspaceProject({ project }: { project: Project | null }) {
   const aiSettings = useAISettings((state) => state.settings);
+  const openingProject = useStore((state) => state.loading);
   const discoverResult = useStore(selectDiscoverResult);
   const participantTableResult = useStore(selectParticipantTableResult);
   const [activeStep, setActiveStep] = useState<DataStep>('dataset');
@@ -79,7 +83,7 @@ function DataWorkspaceProject({ project }: { project: Project | null }) {
   const [folderPickerOpen, setFolderPickerOpen] = useState(false);
   const [folderParent, setFolderParent] = useState('');
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [participantPath, setParticipantPath] = useState('');
+  const [participantPathInput, setParticipantPathInput] = useState<string | null>(null);
   const [idColumn, setIdColumn] = useState('participant_id');
   const [includeColumn, setIncludeColumn] = useState('');
   const [groupColumn, setGroupColumn] = useState('group');
@@ -92,9 +96,14 @@ function DataWorkspaceProject({ project }: { project: Project | null }) {
   const [pairIdColumn, setPairIdColumn] = useState('pair_id');
   const [dyadIdColumn, setDyadIdColumn] = useState('dyad_id');
   const [participantRoleColumn, setParticipantRoleColumn] = useState('participant_role');
+  const [acceptedMapping, setAcceptedMapping] = useState<{
+    projectId: string; path: string; id: string; group: string; label: string; record: AIAcceptedAdvice;
+  } | null>(null);
   const [processedRecordFilter, setProcessedRecordFilter] = useState<'all' | 'eligible' | 'missing' | 'excluded'>('all');
   const [processedDecisionFilter, setProcessedDecisionFilter] = useState<'all' | 'pass' | 'warn' | 'fail'>('all');
   const dataRoot = project?.data_root || '';
+  const participantTablePaths = discoverResult?.participant_table_paths ?? [];
+  const participantPath = participantPathInput ?? participantTablePaths[0] ?? (dataRoot ? 'participants.tsv' : '');
   const { datasets, loading: datasetsLoading, error: catalogError } = useDatasetCatalog(dataRoot);
   const { data: folders, loading: folderLoading, error: folderError } = useProjectFolders(
     project?.id, dataRoot, folderParent, folderPickerOpen,
@@ -111,6 +120,19 @@ function DataWorkspaceProject({ project }: { project: Project | null }) {
     return value !== null && value !== undefined && value !== '';
   });
   const joinPreview = participantTableResult?.validation_report.join_preview;
+  const matched = joinPreview?.matched_subjects.length ?? 0;
+  const hasErrors = Boolean(participantTableResult?.validation_report.errors.length);
+  const ready = matched > 0 && !hasErrors;
+  const awaitingRecords = !matched && !discoverResult?.runs && !joinPreview?.unmatched_results.length;
+  const nextStep = !participantTableResult
+    ? ['Import participant metadata', 'Choose the participant table and check how its IDs match the data.', 'participants'] as const
+    : hasErrors
+      ? ['Participant table needs attention', 'Review the import errors and correct the table before continuing.', 'join'] as const
+      : ready
+        ? ['Participant matching complete', `${countLabel(matched, 'participant')} matched. Review the matches before compiling.`, 'join'] as const
+        : awaitingRecords
+          ? ['No recordings to compare', 'Find recordings in Dataset, then import the participant table again.', 'dataset'] as const
+          : ['No participants matched', 'Check the ID column and compare the IDs in Participant matching.', 'join'] as const;
   const flow = useStore((state) => state.flow);
   const processedHb = (((flow.data_semantics as Record<string, unknown>) || {}).branch === 'vendor_processed_hb');
   const processedPreview = (discoverResult as unknown as { processed_hb?: ProcessedHbPreview } | null)?.processed_hb;
@@ -131,11 +153,32 @@ function DataWorkspaceProject({ project }: { project: Project | null }) {
   useEffect(() => {
     if (participantTableResult) setActiveStep('join');
     else if (discoverResult) setActiveStep('participants');
+    else setActiveStep('dataset');
   }, [discoverResult, participantTableResult]);
 
   useEffect(() => {
-    if (dataRoot) setParticipantPath((current) => current || 'participants.tsv');
-  }, [dataRoot]);
+    setDatasetPath(discoverResult?.dataset_path ?? '');
+    if (discoverResult?.dataset_id) setSelectedDataset(discoverResult.dataset_id);
+  }, [discoverResult]);
+
+  useEffect(() => {
+    const roles = participantTableResult?.column_role_map;
+    const role = (key: string, fallback: string) =>
+      typeof roles?.[key] === 'string' ? roles[key] as string : fallback;
+    setParticipantPathInput(participantTableResult?.table_path || null);
+    setIdColumn(role('id_column', 'participant_id'));
+    setIncludeColumn(role('include_column', ''));
+    setGroupColumn(role('group_column', 'group'));
+    setLabelColumn(role('label_column', 'group'));
+    setSiteColumn(role('site_column', 'site'));
+    setScannerColumn(role('scanner_column', 'scanner_id'));
+    setCovariateColumns(Array.isArray(roles?.covariate_columns) ? roles.covariate_columns.join(', ') : '');
+    setSessionColumn(role('session_column', 'session'));
+    setTimepointColumn(role('timepoint_column', 'timepoint'));
+    setPairIdColumn(role('pair_id_column', 'pair_id'));
+    setDyadIdColumn(role('dyad_id_column', 'dyad_id'));
+    setParticipantRoleColumn(role('participant_role_column', 'participant_role'));
+  }, [participantTableResult]);
 
   useEffect(() => {
     setSelectedDataset((current) => (
@@ -150,6 +193,10 @@ function DataWorkspaceProject({ project }: { project: Project | null }) {
     participantPath, idColumn.trim() || 'participant_id', includeColumn.trim(), {
       group_column: groupColumn.trim(),
       label_column: labelColumn.trim(),
+      ai_assistance: acceptedMapping?.projectId === project?.id && acceptedMapping
+        && acceptedMapping.path === participantPath.trim() && acceptedMapping.id === idColumn.trim()
+        && acceptedMapping.group === groupColumn.trim() && acceptedMapping.label === labelColumn.trim()
+        ? acceptedMapping.record : undefined,
       site_column: siteColumn.trim(),
       scanner_column: scannerColumn.trim(),
       covariate_columns: covariateColumns
@@ -164,12 +211,16 @@ function DataWorkspaceProject({ project }: { project: Project | null }) {
     },
   );
 
+  if (openingProject && !discoverResult && !participantTableResult) {
+    return <div className="page data-import work-page"><p role="status">Loading saved data workspace…</p></div>;
+  }
+
   return (
     <div className="page data-import work-page">
       <section className="page-header">
         <div>
           <span className="page-kicker">Dataset</span>
-          <h2>Data Workspace</h2>
+          <h2>Data workspace</h2>
         </div>
       </section>
 
@@ -179,12 +230,13 @@ function DataWorkspaceProject({ project }: { project: Project | null }) {
             (step.id === 'dataset' && !!discoverResult)
             || (step.id === 'participants' && !!participantTableResult)
             || (step.id === 'join' && !!participantTableResult)
-            || (step.id === 'ready' && !!participantTableResult && (joinPreview?.matched_subjects.length || 0) > 0)
+            || (step.id === 'ready' && ready)
           );
           return (
             <button
               key={step.id}
               className={`${activeStep === step.id ? 'active' : ''} ${done ? 'done' : ''}`}
+              aria-current={activeStep === step.id ? 'step' : undefined}
               onClick={() => setActiveStep(step.id)}
             >
               {done ? <CheckCircle2 size={14} /> : <span>{index + 1}</span>}
@@ -285,14 +337,14 @@ function DataWorkspaceProject({ project }: { project: Project | null }) {
         <section className="workflow-panel">
           <div className="section-heading">
             <div>
-              <h3>Select and Discover Dataset</h3>
+              <h3>Find recordings</h3>
               <p className="muted">Choose a dataset source, then discover files from the project data folder.</p>
             </div>
             <button className="primary-button" onClick={handleDiscover} disabled={!selectedDataset || loading}>
-              {loading ? 'Discovering...' : 'Discover Dataset'}
+              {loading ? 'Discovering…' : 'Find recordings'}
             </button>
           </div>
-          {datasetsLoading && <div className="panel-state">Loading registered datasets...</div>}
+          {datasetsLoading && <div className="panel-state">Loading registered datasets…</div>}
           <div className="dataset-list">
             {datasets.map((ds) => (
               <div
@@ -319,7 +371,7 @@ function DataWorkspaceProject({ project }: { project: Project | null }) {
               <input
                 value={datasetPath}
                 onChange={(event) => setDatasetPath(event.target.value.replace(/\\/g, '/'))}
-                placeholder="project-relative folder, blank = project root"
+                placeholder="Relative to the project data folder. Leave blank to use that folder."
               />
             </label>
           </div>
@@ -347,7 +399,7 @@ function DataWorkspaceProject({ project }: { project: Project | null }) {
                   </button>
                   <code>{folderParent || '/'}</code>
                 </div>
-                {folderLoading && <div className="panel-state">Loading folders...</div>}
+                {folderLoading && <div className="panel-state">Loading folders…</div>}
                 {folderError && <div className="error-message">{folderError}</div>}
                 {!folderLoading && folderEntries.length === 0 && <div className="panel-state">No child folders.</div>}
                 <div className="folder-list">
@@ -387,11 +439,11 @@ function DataWorkspaceProject({ project }: { project: Project | null }) {
       <section className="metadata-import workflow-panel">
         <div className="section-heading">
           <div>
-            <h3>Import Participant Metadata</h3>
-            <p className="muted">Use a table path relative to the project data folder. Advanced roles can stay at defaults.</p>
+            <h3>Import participant metadata</h3>
+            <p className="muted">Enter the project-relative path to a CSV or TSV participant table.</p>
           </div>
           <button className="primary-button" onClick={handleImportParticipantTable} disabled={!participantPath.trim() || metadataLoading}>
-            {metadataLoading ? 'Importing...' : 'Import Table'}
+            {metadataLoading ? 'Importing…' : 'Import table'}
           </button>
         </div>
         <div className="metadata-grid">
@@ -399,9 +451,15 @@ function DataWorkspaceProject({ project }: { project: Project | null }) {
             Table path
             <input
               value={participantPath}
-              onChange={(event) => setParticipantPath(event.target.value.replace(/\\/g, '/'))}
-              placeholder="participants.tsv"
+              onChange={(event) => setParticipantPathInput(event.target.value.replace(/\\/g, '/'))}
+              placeholder="participants.csv or participants.tsv"
+              list={participantTablePaths.length ? 'discovered-participant-tables' : undefined}
             />
+            {participantTablePaths.length > 0 && (
+              <datalist id="discovered-participant-tables">
+                {participantTablePaths.map((path) => <option key={path} value={path} />)}
+              </datalist>
+            )}
           </label>
           <label>
             ID column
@@ -423,18 +481,24 @@ function DataWorkspaceProject({ project }: { project: Project | null }) {
         {project && dataRoot && aiSettings.mode === 'openai-compatible' && (
           <ParticipantMappingAssistant key={JSON.stringify([participantPath.trim(), aiSettings])}
             projectId={project.id} path={participantPath.trim()}
-            onApply={({ id, group, label }) => {
+            onApply={({ id, group, label }, record) => {
               setIdColumn(id);
               setGroupColumn(group);
               setLabelColumn(label);
+              setAcceptedMapping(record ? { projectId: project.id, path: participantPath.trim(), id, group, label, record }
+                : null);
               setAdvancedOpen(true);
             }} />
         )}
-        <button className="ghost-button compact" onClick={() => setAdvancedOpen((open) => !open)}>
-          {advancedOpen ? 'Hide advanced column roles' : 'Show advanced column roles'}
-        </button>
+        <div className="metadata-advanced-toggle">
+          <button type="button" className="ghost-button compact" aria-expanded={advancedOpen}
+            aria-controls={advancedOpen ? 'participant-advanced-roles' : undefined}
+            onClick={() => setAdvancedOpen((open) => !open)}>
+            {advancedOpen ? 'Hide advanced column roles' : 'Show advanced column roles'}
+          </button>
+        </div>
         {advancedOpen && (
-        <div className="metadata-grid advanced">
+        <div className="metadata-grid advanced" id="participant-advanced-roles">
           <label>
             Label column
             <input value={labelColumn} onChange={(event) => setLabelColumn(event.target.value)} />
@@ -476,22 +540,24 @@ function DataWorkspaceProject({ project }: { project: Project | null }) {
       </section>
       )}
 
+      {activeStep === 'raw' && project && <RawRecordingPanel projectId={project.id} />}
+
       {activeStep === 'join' && discoverResult && <DiscoverySummary result={discoverResult} />}
 
       {activeStep === 'join' && participantTableResult && (
         <div className="discovery-result">
-          <h3>Participant Table</h3>
+          <h3>Participant table</h3>
           <dl>
             <dt>Rows</dt>
-            <dd>{participantTableResult.rows}</dd>
+            <dd>{participantTableResult.preview_only ? 'At least ' : ''}{participantTableResult.rows}</dd>
             <dt>Columns</dt>
             <dd>{participantTableResult.columns.length}</dd>
-            <dt>Matched Subjects</dt>
+            <dt>Matched participants</dt>
             <dd>{participantTableResult.validation_report.join_preview.matched_subjects.length}</dd>
-            <dt>Excluded Subjects</dt>
+            <dt>Excluded participants</dt>
             <dd>{participantTableResult.validation_report.join_preview.excluded_subjects.length}</dd>
             <dt>File size</dt>
-            <dd>{String(participantTableResult.manifest.size_bytes || 0)} bytes</dd>
+            <dd>{countLabel(Number(participantTableResult.manifest.size_bytes || 0), 'byte')}</dd>
           </dl>
           {participantTableResult.validation_report.errors.length > 0 && (
             <div className="error-message">{participantTableResult.validation_report.errors.join('; ')}</div>
@@ -503,7 +569,7 @@ function DataWorkspaceProject({ project }: { project: Project | null }) {
           <div className="metadata-result-block">
             <section className="metadata-subsection">
               <div className="metadata-subsection-heading">
-                <h4>Column Roles</h4>
+                <h4>Column roles</h4>
                 <span>{roleEntries.length} mapped</span>
               </div>
               {roleEntries.length > 0 ? (
@@ -523,14 +589,22 @@ function DataWorkspaceProject({ project }: { project: Project | null }) {
             {joinPreview && (
               <section className="metadata-subsection">
                 <div className="metadata-subsection-heading">
-                  <h4>Join Preview</h4>
-                  <span>{joinPreview.join_policy}</span>
+                  <h4>Participant matching</h4>
+                  <div className="button-group">
+                    <span>{joinPreview.join_policy}</span>
+                    <button type="button" className="ghost-button compact" onClick={() => {
+                      setActiveStep('raw');
+                      requestAnimationFrame(() => document.getElementById('raw-recordings-title')?.focus());
+                    }}>
+                      Inspect raw recordings
+                    </button>
+                  </div>
                 </div>
                 <div className="join-preview-grid">
                   {[
                     ['Matched', joinPreview.matched_subjects],
-                    ['Unmatched Results', joinPreview.unmatched_results],
-                    ['Metadata Without Data', joinPreview.metadata_without_data],
+                    ['Results without participant metadata', joinPreview.unmatched_results],
+                    ['Participants without data', joinPreview.metadata_without_data],
                     ['Duplicate IDs', joinPreview.duplicate_ids],
                     ['Excluded', joinPreview.excluded_subjects],
                   ].map(([label, values]) => {
@@ -588,9 +662,9 @@ function DataWorkspaceProject({ project }: { project: Project | null }) {
             {previewColumns.length > 0 && (
               <section className="metadata-subsection">
                 <div className="metadata-subsection-heading">
-                  <h4>Preview Rows</h4>
+                  <h4>Preview rows</h4>
                   <span>
-                    {previewRows.length} rows, {previewColumns.length} of {participantTableResult.columns.length} columns
+                    {countLabel(previewRows.length, 'row')}, {previewColumns.length} of {countLabel(participantTableResult.columns.length, 'column')}
                   </span>
                 </div>
                 <div className="metadata-table-scroll">
@@ -621,17 +695,13 @@ function DataWorkspaceProject({ project }: { project: Project | null }) {
 
       {activeStep === 'ready' && (
         <section className="workflow-panel ready-panel">
-          <CheckCircle2 size={24} />
+          {ready && <CheckCircle2 size={24} aria-hidden="true" />}
           <div>
-            <h3>{participantTableResult ? 'Data workspace is configured' : 'Finish participant import to continue'}</h3>
-            <p className="muted">
-              {participantTableResult
-                ? `${joinPreview?.matched_subjects.length || 0} subject(s) matched. Continue to compile when the flow is valid.`
-                : 'Import participant metadata and review the join preview before running the analysis.'}
-            </p>
+            <h3>{nextStep[0]}</h3>
+            <p className="muted">{nextStep[1]}</p>
           </div>
-          <button className="ghost-button" onClick={() => setActiveStep(participantTableResult ? 'join' : 'participants')}>
-            Review details
+          <button className="ghost-button" onClick={() => setActiveStep(nextStep[2])}>
+            {nextStep[2] === 'dataset' ? 'Open Dataset' : nextStep[2] === 'participants' ? 'Open Participants' : 'Review matches'}
           </button>
         </section>
       )}
@@ -651,17 +721,17 @@ function ProcessedMetric({ label, value }: { label: string; value?: number }) {
 function DiscoverySummary({ result }: { result: DiscoverResult }) {
   return (
     <div className="discovery-result">
-      <h3>Discovery Result</h3>
+      <h3>Discovery results</h3>
       <dl>
         <dt>Dataset ID</dt>
         <dd>{result.dataset_id}</dd>
-        <dt>Files Found</dt>
+        <dt>Files found</dt>
         <dd>{result.files}</dd>
-        <dt>Subject/Session/Runs</dt>
+        <dt>Runs found</dt>
         <dd>{result.runs}</dd>
-        <dt>Metadata Tables</dt>
+        <dt>Metadata tables</dt>
         <dd>{result.metadata_tables}</dd>
-        <dt>Local Root</dt>
+        <dt>Local folder</dt>
         <dd>{result.local_root}</dd>
         {result.source_url && (
           <>
@@ -673,7 +743,7 @@ function DiscoverySummary({ result }: { result: DiscoverResult }) {
 
       {result.files === 0 && (
         <div className="warning">
-          No local files found. Data may need to be downloaded from the source URL or bound with a local dataset root.
+          No files found on the server. Check the dataset folder or download the data from the source URL.
         </div>
       )}
     </div>

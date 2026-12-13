@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+from collections import defaultdict
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,9 @@ from typing import Any
 import numpy as np
 
 from fnirs_flow.data.participant_tables import (
+    PARTICIPANT_FILES,
+    ColumnRoleMap,
+    ParticipantTable,
     join_participant_metadata,
     load_participant_table_from_artifacts,
     write_participant_table_artifacts,
@@ -24,6 +28,9 @@ def generate_group_summary(
     outdir: Path,
     group_config: dict[str, Any] | None = None,
     cancel_check: Callable[[], bool] | None = None,
+    *,
+    participant_input: ParticipantTable | None = None,
+    use_output_inputs: bool = True,
 ) -> Path | None:
     """Compute group-level statistics across all completed runs.
 
@@ -39,17 +46,28 @@ def generate_group_summary(
         export_group_summary,
     )
 
+    participant_table = participant_input
+    if use_output_inputs:
+        participant_table = load_participant_table_from_artifacts(
+            outdir / "compiled"
+        ) or load_participant_table_from_artifacts(outdir)
+    group_dir = outdir / "derivatives" / "group"
+    clear_group_model_outputs(group_dir)
+    for name in PARTICIPANT_FILES:
+        (group_dir / name).unlink(missing_ok=True)
+    for stem in ("channel_group_summary", "group_summary"):
+        for suffix in (".csv", ".json"):
+            (group_dir / (stem + suffix)).unlink(missing_ok=True)
     all_roi_results: list[ROIResult] = []
     excluded_subjects = {
         str(subject) for subject in ((group_config or {}).get("exclude_subjects") or [])
     }
-    participant_table = load_participant_table_from_artifacts(
-        outdir / "compiled"
-    ) or load_participant_table_from_artifacts(outdir)
     included_subjects: set[str] | None = None
     metadata_by_subject: dict[str, dict[str, Any]] = {}
     if participant_table is not None:
-        write_participant_table_artifacts(participant_table, outdir / "derivatives" / "group")
+        bundle = write_participant_table_artifacts(participant_table, group_dir, persist_input=False)
+        if not bundle.validation_report.is_valid:
+            raise ValueError("Invalid participant table: " + ", ".join(bundle.validation_report.errors))
         join = join_participant_metadata(
             [{"subject": _subject_from_run_id(rr.run_id)} for rr in run_results],
             participant_table,
@@ -57,22 +75,17 @@ def generate_group_summary(
         excluded_subjects.update(join["excluded_subjects"])
         included_subjects = set(join["matched_subjects"]) - set(join["excluded_subjects"])
         metadata_by_subject = {
-            str(row.get(participant_table.column_role_map.id_column, "")): row for row in participant_table.rows
+            str(row.get(participant_table.column_role_map.id_column, "")).strip(): row for row in participant_table.rows
         }
 
+    # Resolve eligibility once, before projecting any channel, ROI or model rows.
     for rr in run_results:
         subject = _subject_from_run_id(rr.run_id)
-        if subject in excluded_subjects:
-            continue
-        if included_subjects is not None and subject not in included_subjects:
+        if rr.status != "completed" or (included_subjects is not None and subject not in included_subjects):
             excluded_subjects.add(subject)
-            continue
-        if rr.status == "failed":
-            excluded_subjects.add(subject)
-            continue
-        if rr.status == "skipped":
-            excluded_subjects.add(subject)
-            continue
+    eligible = [rr for rr in run_results if _subject_from_run_id(rr.run_id) not in excluded_subjects]
+    for rr in eligible:
+        subject = _subject_from_run_id(rr.run_id)
         if not rr.roi_results:
             continue
 
@@ -80,12 +93,14 @@ def generate_group_summary(
             roi_name = roi_dict.get("roi_name", roi_dict.get("roi", ""))
             for key, value in roi_dict.items():
                 if (key.endswith("_beta_mean") or key.endswith("_beta")) and value is not None:
-                    contrast = key.replace("_beta_mean", "").replace("_beta", "")
+                    contrast = _contrast_name(key)
                     all_roi_results.append(
                         ROIResult(
                             subject=subject,
                             source_atom_id=str(roi_dict.get("source_atom_id", "")),
                             roi=roi_name,
+                            chromophore=str(roi_dict.get("chromophore", "")),
+                            t_stat=roi_dict.get(f"{contrast}_t_statistic"),
                             contrast=contrast,
                             beta=float(value),
                             n_channels=roi_dict.get("n_channels", 0),
@@ -93,10 +108,8 @@ def generate_group_summary(
                     )
 
     channel_path = _generate_channel_group_summary(
-        [rr for rr in run_results if _subject_from_run_id(rr.run_id) not in excluded_subjects], outdir,
+        eligible, outdir, sorted(excluded_subjects), participant_table.column_role_map if participant_table else None,
     )
-    if not all_roi_results or participant_table is None:
-        clear_group_model_outputs(outdir / "derivatives" / "group")
     if not all_roi_results:
         return channel_path
 
@@ -111,8 +124,6 @@ def generate_group_summary(
             if subj not in existing:
                 s.excluded_subjects.append(subj)
 
-    # Write to derivatives/group/
-    group_dir = outdir / "derivatives" / "group"
     group_dir.mkdir(parents=True, exist_ok=True)
 
     # Export group summary CSV
@@ -145,19 +156,25 @@ def generate_group_summary(
         encoding="utf-8",
     )
     if participant_table is not None:
-        analysis_rows = []
+        measurements: dict[tuple[str, ...], list[float]] = defaultdict(list)
         for result_row in all_roi_results:
-            metadata = metadata_by_subject.get(result_row.subject, {})
-            analysis_rows.append(
-                {
-                    "participant_id": result_row.subject,
-                    "source_atom_id": result_row.source_atom_id,
-                    "roi": result_row.roi,
-                    "source_contrast": result_row.contrast,
-                    "beta": result_row.beta,
-                    **metadata,
-                }
-            )
+            feature_key = (result_row.subject, result_row.source_atom_id, result_row.roi,
+                           result_row.chromophore, result_row.contrast)
+            measurements[feature_key].append(result_row.beta)
+        repeated = (group_config or {}).get("design_type") in {"mixed_effects", "repeated_measures"}
+        analysis_rows = [
+            {
+                **metadata_by_subject.get(subject, {}),
+                "participant_id": subject,
+                "source_atom_id": source,
+                "roi": roi,
+                "chromophore": kind,
+                "source_contrast": contrast,
+                "beta": value,
+            }
+            for (subject, source, roi, kind, contrast), values in measurements.items()
+            for value in (values if repeated else [float(np.mean(values))])
+        ]
         write_group_model_outputs(
             analysis_rows,
             participant_table.column_role_map.group_column,
@@ -174,62 +191,53 @@ def _subject_from_run_id(run_id: str) -> str:
     return subject if subject.startswith("sub-") else f"sub-{subject}"
 
 
+def _contrast_name(key: str) -> str:
+    return key.removesuffix("_beta_mean") if key.endswith("_beta_mean") else key.removesuffix("_beta")
+
+
 def _generate_channel_group_summary(
     run_results: list[RunExecutionResult],
     outdir: Path,
+    excluded: list[str],
+    role_map: ColumnRoleMap | None,
 ) -> Path | None:
     """Export subject-level channel values and aggregate channel statistics."""
     rows: list[dict[str, Any]] = []
-    participant_table = load_participant_table_from_artifacts(
-        outdir / "compiled"
-    ) or load_participant_table_from_artifacts(outdir)
-    role_map = participant_table.column_role_map if participant_table is not None else None
-    included_subjects: set[str] | None = None
-    if participant_table is not None:
-        join = join_participant_metadata(
-            [{"subject": _subject_from_run_id(rr.run_id)} for rr in run_results],
-            participant_table,
-        )
-        included_subjects = set(join["matched_subjects"]) - set(join["excluded_subjects"])
-    excluded = sorted(
-        {_subject_from_run_id(rr.run_id) for rr in run_results if rr.status in ("failed", "skipped")}
-    )
     for rr in run_results:
-        if rr.status != "completed":
-            continue
         subject = _subject_from_run_id(rr.run_id)
-        if included_subjects is not None and subject not in included_subjects:
-            continue
         for channel in rr.channel_results:
             channel_name = str(channel.get("channel", channel.get("channel_name", channel.get("channel_idx", ""))))
             for key, value in channel.items():
-                if not (key.endswith("_beta_mean") or key.endswith("_beta")):
+                if value is None or not (key.endswith("_beta_mean") or key.endswith("_beta")):
                     continue
                 rows.append(
                     {
                         "subject": subject,
                         "channel": channel_name,
+                        "chromophore": str(channel.get("chromophore", "")),
                         "source_atom_id": str(channel.get("source_atom_id", "")),
-                        "contrast": key.replace("_beta_mean", "").replace("_beta", ""),
-                        "beta": float(value) if value is not None else 0.0,
+                        "contrast": _contrast_name(key),
+                        "beta": float(value),
                     }
                 )
     if not rows:
         return None
 
-    per_subject: dict[tuple[str, str, str, str], list[float]] = {}
+    per_subject: dict[tuple[str, str, str, str, str], list[float]] = {}
     for row in rows:
-        subject_key = (str(row["source_atom_id"]), str(row["channel"]), str(row["contrast"]), str(row["subject"]))
+        subject_key = (str(row["source_atom_id"]), str(row["channel"]), str(row["chromophore"]),
+                       str(row["contrast"]), str(row["subject"]))
         per_subject.setdefault(subject_key, []).append(float(row["beta"]))
-    grouped: dict[tuple[str, str, str], list[float]] = {}
+    grouped: dict[tuple[str, str, str, str], list[float]] = {}
     for subject_key_tuple, beta_values in per_subject.items():
-        source_atom_id_str, channel_str, contrast_str, _subject_str = subject_key_tuple
-        group_key = (source_atom_id_str, channel_str, contrast_str)
+        source_atom_id_str, channel_str, kind_str, contrast_str, _subject_str = subject_key_tuple
+        group_key = (source_atom_id_str, channel_str, kind_str, contrast_str)
         grouped.setdefault(group_key, []).append(float(np.mean(beta_values)))
     summaries = [
         {
             "source_atom_id": source_atom_id,
             "channel": channel,
+            "chromophore": kind,
             "contrast": contrast,
             "n_subjects": len(values),
             "mean_beta": float(np.mean(values)),
@@ -238,7 +246,7 @@ def _generate_channel_group_summary(
             "include_column": role_map.include_column if role_map is not None else "",
             "group_column": role_map.group_column if role_map is not None else "",
         }
-        for (source_atom_id, channel, contrast), values in sorted(grouped.items())
+        for (source_atom_id, channel, kind, contrast), values in sorted(grouped.items())
     ]
 
     group_dir = outdir / "derivatives" / "group"
@@ -250,6 +258,7 @@ def _generate_channel_group_summary(
             fieldnames=[
                 "source_atom_id",
                 "channel",
+                "chromophore",
                 "contrast",
                 "n_subjects",
                 "mean_beta",

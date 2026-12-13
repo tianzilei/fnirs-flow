@@ -242,8 +242,10 @@ class TestLiteratureDerivedMethodAtoms:
             statuses = json.loads(row["parameter_status"])
             assert set(parameters) == set(statuses), row["atom_id"]
             assert row["domain"] in allowed_domains, row["atom_id"]
-            assert row["input_port"] == "input_data", row["atom_id"]
-            assert row["output_port"] == "output_data", row["atom_id"]
+            for side in ("input", "output"):
+                ports = json.loads(row[f"{side}_schema"]).get("ports")
+                primary = ports[0]["name"] if ports else f"{side}_data"
+                assert row[f"{side}_port"] == primary, row["atom_id"]
             if any(value in {"inferred", "missing"} for value in statuses.values()):
                 assert row["readiness_status"] == "needs_attention", row["atom_id"]
 

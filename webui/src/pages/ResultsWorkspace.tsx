@@ -6,11 +6,17 @@ import {
 } from 'lucide-react';
 import { CopyPathButton } from '../components/CopyPathButton';
 import { useStore } from '../store';
-import { isSuccessfulRun, selectCurrentAttempt, selectExecuteInfo, selectRuns } from '../features/execution/store';
+import type { Run } from '../store/types';
+import { hasSavedResults, hasScopedOutputs, isSuccessfulRun, selectCurrentAttempt } from '../features/execution/store';
+import { ExecutionTime } from '../features/execution/ExecutionTime';
+import { atomExecutionRows, atomOutputSummary } from '../features/execution/atomOrder';
 import { selectImportStatus } from '../features/packages/store';
 import { selectProject } from '../features/project/store';
-import { getExecutionAttempt, type ArtifactSummary, type ProjectResults } from '../api/client';
+import { getExecutionAttempt, isExecutionActive, type ArtifactSummary, type ProjectResults } from '../api/client';
 import { useProjectResults } from '../features/results/useProjectResults';
+import { QcChannelDetails } from '../features/results/QcChannelDetails';
+import { ResultValue } from '../features/results/ResultValue';
+import { isResultMetric } from '../features/results/resultFormat';
 import { sanitizeSvg } from '../utils/sanitizeSvg';
 import { useAsyncResource } from '../utils/useAsyncResource';
 
@@ -33,9 +39,8 @@ export function ResultsWorkspace() {
   const [params] = useSearchParams();
   const requestedRun = params.get('run_id');
   const { id: projectId } = useParams();
-  const workspaceRuns = useStore(selectRuns);
-  const executeInfo = useStore(selectExecuteInfo);
   const currentAttempt = useStore(selectCurrentAttempt);
+  const historyError = useStore((state) => state.executionHistoryError);
   const selectedProject = useStore(selectProject);
   const loadingProjectHistory = useStore((state) => state.loadingProjectHistory);
   const project = selectedProject?.id === projectId ? selectedProject : null;
@@ -45,31 +50,42 @@ export function ResultsWorkspace() {
     return (signal: AbortSignal) => getExecutionAttempt(projectId, requestedRun, signal);
   }, [projectId, requestedRun]);
   const { data: requestedAttempt, loading: loadingRun, error: runError } = useAsyncResource(loadRun);
-  const attempt = requestedRun ? requestedAttempt : project && currentAttempt;
-  const guided = Boolean(attempt?.submission_scope?.startsWith('formal:'));
-  const unavailableRun = Boolean(requestedRun && !loadingRun && !runError && (!guided || !isSuccessfulRun(attempt)));
-  const showingAttempt = attempt && (requestedRun ? !unavailableRun : attempt.result && executeInfo?.attempt_id === attempt.attempt_id)
-    ? attempt : null;
-  const runs = requestedRun ? showingAttempt?.result?.runs ?? [] : project ? workspaceRuns : [];
-  const resultAvailable = Boolean(requestedRun ? showingAttempt : project && executeInfo);
   const importStatus = useStore(selectImportStatus);
+  const latest = project && !importStatus?.read_only && currentAttempt?.project_id === project.id ? currentAttempt : null;
+  const attempt = requestedRun ? requestedAttempt : latest;
+  const unavailableRun = Boolean(requestedRun && !loadingRun && !runError && (
+    !hasSavedResults(attempt) || attempt?.attempt_id !== requestedRun || attempt?.project_id !== projectId
+  ));
+  const showingAttempt = unavailableRun ? null : attempt;
+  const guided = showingAttempt?.submission_scope?.startsWith('formal:');
+  // A link with run_id may point at the newest execution, too.
+  const knownLatest = loadingHistory || historyError ? null : latest;
+  const historical = knownLatest && showingAttempt && showingAttempt.attempt_id !== knownLatest.attempt_id;
+  const runs: Run[] = showingAttempt?.result?.runs ?? [];
+  const resultAvailable = Boolean(showingAttempt?.result);
+  const importedResults = !requestedRun && !loadingHistory && !latest && importStatus?.imported;
+  const importedExecution = importedResults ? importStatus?.execution : null;
   const flow = useStore((state) => state.flow);
-  const processedHb = !guided && (((flow.data_semantics as Record<string, unknown>) || {}).branch === 'vendor_processed_hb');
-  const [selectedTab, setSelectedTab] = useState<ResultTab>(requestedRun ? 'channel' : 'artifacts');
+  const processedHb = showingAttempt
+    ? runs.some((run) => run.artifacts?.some((file) => file.type === 'processed_hb_derivative'))
+    : (flow.data_semantics as Record<string, unknown> | undefined)?.branch === 'vendor_processed_hb';
+  const legacyPaths = Boolean(requestedRun && showingAttempt && !hasScopedOutputs(showingAttempt));
+  const [selectedTab, setSelectedTab] = useState<ResultTab>(requestedRun || importStatus?.execution ? 'channel' : 'artifacts');
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const { data: backendResults, loading: resultsLoading, error: resultsError } = useProjectResults(
-    requestedRun && !showingAttempt ? undefined : project?.id,
-    selectedTab === 'artifacts' ? null : selectedTab, showingAttempt?.attempt_id ?? executeInfo?.attempt_id,
-    guided && isSuccessfulRun(showingAttempt) ? showingAttempt?.attempt_id : undefined,
+    resultAvailable || importedResults ? project?.id : undefined,
+    selectedTab === 'artifacts' ? null : selectedTab, showingAttempt?.completed_at,
+    showingAttempt?.attempt_id,
   );
 
   const allArtifacts: LocatedArtifact[] = runs.flatMap((run) =>
     (run.artifacts || []).filter((artifact) => artifact.path).map((a) => ({ ...a, run_id: run.run_id }))
   );
   const atomRows = runs.flatMap((run) =>
-    (run.atom_results || []).map((atom) => ({
+    atomExecutionRows(run.atom_results ?? []).map(({ atom, step }) => ({
       run_id: run.run_id,
       atom,
+      step,
       hasLegacyUnassignedFiles: Boolean(
         run.artifacts?.some((artifact) => artifact.path && !artifact.atom_id)
       ),
@@ -97,23 +113,54 @@ export function ResultsWorkspace() {
       <section className="page-header">
         <div>
           <span className="page-kicker">Results</span>
-          <h2>Results Workspace</h2>
-          {showingAttempt && <p>{guided ? 'Guided formal run' : 'Execution attempt'} · <code>{showingAttempt.attempt_id}</code></p>}
+          <div className="results-heading">
+            <h2>Results Workspace</h2>
+            {showingAttempt && (
+              <div className="results-execution" aria-live="polite" aria-atomic="true">
+                {knownLatest && <strong className={historical ? 'historical' : 'latest'}>
+                  {historical ? 'Historical' : 'Latest'}
+                </strong>}
+                <ExecutionTime createdAt={showingAttempt.created_at} />
+              </div>
+            )}
+          </div>
+          {showingAttempt && <p className="results-execution-id">
+            <span>{guided ? 'Guided analysis run' : 'Execution attempt'} · <code>{showingAttempt.attempt_id}</code></span>
+            {showingAttempt.snapshot_id && <span>Snapshot · <code>{showingAttempt.snapshot_id}</code></span>}
+          </p>}
+          {importedExecution && <p className="results-execution-id">
+            <span>Imported execution · <code>{importedExecution.run_id}</code></span>
+            {importedExecution.snapshot_id && <span>Snapshot · <code>{importedExecution.snapshot_id}</code></span>}
+          </p>}
         </div>
+        {requestedRun && <div className="page-actions">
+          {knownLatest && requestedRun !== knownLatest.attempt_id && (
+            <Link className="ghost-button" to={`/projects/${projectId}/results`}>Back to latest</Link>
+          )}
+          <Link className="ghost-button" to={`/projects/${projectId}/runs?attempt=${encodeURIComponent(requestedRun)}`}>
+            Back to run
+          </Link>
+        </div>}
       </section>
 
       {loadingRun && <p role="status">Loading the selected run…</p>}
       {runError && <p role="alert">{runError}</p>}
-      {unavailableRun && <p role="alert">Choose a completed guided run to open its saved results.</p>}
+      {unavailableRun && <p role="alert">No saved results are available for this execution.</p>}
       {!requestedRun && !resultAvailable && loadingHistory && <p role="status">Loading saved runs…</p>}
-      {!requestedRun && !resultAvailable && !loadingHistory && (
+      {!requestedRun && !loadingHistory && historyError && <p role="alert">Could not verify the latest execution. {historyError}</p>}
+      {!requestedRun && !resultAvailable && !importedExecution && !loadingHistory && !historyError && (
         <div className="empty-state">
           <FlaskConical size={48} />
           <p>
-            {importStatus?.imported
-              ? 'Imported package results are available in the result tabs below.'
-              : 'No execution results yet. Run the analysis first to see results here.'}
+            {latest
+              ? isExecutionActive(latest)
+                ? 'The latest execution is in progress. Results will appear here when it finishes.'
+                : 'No results were saved for the latest execution.'
+              : importedResults
+                ? 'Choose a result tab to check for saved results in this package.'
+                : 'No execution results yet. Run the analysis first to see results here.'}
           </p>
+          {latest && <Link to={`/projects/${projectId}/runs`}>Execution History</Link>}
         </div>
       )}
 
@@ -142,7 +189,7 @@ export function ResultsWorkspace() {
           </section>
       )}
 
-      {project && (resultAvailable || (!requestedRun && !loadingHistory)) && (
+      {project && (resultAvailable || importedResults) && (
           <section className="results-tabs">
             <div className="results-toolbar">
               <div className="tab-bar" role="tablist" aria-label="Result views">
@@ -175,38 +222,44 @@ export function ResultsWorkspace() {
               )}
             </div>
 
-            <div
-              className="tab-content"
-              id={`results-panel-${selectedTab}`}
-              role="tabpanel"
-              aria-labelledby={`results-tab-${selectedTab}`}
-              tabIndex={0}
-            >
-              {selectedTab === 'artifacts' && (
+            <ResultPanels selected={selectedTab}>
+              {selectedTab === 'artifacts' && importedExecution && (
+                <section className="artifacts-panel">
+                  <h3>Imported run record</h3>
+                  <p>{importedExecution.record_ids.length} recordings in this execution</p>
+                  <ul className="text-list">
+                    {importedExecution.record_ids.map(id => <li key={id}><code>{id}</code></li>)}
+                  </ul>
+                </section>
+              )}
+              {selectedTab === 'artifacts' && !importedExecution && (
                 <div className="artifacts-panel">
                   <div className="results-section-heading">
                     <h3>Atom derivative locations</h3>
-                    <span>Every executed atom is listed, including in-memory-only and skipped outputs.</span>
+                    <span>Steps follow the recorded execution order for each run. Skipped atoms appear last.</span>
                   </div>
                   {atomRows.length > 0 ? (
                     <ResultsTable label="Atom derivative locations table" className="atom-output-table">
                       <thead>
                         <tr>
                           <th>Run</th>
-                          <th>Atom</th>
+                          <th>Step / Node ID</th>
                           <th>Status</th>
                           <th>Output</th>
                           <th>Derivative location and actions</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {atomRows.map(({ run_id, atom, hasLegacyUnassignedFiles }) => {
+                        {atomRows.map(({ run_id, atom, step, hasLegacyUnassignedFiles }) => {
                           const files = (atom.artifacts || []).filter((artifact) => artifact.path);
-                          const outputType = Object.values(atom.output_handles || {}).filter(Boolean).join(', ');
+                          const outputType = atomOutputSummary(atom.output_handles);
                           return (
                             <tr key={`${run_id}-${atom.atom_id}`}>
                               <td>{run_id}</td>
-                              <td><strong>{atom.atom_id}</strong></td>
+                              <td>
+                                {step !== null && <strong className="execution-step">Step {step}</strong>}
+                                <code className="muted-cell">{atom.atom_id}</code>
+                              </td>
                               <td><span className={`status-chip ${atom.status}`}>{atom.status}</span></td>
                               <td>{outputType || '-'}</td>
                               <td>
@@ -214,8 +267,8 @@ export function ResultsWorkspace() {
                                   <div className="table-location-list">
                                     {files.map((artifact) => (
                                       <div key={`${artifact.artifact_id}-${artifact.path}`}>
-                                        <ArtifactPaths artifact={artifact} />
-                                        <CopyPathButton path={artifact.uri || artifact.path} />
+                                        <ArtifactPaths artifact={artifact} legacy={legacyPaths} />
+                                        {!legacyPaths && <CopyPathButton path={artifact.uri || artifact.path} />}
                                       </div>
                                     ))}
                                   </div>
@@ -244,7 +297,7 @@ export function ResultsWorkspace() {
 
                   <div className="results-section-heading artifact-index-heading">
                     <h3>Derivative file index</h3>
-                    <span>Open Full paths to see the portable project URI and the local path when available.</span>
+                    <span>Open Full paths to see the portable project URI and the server path when available.</span>
                   </div>
                   {allArtifacts.length > 0 ? (
                     <ResultsTable label="Derivative file index table" className="artifact-index-table">
@@ -265,7 +318,7 @@ export function ResultsWorkspace() {
                               <span className="artifact-type-badge">{artifact.type}</span>
                             </td>
                             <td>
-                              <ArtifactPaths artifact={artifact} />
+                              <ArtifactPaths artifact={artifact} legacy={legacyPaths} />
                             </td>
                             <td>
                               {artifact.checksum && (
@@ -278,7 +331,7 @@ export function ResultsWorkspace() {
                             <td>{artifact.run_id || '-'}</td>
                             <td>{artifact.atom_id || artifact.step_id || '-'}</td>
                             <td>
-                              <CopyPathButton path={artifact.uri || artifact.path} />
+                              {!legacyPaths && <CopyPathButton path={artifact.uri || artifact.path} />}
                             </td>
                           </tr>
                         ))}
@@ -303,7 +356,7 @@ export function ResultsWorkspace() {
               {selectedTab === 'roi' && (
                 processedHb
                   ? <div className="empty-state compact">
-                    <p>ROI unavailable: no versioned, hashed channel-to-ROI mapping is bound. No MNI atlas was selected automatically.</p>
+                    <p>Region of interest (ROI) unavailable: no versioned, hashed channel-to-ROI mapping is bound. No MNI atlas was selected automatically.</p>
                     <Link className="ghost-button compact" to={`/projects/${projectId}/flow`}>Open Flow</Link>
                   </div>
                   : <ResultDataPanel title="ROI Results" result={backendResults} loading={resultsLoading} error={resultsError}
@@ -313,16 +366,33 @@ export function ResultsWorkspace() {
               {selectedTab === 'group' && (
                 <ResultDataPanel title="Group Summary" result={backendResults} loading={resultsLoading} error={resultsError} />
               )}
-            </div>
+            </ResultPanels>
           </section>
       )}
     </div>
   );
 }
 
-function ArtifactPaths({ artifact }: { artifact: ArtifactSummary }) {
+function ResultPanels({ selected, children }: { selected: ResultTab; children: ReactNode }) {
+  return RESULT_TABS.map(({ id }) => (
+    <div
+      key={id}
+      className="tab-content"
+      id={`results-panel-${id}`}
+      role="tabpanel"
+      aria-labelledby={`results-tab-${id}`}
+      hidden={id !== selected}
+      tabIndex={id === selected ? 0 : -1}
+    >
+      {id === selected && children}
+    </div>
+  ));
+}
+
+function ArtifactPaths({ artifact, legacy }: { artifact: ArtifactSummary; legacy: boolean }) {
   const portable = artifact.uri || artifact.path;
   const visible = artifact.relative_path || portable;
+  if (legacy) return <code className="artifact-relative-path">{visible} · recorded path only</code>;
   const showPortable = visible !== portable;
   const local = artifact.resolved_path;
   return (
@@ -332,7 +402,7 @@ function ArtifactPaths({ artifact }: { artifact: ArtifactSummary }) {
         <details>
           <summary>Full paths</summary>
           {showPortable && <code title="Portable project URI">{portable}</code>}
-          {local && local !== visible && <code title="Resolved local path">{local}</code>}
+          {local && local !== visible && <code title="Resolved server path">{local}</code>}
         </details>
       )}
     </div>
@@ -391,6 +461,40 @@ function ResultsTable({ label, className = '', minWidth, children }: {
   );
 }
 
+function resultColumns(kind: ProjectResults['kind'], rows: Record<string, unknown>[]) {
+  const channelFields = kind === 'qc'
+    ? ['sci_values', 'bad_channel_mask'].filter(field => rows.some(row => Array.isArray(row[field])))
+    : [];
+  const fields = Array.from(new Set(rows.flatMap(row => Object.keys(row))));
+  const columns = fields
+    .filter(field => !channelFields.includes(field) || rows.some(row => row[field] != null && !Array.isArray(row[field])))
+    .map(field => {
+      const metric = isResultMetric(field);
+      const numeric = metric || rows.some(row => typeof row[field] === 'number');
+      const compact = metric || (numeric && rows.every(row => String(row[field] ?? '').length <= 10));
+      const numericWidth = compact ? Math.min(14, Math.max(8, field.length / 2 + 2)) : 14;
+      return {
+        key: `field-${field}`,
+        label: field.replace(/^__/, ''),
+        width: field === '__file' ? 18 : numeric ? numericWidth : 9,
+        className: numeric ? 'result-number' : undefined,
+        render: (row: Record<string, unknown>) => {
+          const value = row[field];
+          const metricName = field === 'value' && typeof row.metric === 'string' ? row.metric : field;
+          if (channelFields.includes(field) && Array.isArray(value)) return null;
+          return <ResultValue field={metricName} value={value} />;
+        },
+      };
+    });
+  if (channelFields.length) {
+    columns.splice(1, 0, {
+      key: 'channel-details', label: 'Channel QC', width: 11, className: undefined,
+      render: row => <QcChannelDetails row={row} />,
+    });
+  }
+  return columns;
+}
+
 function ResultDataPanel({
   title,
   result,
@@ -412,7 +516,7 @@ function ResultDataPanel({
   if (!result || result.file_count === 0) {
     if (!result?.figures?.length) {
       const emptyCopy = title === 'ROI Results'
-        ? 'No ROI results were saved for this run. ROI summaries require a channel-to-ROI mapping in the analysis plan.'
+        ? 'No region of interest (ROI) results were saved for this run. ROI summaries require a channel-to-ROI mapping in the analysis plan.'
         : `No ${title.toLowerCase()} files available.`;
       return (
         <div className="artifacts-panel result-data-panel">
@@ -448,9 +552,8 @@ function ResultDataPanel({
   const rowCount = pageCount > 1
     ? `Showing rows ${pageStart + 1}–${pageStart + pageRows.length} of ${rows.length}`
     : `${rows.length} ${rows.length === 1 ? 'row' : 'rows'}`;
-  const columns = Array.from(new Set(rows.flatMap((row) => Object.keys(row))));
-  const numericColumns = new Set(columns.filter((column) => rows.some((row) => typeof row[column] === 'number')));
-  const columnWidths = columns.map((column) => column === '__file' ? 18 : numericColumns.has(column) ? 14 : 9);
+  const columns = resultColumns(result.kind, rows);
+  const tableWidth = columns.reduce((sum, column) => sum + column.width, 0);
   const changePage = (next: number) => {
     setPage(next);
     headingRef.current?.focus();
@@ -482,20 +585,16 @@ function ResultDataPanel({
         </div>
       )}
       {rows.length > 0 && (
-        <ResultsTable label={`${title} table`} minWidth={`${columnWidths.reduce((sum, width) => sum + width, 0)}rem`}>
-          <colgroup>{columns.map((column, index) => <col key={column} style={{ width: `${columnWidths[index]}rem` }} />)}</colgroup>
+        <ResultsTable label={`${title} table`} minWidth={`${tableWidth}rem`}>
+          <colgroup>{columns.map(({ key, width }) => <col key={key} style={{ width: `${width}rem` }} />)}</colgroup>
           <thead><tr>{columns.map((column) => (
-            <th scope="col" key={column} className={numericColumns.has(column) ? 'result-number' : undefined}>
-              {column.replace(/^__/, '')}
-            </th>
+            <th scope="col" key={column.key} className={column.className}>{column.label}</th>
           ))}</tr></thead>
           <tbody>
             {pageRows.map((row, index) => (
               <tr key={`${String(row.__file)}-${index}`}>
                 {columns.map((column) => (
-                  <td key={column} className={numericColumns.has(column) ? 'result-number' : undefined}>
-                    <code>{formatCell(row[column])}</code>
-                  </td>
+                  <td key={column.key} className={column.className}>{column.render(row)}</td>
                 ))}
               </tr>
             ))}
@@ -522,10 +621,4 @@ function ResultsPagination({ label, currentPage, pageCount, changePage }: {
         onClick={() => changePage(currentPage + 1)}>Next page</button>
     </nav>
   );
-}
-
-function formatCell(value: unknown): string {
-  if (value === null || value === undefined) return '';
-  if (typeof value === 'object') return JSON.stringify(value);
-  return String(value);
 }

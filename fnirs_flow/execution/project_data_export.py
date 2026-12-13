@@ -220,6 +220,7 @@ def execute_project_report_atoms(
     attempt_id: str,
     runs: list[RunExecutionResult],
     check_cancelled: Callable[[], None],
+    methods: dict[str, Any] | None = None,
 ) -> list[AtomExecutionResult]:
     """Run each declared project report or package exporter once."""
     from fnirs_flow.exporters.package_exporter import export_package
@@ -256,15 +257,19 @@ def execute_project_report_atoms(
                     raise ValueError("Package export requires a .fnirsflow.zip filename in the attempt export folder.")
                 path = directory / name
                 profile = str(parameters.get("profile_id") or parameters.get("profile") or "reproducibility_package")
-                if (outdir / "compiled" / "plan.json").is_file() or (outdir / "plan.json").is_file():
-                    export_package(outdir, path, profile_id=profile)
-                else:
-                    with TemporaryDirectory(prefix="fnirs-package-source-") as staging:
-                        source = Path(staging)
-                        shutil.copytree(compiled_dir, source / "compiled", symlinks=True)
-                        if (outdir / "derivatives").is_dir():
-                            shutil.copytree(outdir / "derivatives", source / "derivatives", symlinks=True)
-                        export_package(source, path, profile_id=profile)
+                # The previous run's logs may still be in outdir until this stage finishes.
+                with TemporaryDirectory(prefix="fnirs-package-source-") as staging:
+                    source = Path(staging)
+                    shutil.copytree(compiled_dir, source / "compiled", symlinks=True,
+                                    ignore=shutil.ignore_patterns("logs", "derivatives", "attempts", "export"))
+                    if (outdir / "derivatives").is_dir():
+                        shutil.copytree(outdir / "derivatives", source / "derivatives", symlinks=True)
+                    if methods:
+                        (source / "logs").mkdir()
+                        (source / "logs/execution_summary.json").write_text(
+                            json.dumps({"attempt_id": attempt_id, "methods": methods}), encoding="utf-8",
+                        )
+                    export_package(source, path, profile_id=profile)
                 paths = [(path, "PackageArchive")]
             else:
                 raise ValueError(f"UNSUPPORTED_EXECUTION_SCOPE: no project handler for {operation}")

@@ -20,7 +20,7 @@ def test_timeline_matches_overlapping_and_clipped_stimuli_and_keeps_confirmed_ga
     path = tmp_path / "events.tsv"
     path.write_text(
         "onset\tduration\ttrial_type\tinclude\n"
-        "-0.4\t0.9\ttask\t1\n"
+        "-0.4\t1.3\ttask\t1\n"
         "0.5\t0\tcontrol\t1\n"
         "0.6\t1\trest\t1\n"
         "0.8\t0.3\ttask\t0\n"
@@ -45,9 +45,12 @@ def test_timeline_matches_overlapping_and_clipped_stimuli_and_keeps_confirmed_ga
     raw.set_annotations(mne.Annotations([3.0, 4.0], [0.5, 0.25], ["BAD_ACQ_SKIP", "BAD_motion"]))
     design = build_design_matrix(raw, events, event_id, sfreq, drift_order=0, high_pass=0)
     stim = np.zeros((n, 2))
-    stim[0:11, 0] = 1
+    # The clipped block ends at 0.9 s. Sustained input adds seconds
+    # per sample, including overlaps. Point events carry one unit each.
+    stim[:9, 0] = 1 / sfreq
+    stim[7:11, 0] += 1 / sfreq
     stim[12, 0] = 1
-    stim[78:80, 0] = 1
+    stim[78:80, 0] = 1 / sfreq
     stim[5:6, 1] = 1
     hrf = _canonical_hrf(sfreq, "glover")
     for index in range(2):

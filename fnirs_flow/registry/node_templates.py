@@ -25,6 +25,7 @@ def _load_resource(name: str) -> dict[str, Any]:
 _common = _load_resource("common_parameters.json")
 COMMON_PARAMETER_OPTIONS: dict[str, list[Any]] = _common["options"]
 COMMON_PARAMETER_SPECS: dict[str, dict[str, Any]] = _common["specs"]
+OPTIONAL_PARAMETERS_BY_TEMPLATE: dict[str, list[str]] = _common["optional_by_template"]
 PROBABILITY_PARAMETER_NAMES = set(_common["probability_names"])
 POSITIVE_INTEGER_NAME_PARTS = tuple(_common["positive_integer_name_parts"])
 del _common
@@ -72,6 +73,18 @@ def attach_common_parameter_options(templates: list[MethodAtomTemplate]) -> None
             specs.setdefault(name, spec)
         template.parameter_options = options
         template.parameter_specs = specs
+
+
+def parameter_editor_specs(template: MethodAtomTemplate) -> dict[str, dict[str, Any]]:
+    """Include input hints without changing the saved template definition."""
+    specs = dict(template.parameter_specs)
+    for name in OPTIONAL_PARAMETERS_BY_TEMPLATE.get(template.template_id, []):
+        spec = specs.get(name, {})
+        kind = spec.get("type", "text")
+        if kind == "text" and isinstance(template.default_config.get(name), list):
+            kind = "text-list"
+        specs[name] = {"required": False, **spec, "type": kind}
+    return specs
 
 
 def _load_catalog() -> tuple[dict[str, MethodAtomTemplate], list[MethodAtomTemplate]]:

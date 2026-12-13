@@ -8,7 +8,7 @@ export const selectExportResult = (state: StoreState) => state.exportResult;
 export function createPackageActions(set: StoreSet, get: StoreGet) {
   const scope = projectRequestScope(get);
   return {
-    exportPackage: async (options?: api.ExportOptions) => {
+    exportPackage: async (options: api.ExportOptions) => {
       const { project } = get();
       if (!project) throw new Error('No project selected');
       const request = scope.begin('packages');
@@ -28,8 +28,9 @@ export function createPackageActions(set: StoreSet, get: StoreGet) {
       set({ loading: true, error: null });
       try {
         await api.importPackage(projectId, packagePath);
-        const importStatus = await api.getImportStatus(projectId);
-        if (request.isCurrent()) set({ importStatus, loading: false });
+        // Import replaced the saved Flow. Drop stale editor, execution and compile state.
+        const current = get();
+        if (request.isCurrent() && current.project) await current.selectProject(current.project);
       } catch (error: unknown) {
         if (request.isCurrent()) set({ error: { message: 'Import failed', detail: api.formatApiError(error) }, loading: false });
         throw error;
@@ -45,7 +46,7 @@ export function createPackageActions(set: StoreSet, get: StoreGet) {
         const result = await api.forkProject(project.id, `${project.name}_editable`);
         const newProject = await api.getProject(String(result.fork_project_id));
         if (request.isCurrent()) set((state) => ({ projects: [...state.projects, newProject], loading: false,
-          error: { message: 'Fork created', detail: `New project: ${result.fork_project_id}` } }));
+          error: { kind: 'success', message: 'Fork created', detail: `New project: ${result.fork_project_id}` } }));
         return newProject;
       } catch (error: unknown) {
         if (request.isCurrent()) set({ error: { message: 'Fork failed', detail: api.formatApiError(error) }, loading: false });

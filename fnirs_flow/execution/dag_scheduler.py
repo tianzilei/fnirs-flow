@@ -8,6 +8,31 @@ from typing import Any
 
 from fnirs_flow.execution.operation_contracts import canonical_operation
 
+_NAMED_RESULT_INPUTS = {
+    "first_level_glm": {"design_matrix": "design_matrix"},
+    "short_channel_pca_design": {"design_matrix": "design_matrix"},
+    "estimate_contrast": {"glm_result": "glm_result", "glm_results": "glm_result"},
+    "channel_output": {"contrast_result": "contrast_result", "contrast_results": "contrast_result"},
+    "roi_output": {
+        "channel_results": "channel_results",
+        "contrast_result": "contrast_result",
+        "contrast_results": "contrast_result",
+    },
+}
+
+
+def bind_named_result_inputs(
+    atom_id: str, operation: str, params: dict[str, Any], state: dict[str, Any], edges: list[dict[str, str]],
+) -> None:
+    """Bind whole structured results before the legacy operation-based fallback."""
+    handles = _NAMED_RESULT_INPUTS.get(operation)
+    if handles is None:
+        return
+    for edge in edges:
+        parameter = handles.get(edge.get("target_handle", ""))
+        if edge["target"] == atom_id and parameter and parameter not in params and edge["source"] in state:
+            params[parameter] = state[edge["source"]]
+
 
 def resolve_edge_dependency(
     atom_id: str,

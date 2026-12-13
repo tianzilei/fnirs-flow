@@ -14,10 +14,31 @@ export function isSuccessfulRun(attempt: api.ExecutionJob | null | undefined): b
     && result.successful === result.total_runs && !result.failed && !result.failure_ids?.length);
 }
 
-export function executionAttemptState(attempt: api.ExecutionJob) {
+export function hasSavedResults(attempt: api.ExecutionJob | null | undefined): boolean {
+  if (!attempt || !attempt.result || attempt.result.attempt_id !== attempt.attempt_id) return false;
+  if (attempt.submission_scope || attempt.confirmation_id) {
+    return Boolean(attempt.submission_scope?.startsWith('formal:')) && isSuccessfulRun(attempt);
+  }
+  return ['completed', 'partial'].includes(attempt.status) && attempt.result.successful > 0;
+}
+
+export function runResultsPath(projectId: string, attemptId: string): string {
+  return `/projects/${projectId}/results?run_id=${encodeURIComponent(attemptId)}`;
+}
+
+export function hasScopedOutputs(attempt: api.ExecutionJob): boolean {
+  const prefix = `project://outputs/attempts/${attempt.attempt_id}/results/`;
+  return Boolean(attempt.result?.run_archive_sha256) || Boolean(attempt.result?.runs.some(
+    (run) => run.artifacts?.some((artifact) => (artifact.uri || artifact.path)?.startsWith(prefix)),
+  ));
+}
+
+export function executionAttemptState(attempt: api.ExecutionJob, history: api.ExecutionJob[] = []) {
   const result = attempt.result;
   return {
     currentAttempt: attempt,
+    executionHistory: [attempt, ...history.filter((item) => item.attempt_id !== attempt.attempt_id)],
+    dryRunResult: null,
     runs: result?.runs ?? [],
     executeInfo: result ? {
       attempt_id: result.attempt_id,
@@ -55,8 +76,14 @@ export function clearActiveAttempt(): void {
 
 export function subscribeExecutionProgress(projectId: string, set: StoreSet, isCurrent = () => true): () => void {
   let subscribed = true;
+  const lastSequence = new Map<string, number>();
   const unsubscribe = api.subscribeProgress(projectId, (event) => {
     if (!subscribed || !isCurrent()) return;
+    // On reconnect the server replays its buffer, with sequence numbers per attempt.
+    if (typeof event.attempt_id === 'string' && typeof event.sequence === 'number') {
+      if ((lastSequence.get(event.attempt_id) ?? -1) >= event.sequence) return;
+      lastSequence.set(event.attempt_id, event.sequence);
+    }
     set((state) => ({
       progressEvents: [...state.progressEvents.slice(-50), event],
     }));
@@ -73,18 +100,41 @@ export async function restoreExecutionAttempt(
   isCurrent: () => boolean = () => true,
 ): Promise<void> {
   const remembered = recallActiveAttempt();
-  const latest = remembered?.projectId === projectId
-    ? await api.getExecutionAttempt(projectId, remembered.attemptId)
-    : (await api.listExecutionAttempts(projectId))[0];
-  if (!latest || !isCurrent()) return;
-
-  set(executionAttemptState(latest));
-  if (isCurrent() && !api.isExecutionActive(latest)) clearActiveAttempt();
+  try {
+    const attempts = await api.listExecutionAttempts(projectId);
+    if (!isCurrent()) return;
+    const latest = attempts[0];
+    set((state) => ({
+      ...(latest ? executionAttemptState(latest, attempts) : {
+        currentAttempt: null, runs: [], executeInfo: null, executionHistory: [],
+      }),
+      dryRunResult: state.dryRunResult,
+      executionHistoryError: '',
+    }));
+    if (remembered?.projectId === projectId && (!latest || !api.isExecutionActive(latest))) clearActiveAttempt();
+  } catch (error) {
+    if (!isCurrent()) return;
+    set({ executionHistoryError: api.formatApiError(error) });
+    if (remembered?.projectId === projectId) {
+      try {
+        const job = await api.getExecutionAttempt(projectId, remembered.attemptId);
+        if (isCurrent()) set((state) => executionAttemptState(job, state.executionHistory));
+      } catch { /* Keep the history error and allow a retry. */ }
+    }
+  }
 }
 
 export function createExecutionActions(set: StoreSet, get: StoreGet) {
   const scope = projectRequestScope(get);
   return {
+    refreshExecutionHistory: async (): Promise<void> => {
+      const { project, currentAttempt, dryRunResult } = get();
+      if (!project) return;
+      const request = scope.begin('execution-history', false);
+      await restoreExecutionAttempt(project.id, set, () => request.isCurrent()
+        && get().currentAttempt === currentAttempt && get().dryRunResult === dryRunResult);
+    },
+
     subscribeExecutionProgress: (projectId: string): (() => void) => {
       const request = scope.begin('progress', false, projectId);
       return subscribeExecutionProgress(projectId, set, request.isCurrent);
@@ -97,9 +147,9 @@ export function createExecutionActions(set: StoreSet, get: StoreGet) {
       set({ loading: true, error: null });
       try {
         const data = await api.dryRun(project.id);
-        if (request.isCurrent()) set({ runs: data.planned_runs || [], dryRunResult: data, executeInfo: null, loading: false });
+        if (request.isCurrent()) set({ dryRunResult: data, loading: false });
       } catch (error: unknown) {
-        if (request.isCurrent()) set({ error: { message: 'Dry-run failed', detail: api.formatApiError(error) }, loading: false });
+        if (request.isCurrent()) set({ error: { message: 'Run plan preview failed', detail: api.formatApiError(error) }, loading: false });
       }
     },
 
@@ -112,17 +162,17 @@ export function createExecutionActions(set: StoreSet, get: StoreGet) {
         let job = await api.executeProject(project.id);
         if (!request.isCurrent()) return;
         rememberActiveAttempt(project.id, job.attempt_id);
-        set(executionAttemptState(job));
+        set(executionAttemptState(job, get().executionHistory));
         while (api.isExecutionActive(job)) {
           await new Promise((resolve) => setTimeout(resolve, 250));
           if (!request.isCurrent()) return;
           job = await api.getExecutionAttempt(project.id, job.attempt_id);
           if (!request.isCurrent()) return;
-          set({ currentAttempt: job });
+          set(executionAttemptState(job, get().executionHistory));
         }
         if (job.status === 'cancelled') {
           clearActiveAttempt();
-          if (request.isCurrent()) set({ error: { message: 'Execution cancelled' }, loading: false });
+          if (request.isCurrent()) set({ error: { kind: 'success', message: 'Execution cancelled' }, loading: false });
           return;
         }
         if (!['completed', 'partial'].includes(job.status) || !job.result) {
@@ -131,11 +181,7 @@ export function createExecutionActions(set: StoreSet, get: StoreGet) {
         clearActiveAttempt();
         const readiness = await api.getProjectStatus(project.id);
         if (!request.isCurrent()) return;
-        set({
-          ...executionAttemptState(job),
-          readiness,
-          loading: false,
-        });
+        set({ readiness, loading: false });
       } catch (error: unknown) {
         if (request.isCurrent()) set({ error: { message: 'Execution failed', detail: api.formatApiError(error) }, loading: false });
       }
@@ -149,7 +195,7 @@ export function createExecutionActions(set: StoreSet, get: StoreGet) {
         const job = await api.cancelExecutionAttempt(project.id, currentAttempt.attempt_id);
         if (!request.isCurrent() || get().currentAttempt?.attempt_id !== currentAttempt.attempt_id) return;
         if (!api.isExecutionActive(job)) clearActiveAttempt();
-        set({ currentAttempt: job, loading: false });
+        set({ ...executionAttemptState(job, get().executionHistory), loading: false });
       } catch (error: unknown) {
         if (request.isCurrent()) set({ error: { message: 'Cancellation failed', detail: api.formatApiError(error) } });
       }

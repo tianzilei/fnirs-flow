@@ -24,6 +24,7 @@ from fnirs_flow.infrastructure.portability import (
     is_absolute_local_path,
 )
 from fnirs_flow.processed_hb.derivatives import freeze_processed_hb_feature_artifacts
+from tests.package_inputs import write_package_inputs
 
 
 def _write_table(path: Path, rows: list[list[str]], delimiter: str = ",", newline: str = "\r\n") -> bytes:
@@ -64,6 +65,7 @@ def test_large_tabular_path_scan_streams_and_preserves_logical_row_numbers(tmp_p
 @pytest.mark.parametrize(("suffix", "delimiter", "newline"), [(".csv", ",", "\r\n"), (".tsv", "\t", "\n")])
 def test_export_rewrites_all_tabular_local_paths(tmp_path, suffix, delimiter, newline):
     root = tmp_path / "flow"
+    write_package_inputs(root)
     source = root / "derivatives" / f"channel_annotation_table{suffix}"
     project_path = str(root / "frozen_inputs" / "windows.csv")
     paths = [
@@ -112,6 +114,7 @@ def test_export_rewrites_all_tabular_local_paths(tmp_path, suffix, delimiter, ne
 
 def test_export_omits_machine_local_command_from_a_legacy_feature_freeze(tmp_path):
     root = tmp_path / "flow"
+    write_package_inputs(root)
     derivatives = root / "derivatives" / "features"
     derivatives.mkdir(parents=True)
     frozen_input = tmp_path / "fixture.json"
@@ -138,6 +141,7 @@ def test_export_omits_machine_local_command_from_a_legacy_feature_freeze(tmp_pat
 
 def test_export_rewrites_frozen_population_paths(tmp_path):
     root = tmp_path / "flow"
+    write_package_inputs(root)
     source = root / "frozen_inputs" / "analysis_population_manifest.csv"
     _write_table(source, [
         ["artifact_mask_uri", "window_set_uri"],
@@ -154,6 +158,7 @@ def test_export_rewrites_frozen_population_paths(tmp_path):
 
 def test_project_root_and_file_uri_have_distinct_portable_targets(tmp_path):
     root = tmp_path / "flow"
+    write_package_inputs(root)
     source = root / "derivatives" / "roots.csv"
     _write_table(source, [["path"], [str(root)], [(root / "mask.csv").as_uri()]])
     content, rewrites = portable_tabular_bytes(source, root)
@@ -170,6 +175,7 @@ def test_project_root_and_file_uri_have_distinct_portable_targets(tmp_path):
 ])
 def test_legacy_provenance_rules_precede_general_rewrites(tmp_path, name, uri_column):
     root = tmp_path / "flow"
+    write_package_inputs(root)
     # input_manifest.csv can also occur in a derivative subdirectory.
     source = root / "derivatives" / name
     _write_table(source, [
@@ -195,6 +201,7 @@ def test_legacy_provenance_rules_precede_general_rewrites(tmp_path, name, uri_co
 
 def test_no_rewrite_audit_for_already_portable_tables(tmp_path):
     root = tmp_path / "flow"
+    write_package_inputs(root)
     source = root / "derivatives" / "portable.csv"
     _write_table(source, [["uri"], ["project://outputs/result.csv"], [""]])
     content, rewrites = portable_tabular_bytes(source, root)
@@ -207,6 +214,7 @@ def test_no_rewrite_audit_for_already_portable_tables(tmp_path):
 
 def test_unrewritten_embedded_path_reports_member_and_column(tmp_path):
     root = tmp_path / "flow"
+    write_package_inputs(root)
     _write_table(root / "derivatives" / "notes.tsv", [["note"], ["Read from /Users/researcher/data.csv"]], "\t")
     with pytest.raises(ValueError, match=r"derivatives/notes.tsv: row 2, column 1 \(note\)"):
         export_package(root, tmp_path / "invalid.fnirsflow.zip")
@@ -215,7 +223,7 @@ def test_unrewritten_embedded_path_reports_member_and_column(tmp_path):
 def test_appledouble_sidecar_is_skipped(tmp_path):
     """AppleDouble ``._`` files on exFAT/SMB volumes are binary metadata, not content."""
     root = tmp_path / "flow"
-    (root / "compiled").mkdir(parents=True)
+    write_package_inputs(root / "compiled")
     (root / "compiled" / "plan.json").write_text('{"flow_id": "f"}', encoding="utf-8")
     derivatives = root / "derivatives" / "processed_hb_first_level"
     derivatives.mkdir(parents=True)

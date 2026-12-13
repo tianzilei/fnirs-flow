@@ -1,0 +1,246 @@
+.raw-recording-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.raw-recording-panel label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  max-width: 38rem;
+  font-weight: 650;
+}
+
+.raw-recording-panel :is(select, input[type='number'], textarea) {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 36px;
+  padding: 4px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  color: var(--text);
+  background: var(--surface);
+  font: inherit;
+}
+
+.raw-channel-settings {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.raw-channel-settings summary {
+  min-height: 26px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.raw-channel-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+  margin-block: 8px;
+}
+
+.raw-channel-clustering {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+  margin-block: 8px;
+}
+
+.raw-channel-clustering input {
+  width: 5rem;
+}
+
+.raw-channel-filter input[type='search'] {
+  min-height: 36px;
+  padding: 4px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  color: var(--text);
+  background: var(--surface);
+  font: inherit;
+}
+
+.raw-channel-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+  gap: 4px;
+  max-height: 180px;
+  margin-block: 8px 12px;
+  overflow-y: auto;
+}
+
+.raw-recording-panel .raw-channel-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  font-weight: 500;
+}
+
+.raw-channel-plot {
+  display: grid;
+  gap: 8px;
+}
+
+.raw-channel-plot + .raw-channel-plot {
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+
+.raw-recording-controls {
+  position: sticky;
+  inset-block-end: 0;
+  z-index: 2;
+  container: recording-controls / inline-size;
+  display: grid;
+  gap: 4px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  box-shadow: 0 -4px 18px rgba(15, 23, 42, 0.09);
+}
+
+.data-import:has(.raw-recording-controls) {
+  padding-block-end: 0;
+  scroll-padding-block-end: var(--recording-controls-height, 0px);
+}
+
+.raw-controls-jump:not(:focus) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.raw-recording-control-strip {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+  padding: 4px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.raw-recording-control-group {
+  display: flex;
+  flex: none;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.raw-recording-control-group + .raw-recording-control-group {
+  padding-inline-start: 8px;
+  border-inline-start: 1px solid var(--border-strong);
+}
+
+.raw-recording-controls .raw-recording-control-group label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.8125rem;
+}
+
+.raw-smoothing input[type='number'] {
+  width: 3.5rem;
+}
+
+.raw-time-range input {
+  width: 4.5rem;
+  padding-inline: 4px;
+}
+
+.raw-zoom-direction svg {
+  display: none;
+}
+
+@container recording-controls (max-width: 800px) {
+  .raw-recording-control-strip,
+  .raw-recording-control-group {
+    gap: 4px;
+  }
+
+  .raw-recording-control-group + .raw-recording-control-group {
+    padding-inline-start: 5px;
+  }
+
+  .raw-time-range input {
+    width: 4.25rem;
+  }
+
+  .raw-zoom-direction span {
+    display: none;
+  }
+
+  .raw-zoom-direction svg {
+    display: block;
+  }
+}
+
+.raw-time-pan button,
+.raw-time-range button {
+  min-width: 36px;
+  min-height: 36px;
+  justify-content: center;
+}
+
+.raw-recording-panel button[aria-disabled='true'] {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.raw-recording-panel canvas {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: 240px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  cursor: crosshair;
+}
+
+.recording-annotations,
+.recording-annotation-form {
+  display: grid;
+  gap: 8px;
+}
+
+.recording-annotation-form {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.recording-annotation-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.recording-annotation-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 0;
+  border-block-start: 1px solid var(--border);
+}
+
+.recording-annotation-list li > span {
+  flex: 1 1 14rem;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}

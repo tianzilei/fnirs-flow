@@ -1,0 +1,25 @@
+{
+  "template_id": "local_bandpass_example",
+  "name": "Local bandpass example",
+  "category": "preprocessing",
+  "atom_type": "filter",
+  "operation": "bandpass",
+  "description": "Example preset for filtering optical density. Adjust the frequency range for your study.",
+  "ports": [
+    { "name": "input_data", "direction": "in", "schema": "OpticalDensityData" },
+    { "name": "filtered_data", "direction": "out", "schema": "OpticalDensityData" }
+  ],
+  "default_config": {
+    "l_freq": 0.01,
+    "h_freq": 0.1,
+    "implementation": "fir",
+    "fir_design": "firwin"
+  },
+  "default_execution_scope": "run",
+  "default_readiness_status": "configured",
+  "capability_manifest": {
+    "allowed_operations": ["bandpass"],
+    "network": false,
+    "shell": false
+  }
+}

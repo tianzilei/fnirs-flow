@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import math
 from datetime import datetime, timezone
@@ -12,8 +13,20 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from fnirs_flow.data.manifest import DataManifest
+from fnirs_flow.domain.ai_models import AIAcceptedAdvice
+
+PARTICIPANT_FILES = (
+    "participant_table.snapshot",
+    "participant_table_manifest.json",
+    "column_role_map.json",
+    "participant_table_preview.json",
+    "participant_validation_report.json",
+    "participant_join_audit.csv",
+    "participant_exclusion_manifest.csv",
+)
 
 __all__ = [
+    "PARTICIPANT_FILES",
     "ColumnRoleMap",
     "ObservationTable",
     "ParticipantJoinPreview",
@@ -53,6 +66,7 @@ class TableFileReference(BaseModel):
     id_normalization: str = "bids_exact"
     size_bytes: int = 0
     modified_at: str = ""
+    ai_assistance: AIAcceptedAdvice | None = None
 
 
 class TableColumn(BaseModel):
@@ -207,7 +221,7 @@ def _infer_type(values: list[Any]) -> str:
     return "text"
 
 
-def _columns(rows: list[dict[str, Any]], fieldnames: list[str]) -> list[TableColumn]:
+def describe_table_columns(rows: list[dict[str, Any]], fieldnames: list[str]) -> list[TableColumn]:
     result: list[TableColumn] = []
     for name in fieldnames:
         values = [row.get(name, "") for row in rows]
@@ -251,6 +265,7 @@ def read_participant_table(
         raise ValueError(
             f"Participant table is too large ({size_bytes} bytes, max {max_bytes} bytes)"
         )
+    roles = column_role_map or ColumnRoleMap(id_column=id_column, include_column=include_column)
     actual_delimiter = detect_delimiter(table_path, encoding=encoding, requested=delimiter)
     with table_path.open(newline="", encoding=encoding) as stream:
         reader = csv.DictReader(stream, delimiter=actual_delimiter)
@@ -265,9 +280,11 @@ def read_participant_table(
                 raise ValueError(
                     f"Participant table has too many rows (max {max_rows})"
                 )
-            rows.append({key: _coerce_cell(value or "") for key, value in row.items()})
+            rows.append({
+                key: (value or "").strip() if key == roles.id_column else _coerce_cell(value or "")
+                for key, value in row.items()
+            })
 
-    roles = column_role_map or ColumnRoleMap(id_column=id_column, include_column=include_column)
     source = TableFileReference(
         path=table_path.name,
         format=table_path.suffix.lower().lstrip(".") or "csv",
@@ -283,7 +300,7 @@ def read_participant_table(
     model = ObservationTable if table_kind == "observation" else ParticipantTable
     return model(
         source=source,
-        columns=_columns(rows, fieldnames),
+        columns=describe_table_columns(rows, fieldnames),
         column_role_map=roles,
         rows=rows,
     )
@@ -354,11 +371,29 @@ def validate_participant_table(
     )
 
 
+def participant_fingerprint(table: ParticipantTable) -> str:
+    """Match the actual input and its roles, independent of local paths and timestamps."""
+    content = {"rows": table.rows, "roles": table.column_role_map.model_dump(), "kind": table.table_kind}
+    return hashlib.sha256(json.dumps(content, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+def participant_requirement(directory: Path) -> str:
+    relink = directory / "RELINK_INSTRUCTIONS.json"
+    if not relink.is_file():
+        return ""
+    required = json.loads(relink.read_text(encoding="utf-8")).get("participant_input_sha256")
+    evidence = directory / "derivatives" / "group" / "participant_table_manifest.json"
+    if not required and evidence.is_file():
+        required = json.loads(evidence.read_text(encoding="utf-8")).get("participant_input_sha256")
+    return str(required or "")
+
+
 def write_participant_table_artifacts(
     table: ParticipantTable,
     outdir: str | Path,
     *,
     manifest: DataManifest | dict[str, Any] | None = None,
+    persist_input: bool = True,
 ) -> ParticipantTableBundle:
     """Persist the standard participant metadata audit artifacts."""
     target = Path(outdir)
@@ -370,18 +405,23 @@ def write_participant_table_artifacts(
         validation_report=report,
         preview_rows=table.rows[:25],
     )
-    (target / "participant_table_manifest.json").write_text(
-        json.dumps(table.source.model_dump(), indent=2),
-        encoding="utf-8",
-    )
+    reference = table.source.model_dump(mode="json", exclude_none=True)
+    reference["participant_input_sha256"] = participant_fingerprint(table)
+    if persist_input:
+        # Keep complete inputs in the project, never in the published group derivatives.
+        payload = table.model_dump_json().encode("utf-8")
+        (target / "participant_table.snapshot").write_bytes(payload)
+        reference.update(row_count=len(table.rows), snapshot_sha256=hashlib.sha256(payload).hexdigest())
+    (target / "participant_table_manifest.json").write_text(json.dumps(reference, indent=2), encoding="utf-8")
     (target / "column_role_map.json").write_text(
         json.dumps(table.column_role_map.model_dump(), indent=2),
         encoding="utf-8",
     )
-    (target / "participant_table_preview.json").write_text(
-        json.dumps(table.rows[:25], indent=2, ensure_ascii=False),
-        encoding="utf-8",
-    )
+    preview = target / "participant_table_preview.json"
+    if persist_input:
+        preview.write_text(json.dumps(table.rows[:25], indent=2, ensure_ascii=False), encoding="utf-8")
+    else:
+        preview.unlink(missing_ok=True)
     (target / "participant_validation_report.json").write_text(
         report.model_dump_json(indent=2),
         encoding="utf-8",
@@ -406,30 +446,27 @@ def write_participant_table_artifacts(
 
 def load_participant_table_from_artifacts(outdir: str | Path) -> ParticipantTable | None:
     manifest_path = Path(outdir) / "participant_table_manifest.json"
-    preview_path = Path(outdir) / "participant_table_preview.json"
-    role_path = Path(outdir) / "column_role_map.json"
+    required = participant_requirement(Path(outdir))
     if not manifest_path.exists():
+        legacy_group = Path(outdir) / "derivatives" / "group" / "participant_table_manifest.json"
+        if (required or (Path(outdir) / "participant_table.snapshot").exists()
+                or ((Path(outdir) / "RELINK_INSTRUCTIONS.json").is_file() and legacy_group.is_file())):
+            raise ValueError("Re-import the original participant table and column roles before rerunning.")
         return None
-    source = TableFileReference.model_validate_json(manifest_path.read_text(encoding="utf-8"))
-    table_file = Path(source.path)
-    if table_file.exists():
-        roles = ColumnRoleMap.model_validate_json(role_path.read_text(encoding="utf-8")) if role_path.exists() else None
-        return read_participant_table(
-            table_file,
-            id_column=source.id_column,
-            include_column=source.include_column,
-            delimiter=source.delimiter,
-            encoding=source.encoding,
-            column_role_map=roles,
-        )
-    rows = json.loads(preview_path.read_text(encoding="utf-8")) if preview_path.exists() else []
-    roles = (
-        ColumnRoleMap.model_validate_json(role_path.read_text(encoding="utf-8"))
-        if role_path.exists()
-        else ColumnRoleMap()
-    )
-    columns = _columns(rows, list(rows[0]) if rows else [])
-    return ParticipantTable(source=source, rows=rows, columns=columns, column_role_map=roles)
+    reference = json.loads(manifest_path.read_text(encoding="utf-8"))
+    snapshot = manifest_path.with_name("participant_table.snapshot")
+    if not snapshot.is_file() or not reference.get("snapshot_sha256"):
+        raise ValueError("Complete participant table unavailable. Re-import the participant table before analysis.")
+    payload = snapshot.read_bytes()
+    if hashlib.sha256(payload).hexdigest() != reference["snapshot_sha256"]:
+        raise ValueError("Participant table checksum mismatch. Re-import the participant table.")
+    table = ParticipantTable.model_validate_json(payload)
+    roles = ColumnRoleMap.model_validate_json(manifest_path.with_name("column_role_map.json").read_bytes())
+    if required and required != participant_fingerprint(table):
+        raise ValueError("Participant table or column roles differ from the reviewed package.")
+    if len(table.rows) != reference["row_count"] or table.column_role_map != roles:
+        raise ValueError("Participant table inputs changed. Re-import the participant table.")
+    return table
 
 
 def join_participant_metadata(
@@ -450,7 +487,7 @@ def join_participant_metadata(
             unmatched_results.append(participant_id)
             annotated.append(row)
         elif _is_included(metadata, roles.include_column):
-            annotated.append({**row, **metadata, "participant_id": participant_id})
+            annotated.append({**metadata, **row, "participant_id": participant_id})
     result_ids = {
         (str(row.get(subject_column, row.get("participant_id", ""))).strip())
         for row in subject_rows

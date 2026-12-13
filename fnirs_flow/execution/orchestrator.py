@@ -6,12 +6,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
+from fnirs_flow.execution.analysis_methods import METHODS_FILE, write_execution_methods
+from fnirs_flow.execution.artifact_writer import path_artifact_summary
 from fnirs_flow.execution.artifacts import ArtifactStore
 from fnirs_flow.execution.concurrency import resolve_concurrency
 from fnirs_flow.execution.engine import RunContext, ensure_derivatives_layout
 from fnirs_flow.execution.execution_reports import AttemptArtifacts, attach_group_artifacts
 from fnirs_flow.execution.failures import FailureStore
 from fnirs_flow.execution.group_executor import GroupExecutor, finalize_group_model_atoms
+from fnirs_flow.execution.group_inputs import GroupInputs
+from fnirs_flow.execution.method_files import publish_methods
 from fnirs_flow.execution.models import ExecutionRequest, ExecutionResult, RunExecutionResult
 from fnirs_flow.execution.plan_loader import validate_dag
 from fnirs_flow.execution.project_data_export import execute_data_exports, execute_project_report_atoms
@@ -83,7 +87,10 @@ class ExecutionOrchestrator:
         project_dir = Path(request.project_dir)
         self.service._active_project_dir = project_dir.resolve()
         compiled_dir = project_dir / "compiled"
-        if not compiled_dir.exists():
+        required = ("plan.json", "execution_dag.json")
+        if not all((compiled_dir / name).is_file() for name in required) and all(
+            (project_dir / name).is_file() for name in required
+        ):
             compiled_dir = project_dir
 
         # Load plan and DAG
@@ -110,7 +117,8 @@ class ExecutionOrchestrator:
         self.service._emit_progress("execution_started", total_runs=len(runs))
 
         artifacts = AttemptArtifacts(request, concurrency)
-        group_atom_results = self.service.group_executor.execute_atoms(dag, outdir)
+        group_inputs = GroupInputs.read(compiled_dir)
+        group_atom_results = self.service.group_executor.execute_atoms(dag, outdir, inputs=group_inputs)
         run_results = execute_runs(
             runs, plan_data, dag, outdir, concurrency, self.service.run_executor,
             attempt_id=attempt_id, project_dir=str(self.service._active_project_dir),
@@ -126,6 +134,7 @@ class ExecutionOrchestrator:
             run_results,
             outdir,
             group_config=type(self.service)._extract_group_config(plan_data, dag),
+            inputs=group_inputs,
         )
         finalize_group_model_atoms(group_atom_results, outdir)
         group_artifacts = self.service._collect_group_result_artifacts(outdir)
@@ -134,9 +143,23 @@ class ExecutionOrchestrator:
             dag, outdir, attempt_id, run_results, group_atom_results, self.service._check_cancelled,
         )
 
+        # A project-level package exporter must see this attempt's report.
+        methods = outdir / METHODS_FILE
+        methods_artifacts = []
+
+        def write_report() -> None:
+            write_execution_methods(methods, dag, run_results, group_atom_results, group_path, attempt_id)
+            methods_artifacts.append(path_artifact_summary(
+                methods, outdir, artifact_type="AnalysisMethodsText",
+                artifact_id=f"{attempt_id}-methods", step_id="analysis_methods",
+            ))
+
+        receipt = publish_methods(methods, compiled_dir, write_report)
+        if receipt["status"] != "published":
+            methods_artifacts.clear()
         project_atom_results.extend(
             execute_project_report_atoms(
-                dag, compiled_dir, outdir, attempt_id, run_results, self.service._check_cancelled,
+                dag, compiled_dir, outdir, attempt_id, run_results, self.service._check_cancelled, methods=receipt,
             )
         )
 
@@ -160,7 +183,7 @@ class ExecutionOrchestrator:
         successful = sum(1 for r in run_results if r.status == "completed")
         skipped = sum(1 for r in run_results if r.status == "skipped")
         failure_ids = [r.run_id for r in [*run_results, *stage_runs] if r.status == "failed"]
-        failed = sum(run_id != "project" for run_id in failure_ids)
+        failed = sum(r.status == "failed" for r in run_results)
         completed_at = datetime.now(timezone.utc).isoformat()
         shared_artifacts = {item["artifact_id"]: item for item in group_artifacts}
         for stage in stage_runs:
@@ -183,12 +206,16 @@ class ExecutionOrchestrator:
 
         if group_path:
             result.reports.append(str(group_path))
+        result.methods = receipt
+        if methods_artifacts:
+            result.reports.append(str(methods))
+            result.artifacts.extend(methods_artifacts)
         group_run = next((stage for stage in stage_runs if stage.run_id == "group"), None)
         if group_run is not None:
             existing = {item["artifact_id"] for item in group_run.artifacts}
             group_run.artifacts.extend(item for item in group_artifacts if item["artifact_id"] not in existing)
 
-        artifacts.register_group_artifacts(group_artifacts, registered_ids)
+        artifacts.register_group_artifacts([*group_artifacts, *methods_artifacts], registered_ids)
         self.service._write_execution_summary(result, dirs["logs"])
         artifacts.persist(attempt_id, dirs["logs"], outdir)
 

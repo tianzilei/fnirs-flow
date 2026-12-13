@@ -15,8 +15,10 @@ from fnirs_flow.application.ports.project_repository import (
     ProjectRepository,
     TransactionalProjectRepository,
 )
-from fnirs_flow.application.project_flow import assert_project_editable, get_import_metadata
+from fnirs_flow.application.project_flow import assert_project_editable, get_import_metadata, prepare_project_flow
 from fnirs_flow.compiler.execution_dag import ExecutionDag
+from fnirs_flow.domain.errors import ProjectBundleError
+from fnirs_flow.domain.project_flow import preserve_guided_setup
 from fnirs_flow.execution.dag_payload import normalize_execution_dag_payload
 from fnirs_flow.infrastructure.filesystem import is_visible_data_file
 from fnirs_flow.infrastructure.project_store import ProjectStore
@@ -31,6 +33,34 @@ def validate_flow_payload(flow: dict[str, Any]) -> Any:
     from fnirs_flow.validation.api import validate_flow
 
     return validate_flow(flow)
+
+
+def check_flow(flow: dict[str, Any]) -> ValidationResult:
+    if not flow:
+        return ValidationResult(is_valid=False, errors=["No flow found for project"])
+    report = validate_flow_payload(flow)
+    return ValidationResult(
+        is_valid=report.is_valid and not report.has_fatal_risks,
+        errors=report.errors,
+        warnings=report.warnings,
+        risks=[risk.model_dump() for risk in report.risks],
+    )
+
+
+def validation_state(flow: dict[str, Any], result: ValidationResult, revision: int) -> dict[str, Any]:
+    return {
+        "validation_result": result.model_dump(),
+        "validated_flow": flow if result.is_valid else {},
+        "validated_revision": revision if result.is_valid else 0,
+    }
+
+
+def preview_flow_validation(flow: dict[str, Any], saved_flow: dict[str, Any]) -> ValidationResult:
+    try:
+        prepared = prepare_project_flow(preserve_guided_setup(flow, saved_flow))
+    except ProjectBundleError as exc:
+        return ValidationResult(is_valid=False, errors=[str(exc)])
+    return check_flow(prepared)
 
 
 def compile_flow_payload(flow: dict[str, Any], outdir: str | Path) -> CompiledFlow:
@@ -63,19 +93,12 @@ def validate_project_flow(store: ProjectRepository, project_id: str) -> Validati
         edit = nullcontext()
     with edit as transaction:
         flow = store.get_flow(project_id)
-        if not flow:
+        if flow is None:
             return ValidationResult(is_valid=False, errors=["No flow found for project"])
-        report = validate_flow_payload(flow)
-        result = ValidationResult(
-            is_valid=report.is_valid and not report.has_fatal_risks,
-            errors=report.errors,
-            warnings=report.warnings,
-            risks=[r.model_dump() for r in report.risks],
-        )
+        result = check_flow(flow)
         store.update_state(
             project_id,
-            validated_flow=flow if result.is_valid else {},
-            validated_revision=(int(getattr(store.get(project_id), "revision", 0)) if result.is_valid else 0),
+            **validation_state(flow, result, int(getattr(store.get(project_id), "revision", 0))),
         )
         if transaction is not None:
             transaction.commit()

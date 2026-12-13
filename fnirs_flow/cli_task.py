@@ -21,7 +21,12 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 from urllib.request import build_opener
 from uuid import uuid4
 
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
 from fnirs_flow.application.guided_contract import (
+    GUIDED_HOST_ACTIONS,
+    GUIDED_OPERATOR_HEADER,
+    guided_formal_path,
     guided_write_contract,
     guided_write_v1,
 )
@@ -32,6 +37,7 @@ from fnirs_flow.cli_transport import (
     _TRANSPORT_ERRORS,
     TaskClient,
     _compact_json,
+    _fits_receipt,
     _GuidedReadUnavailable,
     _GuidedWriteUnavailable,
     _http_error_payload,
@@ -57,6 +63,12 @@ class _TaskClient(TaskClient):
 
     def __init__(self, url: str, timeout: float) -> None:
         super().__init__(url, timeout, opener_factory=build_opener)
+
+    def authenticate_operator(self) -> None:
+        token = os.environ.get("FNIRS_GUIDED_OPERATOR_TOKEN")
+        if not token:
+            raise ValueError("The authorized host must provide FNIRS_GUIDED_OPERATOR_TOKEN for this action.")
+        self.headers[GUIDED_OPERATOR_HEADER] = token
 
 
 def _read_with_retries(
@@ -178,8 +190,11 @@ def _wait_for_submitted_attempt(
         raise ValueError(
             "The submission response has no valid attempt ID. Use 'task recover_submission' with the original key."
         )
-    bucket = "guided-task/previews" if preview else "attempts"
-    path = f"/api/projects/{project_id}/{bucket}/{attempt_id}"
+    path = f"/api/projects/{project_id}/guided-task/previews/{attempt_id}" if preview else (
+        guided_formal_path(project_id, attempt_id)
+    )
+    if not preview and receipt.get("status_url") == f"/api/projects/{project_id}/attempts/{attempt_id}":
+        path = receipt["status_url"]
     expected["status_url"] = path
     if any(receipt.get(key) != value for key, value in expected.items()):
         raise ValueError(f"The receipt for {attempt_id} does not match the submitted project, scope or status path.")
@@ -481,6 +496,67 @@ def _confirm_with_recovery(
         return {"confirmation_recovered": True, **receipt}
 
 
+class _OperatorApproval(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+
+    project_id: str = Field(pattern=r"^[A-Za-z0-9_-]+$")
+    approved_by: str = Field(min_length=1, max_length=200)
+    plan_id: str = Field(pattern=r"^[a-f0-9]{64}$")
+    execution_plan_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    preview_record_id: str = Field(min_length=1)
+    formal_record_ids: list[str] = Field(min_length=1)
+
+
+def _confirm_from_approval(args: argparse.Namespace) -> dict[str, Any]:
+    """Confirm only the plan and recording scope reviewed by the operator."""
+    try:
+        approval = _OperatorApproval.model_validate_json(args.approval.expanduser().read_bytes())
+    except ValidationError as exc:
+        raise ValueError("Provide a complete operator approval with the reviewed plan and recording scope.") from exc
+    if approval.project_id != args.project_id:
+        raise ValueError("The operator approved a different project.")
+    records = approval.formal_record_ids
+    if not all(records) or len(records) != len(set(records)):
+        raise ValueError("The operator approval must contain distinct, nonempty formal record IDs.")
+
+    client = _TaskClient(args.api_url, args.timeout)
+    path = f"/api/projects/{approval.project_id}/guided-task"
+    scope = approval.model_dump(include={"plan_id", "preview_record_id", "formal_record_ids"})
+    approved_plan = {"plan_id": approval.plan_id, "preview_record_id": approval.preview_record_id,
+                     "execution_plan_sha256": approval.execution_plan_sha256}
+    current = _read_with_retries(client, f"{path}/plan?view=receipt")
+    if current is None:
+        raise TimeoutError("Timed out reading the current plan. Retry with the same operator approval.")
+    if (
+        any(current.get(key) != value for key, value in approved_plan.items())
+        or not _same_approval_records(current, records)
+    ):
+        raise ValueError("The plan or recording scope differs from the operator approval. Obtain a new approval.")
+
+    result = _confirm_with_recovery(
+        client, approval.project_id, f"{path}/confirmation?view=receipt",
+        {**scope, "approved_by": approval.approved_by},
+    )
+    saved = result.get("confirmation")
+    if (
+        not isinstance(saved, dict) or not saved.get("confirmation_id")
+        or saved.get("project_id") != approval.project_id or saved.get("approved_by") != approval.approved_by
+        or not isinstance(saved.get("plan"), dict)
+        or any(saved["plan"].get(key) != value for key, value in approved_plan.items())
+        or not _same_approval_records(saved["plan"], records)
+    ):
+        raise ValueError("The confirmation receipt does not match the operator approval. Read the saved confirmation.")
+    return result
+
+
+def _same_approval_records(plan: dict[str, Any], approved: list[str]) -> bool:
+    received = plan.get("formal_record_ids")
+    return (
+        isinstance(received, list) and all(isinstance(item, str) for item in received)
+        and sorted(received) == sorted(approved)
+    )
+
+
 def _read_creation_receipt(
     client: _TaskClient, key: str, *, submitted: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -496,7 +572,10 @@ def _read_creation_receipt(
     if submitted is not None and (
         receipt.get("name") != submitted["name"]
         or receipt.get("description") != submitted.get("description", "")
-        or receipt.get("data_root") != submitted.get("data_root", "").strip()
+        or receipt.get("data_root") != (
+            str(Path(submitted["data_root"].strip()).expanduser().resolve()) if submitted.get("data_root", "").strip()
+            else ""
+        )
     ):
         raise ValueError("The saved project does not match the submitted project inputs.")
     return {**receipt, "creation_recovered": True}
@@ -564,6 +643,8 @@ def _export_after_status(
     confirmation_id = status.get("confirmation_id")
     result = status.get("result")
     total = result.get("total_runs") if isinstance(result, dict) else None
+    status_url = status.get("status_url")
+    guided = isinstance(run_id, str) and status_url == guided_formal_path(project_id, run_id)
     if (
         status.get("project_id") != project_id
         or not isinstance(run_id, str) or not _valid_attempt_id(run_id)
@@ -571,13 +652,13 @@ def _export_after_status(
         or not isinstance(confirmation_id, str) or not confirmation_id
         or not isinstance(result, dict)
         or not isinstance(scope, str) or not scope.startswith("formal:") or not scope.removeprefix("formal:")
-        or status.get("status_url") != f"/api/projects/{project_id}/attempts/{run_id}"
+        or (not guided and status_url != f"/api/projects/{project_id}/attempts/{run_id}")
         or type(total) is not int or total <= 0 or result.get("successful") != total
         or result.get("failed") != 0 or result.get("failure_ids") != []
-        or status.get("next_request") != run_export_request(project_id, run_id)
+        or status.get("next_request") != run_export_request(project_id, run_id, guided=guided)
     ):
         return {"export_status": "unverified"}
-    next_request = run_export_request(project_id, run_id)
+    next_request = run_export_request(project_id, run_id, guided=guided)
     path, body = next_request["path"], next_request["body"]
     try:
         if lookup_only:
@@ -749,8 +830,13 @@ def _load_saved_catalog(path: Path) -> dict[str, Any]:
 
 
 def _list_actions(
-    catalog: dict[str, Any], only: str | None, destination: Path | None, *, saved: bool = False,
+    catalog: dict[str, Any], only: str | None, destination: Path | None, *,
+    saved: bool = False, include_host: bool = False,
 ) -> int:
+    if not include_host:
+        catalog = {**catalog, "actions": [
+            item for item in catalog["actions"] if item["tool"]["function"]["name"] not in GUIDED_HOST_ACTIONS
+        ]}
     if only is not None and catalog.get("enabled"):
         actions = [item for item in catalog["actions"] if item["tool"]["function"]["name"] == only]
         if not actions:
@@ -763,6 +849,26 @@ def _list_actions(
             view = function["parameters"]["properties"].get("view", {})
             if "receipt" in view.get("enum", []) and function["name"] in _RECEIPT_ACTIONS:
                 view["default"] = "receipt"
+    # Keep full descriptions in the saved catalog and single-action lookups.
+    # The terminal overview can omit prose and redundant string types on enumerations.
+    if only is None and destination is None and not _fits_receipt(catalog):
+        for item in catalog["actions"]:
+            function = item["tool"]["function"]
+            function.pop("description", None)
+            for field in function["parameters"]["properties"].values():
+                if field.get("type") == "string" and field.get("enum") and all(
+                    isinstance(value, str) for value in field["enum"]
+                ):
+                    field.pop("type")
+        # Preserve every callable schema in the terminal overview. The complete
+        # transport bindings remain available through --only and --output.
+        if not _fits_receipt(catalog):
+            for item in catalog["actions"]:
+                item.get("http", {}).pop("arguments", None)
+        if not _fits_receipt(catalog):
+            for item in catalog["actions"]:
+                if not item.get("http", {}).get("headers"):
+                    item.pop("http", None)
     if destination is not None:
         summary = {"enabled": catalog["enabled"], "action_count": len(catalog["actions"])}
         output, data = _write_receipt_file(catalog, destination)
@@ -817,8 +923,12 @@ def _run_guided_action(
                     raise ValueError("--output and --export-output require different files.")
         if args.only is not None and args.action != "actions":
             raise ValueError("--only is supported for 'task actions'.")
+        if args.audience != "model" and args.action != "actions":
+            raise ValueError("--audience is supported for 'task actions'.")
         if args.catalog_file is not None and (args.action != "actions" or args.only is None):
             raise ValueError("--from is supported for 'task actions --only ACTION'.")
+        if args.catalog_file is not None and args.audience == "host":
+            raise ValueError("Read the host catalog from the running service so it can verify the operator credential.")
         recovering_creation = args.action == "recover_project_creation"
         if args.creation_key is not None and args.action not in {"create_project", "recover_project_creation"}:
             raise ValueError("--creation-key is supported for create_project and recover_project_creation.")
@@ -828,16 +938,29 @@ def _run_guided_action(
             raise ValueError("Use 'task recover_project_creation --creation-key KEY' without project or action inputs.")
         if values is None:
             values = _action_flag_inputs(args)
+        if args.approval is not None:
+            if args.action != "confirm_task" or not args.project_id or args.input is not None:
+                raise ValueError("Use 'task confirm_task --project-id PROJECT --approval FILE' without action inputs.")
+            print(_compact_json(_confirm_from_approval(args)))
+            return 0
         if args.catalog_file is not None:
             saved_catalog = _load_saved_catalog(Path(args.catalog_file))
             return _list_actions(saved_catalog, args.only, checked_output, saved=True)
         client = _TaskClient(args.api_url, args.timeout)
+        host_catalog = args.action in GUIDED_HOST_ACTIONS or args.audience == "host" or recovering_creation
+        if host_catalog:
+            client.authenticate_operator()
         selected = args.only if args.action == "actions" else args.action
         if recovering_creation:
             selected = "create_project"
         catalog_path = "/api/guided-task/actions"
+        catalog_query = {}
         if selected is not None:
-            catalog_path += "?" + urlencode({"only": selected})
+            catalog_query["only"] = selected
+        if host_catalog:
+            catalog_query["audience"] = "host"
+        if catalog_query:
+            catalog_path += "?" + urlencode(catalog_query)
         direct = None
         full_preflight = None
         if args.action in _GUIDED_READ_V1:
@@ -863,7 +986,7 @@ def _run_guided_action(
         if catalog is None:
             raise TimeoutError("Action discovery timed out. Retry the same command.")
         if args.action == "actions":
-            return _list_actions(catalog, args.only, checked_output)
+            return _list_actions(catalog, args.only, checked_output, include_host=host_catalog)
         if not catalog.get("enabled"):
             raise ValueError("Guided tasks are disabled on this server")
         creation_supported = catalog.get("creation_receipt") == _CREATION_RECEIPT_PATH
@@ -921,7 +1044,7 @@ def _run_guided_action(
                 and isinstance(body.get("run_id"), str) and body["run_id"]):
             result = _export_with_recovery(client, args.project_id, path, body)
         elif args.action == "create_project" and creation_supported:
-            if method != "POST" or path != "/api/projects":
+            if method != "POST" or path not in {"/api/guided-task/projects", "/api/projects"}:
                 raise ValueError("Keyed project creation requires the advertised creation route.")
             if body is None or not isinstance(body.get("name"), str) or not isinstance(body.get("data_root"), str):
                 raise ValueError("Provide a project name and data root before creating a project.")
@@ -972,7 +1095,9 @@ def _run_guided_action(
                     )
                     save_status = exported["export_receipt"]["details_status"]
             if export_status in {"unavailable", "timed_out"} or save_status in {"write_failed", "unavailable"}:
-                result["next_request"] = run_export_request(args.project_id, status["attempt_id"], read=True)
+                run_id = status["attempt_id"]
+                guided = status.get("status_url") == guided_formal_path(args.project_id, run_id)
+                result["next_request"] = run_export_request(args.project_id, run_id, read=True, guided=guided)
             elif export_status != "not_ready":
                 result.pop("next_request", None)
             result = {**result, **exported}

@@ -128,7 +128,9 @@ def parse_bids_events_tsv(
         sample = int(onset * sfreq)
         declared_duration = row.get("duration")
         duration = float(declared_duration or 0)
-        duration_samples = max(1, int(round(duration * sfreq)))
+        if duration < 0:
+            raise ValueError(f"Negative duration on events row {row_number}")
+        duration_samples = 0 if duration == 0 else max(1, int(round(duration * sfreq)))
         eid = 0 if cond in excluded else event_id.get(cond, 0)
         if eid:
             events.append([sample, duration_samples, eid])

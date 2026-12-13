@@ -9,6 +9,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from fnirs_flow.flow import research_parameters
 from fnirs_flow.flow.atoms import AtomPort, BackendBinding, MethodAtomCategory, MethodAtomOrigin
 from fnirs_flow.flow.data_export_contract import EXPORT_TYPES
 from fnirs_flow.flow.operation_parameters import REQUIRED_ATOM_PARAMETERS
@@ -141,6 +142,12 @@ def _cedalion_enrichment() -> tuple[Any, Any]:
 
 
 def _ports(row: dict[str, str]) -> list[AtomPort]:
+    if row.get("atom_id") == "ATOM_block_average":
+        return [
+            AtomPort(name="haemoglobin", direction="in", schema="HaemoglobinData"),
+            AtomPort(name="events", direction="in", schema="EventData"),
+            AtomPort(name="output_data", direction="out", schema="AveragedResponse"),
+        ]
     input_record = _safe_json(row.get("input_schema", ""), {})
     output_record = _safe_json(row.get("output_schema", ""), {})
     if isinstance(input_record, dict) and isinstance(output_record, dict):
@@ -263,6 +270,33 @@ def load_literature_method_atom_templates(
                 tags.append("cedalion")
                 if not is_verified_cedalion_atom(atom_id):
                     tags.append("experimental")
+            options = {}
+            specs: dict[str, dict[str, Any]] = {}
+            if row.get("target_flow_slot") in research_parameters.SLOTS:
+                keys = default_config["parameter_candidates"].keys()
+                specs = research_parameters.parameter_specs(keys)
+                options = {name: values for name, values in research_parameters.CHOICES.items() if name in keys}
+                default_config.update(dict.fromkeys(keys))
+                tags.append("research")
+                if operation in {"montage_harmonization", "mtrenirs_embedding", "causal_morph", "direct_lingam"}:
+                    tags.append("experimental")
+            if operation == "graph_theory_metrics":
+                default_config.setdefault("threshold", 0.0)
+                specs["threshold"] = {"type": "number", "control": "number", "minimum": 0,
+                                      "description": "Threshold absolute weights. Normalize by max |weight|."}
+            if operation in {"dcm_fnirs", "sensitivity_analysis"}:
+                default_config["spatial_priors"] = None
+                specs.update(research_parameters.parameter_specs(["spatial_priors"]))
+            if operation == "dcm_fnirs":
+                options["method"] = ["spm_prepared_fisher", "spm_deterministic"]
+                extra = ("nirs_paths", "green_function_path", "position_path")
+                default_config.update(dict.fromkeys(extra))
+                specs.update(research_parameters.parameter_specs((*extra, "dcm_model_path", "spm_path")))
+                specs["method"] = {"type": "text", "control": "select", "description":
+                    "Use spm_deterministic with spatial_priors or spm_prepared_fisher without priors."}
+            if operation == "sensitivity_analysis":
+                options["method"] = ["spm_precomputed_mmc"]
+                specs["method"] = {"type": "text", "control": "select"}
             composite_registration = operation == "nirs_spm_spatial_registration_projection"
             templates.append(
                 MethodAtomTemplate(
@@ -273,8 +307,9 @@ def load_literature_method_atom_templates(
                     operation=operation,
                     description=description,
                     default_config=default_config,
-                    parameter_options={"artifact_type": list(EXPORT_TYPES)} if operation == "data_export" else {},
+                    parameter_options={"artifact_type": list(EXPORT_TYPES)} if operation == "data_export" else options,
                     parameter_specs={
+                        **specs,
                         **{name: {"type": "number", "control": "number"} for name in required_params},
                         **{
                             name: {"type": "text", "control": "path"}

@@ -5,7 +5,7 @@ import pytest
 from fnirs_flow.compiler.execution_dag import ExecutionDag
 from fnirs_flow.execution.acquisition_handlers import edge_inputs
 from fnirs_flow.execution.dag_payload import assert_atom_security, normalize_execution_dag_payload
-from fnirs_flow.execution.dag_scheduler import DAGScheduler, resolve_edge_dependency
+from fnirs_flow.execution.dag_scheduler import DAGScheduler, bind_named_result_inputs, resolve_edge_dependency
 from fnirs_flow.execution.engine import RunContext
 from fnirs_flow.execution.group_executor import GroupExecutor
 from fnirs_flow.execution.operation_dispatcher import OperationDispatcher
@@ -17,6 +17,20 @@ from fnirs_flow.execution.operations import (
     create_default_registry,
 )
 from fnirs_flow.execution.run_executor import RunExecutor
+
+
+def test_named_analysis_inputs_use_the_linked_result_with_its_metadata():
+    selected = {"design_matrix": [[1, 2]], "regressor_names": ["condition", "constant"]}
+    state = {"selected-design": selected, "other-design": {"design_matrix": [[0, 0]]}}
+    params = {}
+    bind_named_result_inputs(
+        "glm", "first_level_glm", params, state,
+        [
+            {"source": "selected-design", "target": "glm", "target_handle": "design_matrix"},
+            {"source": "other-design", "target": "other-glm", "target_handle": "design_matrix"},
+        ],
+    )
+    assert params["design_matrix"] is selected
 
 
 def test_execution_dag_security_gate_blocks_quarantined_atom():

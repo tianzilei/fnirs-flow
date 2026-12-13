@@ -258,6 +258,6 @@ def fit_first_level(
         "residuals": residuals,
         "whitened_residuals": fit_residuals,
         "covariance_method": covariance_method,
-        "calculation_status": "success",
-        "reason_code": "",
+        "calculation_status": "success" if np.isfinite(statistic).all() else "not_estimable",
+        "reason_code": "" if np.isfinite(statistic).all() else "COVARIANCE_ZERO_STANDARD_ERROR",
     }

@@ -1,6 +1,7 @@
 """Check versioned project writes, discovery fallback and interrupted receipts."""
 
 import json
+from copy import deepcopy
 from email.message import Message
 from io import BytesIO, StringIO
 from urllib.error import HTTPError
@@ -26,8 +27,19 @@ from fnirs_flow.cli import main
 ])
 def test_client_write_contract_matches_live_action(action):
     _, client = guided_write_v1(action)
-    server, = guided_action_catalog(app.openapi(), only=action)
+    server, = guided_action_catalog(app.openapi(), only=action, include_host=True)
     assert guided_write_contract(client) == guided_write_contract(server)
+
+
+def test_write_contract_changes_with_field_constraints_and_header_requirements():
+    _, original = guided_write_v1("confirm_task")
+    revised = deepcopy(original)
+    revised["tool"]["function"]["parameters"]["properties"]["plan_id"]["minLength"] = 2
+    assert guided_write_contract(revised) != guided_write_contract(original)
+    revised = deepcopy(original)
+    assert "headers" not in revised["http"]
+    revised["http"]["headers"] = {"X-FNIRS-Operator-Token": {"required": True}}
+    assert guided_write_contract(revised) != guided_write_contract(original)
 
 
 def test_wrong_contract_does_not_start_guided_task(tmp_path, monkeypatch):
@@ -144,3 +156,114 @@ def test_checked_start_falls_back_only_before_execution(monkeypatch, capsys, sce
         result = json.loads(capsys.readouterr().out)
         assert result["revision"] == 5
         assert result.get("startup_state_recovered", False) == recovered
+
+
+@pytest.mark.parametrize("change", [
+    "none", "missing_file", "missing_approver", "project", "plan", "parameters", "preview", "formal",
+    "model_input", "confirmation_receipt", "reordered",
+])
+def test_host_approval_is_bound_to_the_current_task(monkeypatch, tmp_path, capsys, change):
+    monkeypatch.delenv("FNIRS_GUIDED_OPERATOR_TOKEN", raising=False)
+    approval = {
+        "project_id": "project-a", "approved_by": "Researcher",
+        "plan_id": "a" * 64, "execution_plan_sha256": "b" * 64,
+        "preview_record_id": "preview-a", "formal_record_ids": ["preview-a", "record-b"],
+    }
+    scope = {key: value for key, value in approval.items() if key not in {"project_id", "approved_by"}}
+    plan = dict(scope)
+    saved_plan = dict(scope)
+    body = {key: value for key, value in approval.items() if key not in {"project_id", "execution_plan_sha256"}}
+    calls = []
+    base = "/api/projects/project-a/guided-task"
+    file = tmp_path / "trusted-approval.json"
+    if change == "missing_approver":
+        del approval["approved_by"]
+    if change == "project":
+        approval["project_id"] = "project-b"
+    if change == "plan":
+        plan["plan_id"] = "c" * 64
+    if change == "parameters":
+        plan["execution_plan_sha256"] = "c" * 64
+    if change == "preview":
+        plan["preview_record_id"] = "preview-b"
+    if change == "formal":
+        plan["formal_record_ids"] = ["preview-a"]
+    if change == "confirmation_receipt":
+        saved_plan["formal_record_ids"] = ["preview-a"]
+    if change == "reordered":
+        plan["formal_record_ids"] = saved_plan["formal_record_ids"] = ["record-b", "preview-a"]
+    if change != "missing_file":
+        file.write_text(json.dumps(approval), encoding="utf-8")
+
+    class Opener:
+        def open(self, request, timeout):
+            path = urlsplit(request.full_url).path
+            calls.append((request.method, path))
+            if request.method == "GET":
+                assert path == f"{base}/plan"
+                return BytesIO(json.dumps(plan).encode())
+            assert request.method == "POST" and path == f"{base}/confirmation"
+            assert request.get_header("X-fnirs-operator-token") is None
+            assert json.loads(request.data) == body
+            return BytesIO(json.dumps({
+                "confirmation": {
+                    "confirmation_id": "confirmed", "project_id": "project-a",
+                    "approved_by": "Researcher", "plan": saved_plan,
+                },
+            }).encode())
+
+    monkeypatch.setattr(cli_task, "build_opener", lambda *_handlers: Opener())
+    cli = ["task", "confirm_task", "--project-id", "project-a", "--approval", str(file)]
+    if change == "model_input":
+        cli.extend(["--input", json.dumps({"approved_by": "Model"})])
+    result = main(cli)
+    output = capsys.readouterr()
+
+    if change in {"none", "confirmation_receipt", "reordered"}:
+        assert calls == [("GET", f"{base}/plan"), ("POST", f"{base}/confirmation")]
+    elif change in {"plan", "parameters", "preview", "formal"}:
+        assert calls == [("GET", f"{base}/plan")]
+        assert "Obtain a new approval" in output.err
+    else:
+        assert calls == []
+    if change in {"none", "reordered"}:
+        assert result == 0
+        assert json.loads(output.out)["confirmation"]["approved_by"] == "Researcher"
+    else:
+        assert result == 1
+        assert not output.out
+
+
+@pytest.mark.parametrize("action,arguments,suffix", [
+    ("confirm_task", {"approved_by": "Model", "plan_id": "plan", "preview_record_id": "r",
+                      "formal_record_ids": ["r"]}, "/confirmation"),
+    ("archive_formal", {"archived_by": "Model", "attempt_id": "run"}, "/attempts/run/archive"),
+])
+def test_cli_accepts_signed_actions_without_operator_token(monkeypatch, capsys, action, arguments, suffix):
+    monkeypatch.delenv("FNIRS_GUIDED_OPERATOR_TOKEN", raising=False)
+    calls = []
+
+    def request(self, method, path, data=None, **kwargs):
+        assert "X-FNIRS-Operator-Token" not in self.headers
+        if method == "GET":
+            assert path == f"/api/guided-task/actions?only={action}"
+            return {"enabled": True, "actions": guided_action_catalog(app.openapi(), only=action)}
+        calls.append((method, path.partition("?")[0], data))
+        return {"signed": True}
+
+    monkeypatch.setattr(cli_task._TaskClient, "request", request)
+    cli = ["task", action, "--project-id", "project-a", "--input"]
+    assert main([*cli, "{}"]) == 1
+    assert calls == []
+    assert main([*cli, json.dumps(arguments)]) == 0
+    assert calls == [("POST", f"/api/projects/project-a/guided-task{suffix}",
+                      {k: v for k, v in arguments.items() if k != "attempt_id"})]
+
+
+def test_model_catalog_lookup_keeps_project_creation_out_of_saved_catalogs(tmp_path, capsys):
+    catalog = tmp_path / "previous-actions.json"
+    catalog.write_text(json.dumps({
+        "enabled": True, "actions": guided_action_catalog(app.openapi(), include_host=True),
+    }))
+    assert main(["task", "actions", "--only", "create_project", "--from", str(catalog)]) == 1
+    assert "Unknown guided action" in capsys.readouterr().err

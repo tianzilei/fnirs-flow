@@ -19,11 +19,7 @@ from fnirs_flow.data.manifest import (
 )
 from fnirs_flow.data.participant_tables import read_participant_table, write_participant_table_artifacts
 from fnirs_flow.data.registry import DatasetEntry, DatasetRegistry
-from fnirs_flow.infrastructure.filesystem import (
-    is_macos_metadata_path,
-    is_visible_data_file,
-    remove_macos_metadata_paths,
-)
+from fnirs_flow.infrastructure.filesystem import is_visible_data_file, remove_macos_metadata_paths
 
 
 def _discover_mne_dataset(entry: DatasetEntry, outdir: Path) -> DataManifest:
@@ -143,11 +139,6 @@ def _find_bids_events(
     return ""
 
 
-def _is_ignored_sidecar(path: Path) -> bool:
-    """Ignore filesystem metadata files such as macOS AppleDouble sidecars."""
-    return is_macos_metadata_path(path)
-
-
 def inspect_local_bids_nirs(
     entry: DatasetEntry,
     *,
@@ -200,8 +191,10 @@ def inspect_local_bids_nirs(
                 )
             )
 
-        participants_path = local_root / "participants.tsv"
-        if include_participant_metadata and participants_path.exists() and not _is_ignored_sidecar(participants_path):
+        participants_paths = (local_root / name for name in ("participants.tsv", "participants.csv"))
+        for participants_path in (participants_paths if include_participant_metadata else ()):
+            if not participants_path.is_file() or not participants_path.resolve().is_relative_to(local_root):
+                continue
             participant_table = read_participant_table(participants_path)
             metadata_tables.append(
                 MetadataTableReference(
@@ -331,6 +324,7 @@ def discover_dataset(
                 encoding=metadata_table.encoding,
             )
             write_participant_table_artifacts(table, compiled_dir, manifest=manifest)
+            break
 
     # Write run_table.csv to compiled/
     run_table_path = compiled_dir / "run_table.csv"

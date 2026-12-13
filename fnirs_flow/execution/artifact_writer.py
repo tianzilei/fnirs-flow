@@ -6,6 +6,7 @@ import csv
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any, Protocol
@@ -17,6 +18,7 @@ from fnirs_flow.execution.models import AtomExecutionResult, RunExecutionResult
 from fnirs_flow.infrastructure.canonical_json import canonical_json_sha256
 from fnirs_flow.infrastructure.filesystem import sha256_file
 from fnirs_flow.infrastructure.portability import portable_json_value
+from fnirs_flow.infrastructure.scientific_paths import scientific_filenames
 from fnirs_flow.infrastructure.uri import create_project_uri
 
 
@@ -41,7 +43,7 @@ def path_artifact_summary(
     """Return the stable API/UI representation of a derivative file."""
     resolved_path = path.resolve()
     try:
-        relative_path = str(resolved_path.relative_to(outdir.resolve()))
+        relative_path = resolved_path.relative_to(outdir.resolve()).as_posix()
     except ValueError:
         relative_path = ""
     uri = create_project_uri(f"outputs/{relative_path}") if relative_path else None
@@ -66,7 +68,6 @@ def write_scientific_result(
 ) -> dict[str, Any]:
     """Persist the analytical result with its compiled Atom identity."""
     atom_id = str(node["atom_id"])
-    digest = hashlib.sha256(atom_id.encode()).hexdigest()[:16]
     directory = output_dir / "derivatives" / "scientific" / run_dir.name
     directory.mkdir(parents=True, exist_ok=True)
     payload = {
@@ -83,8 +84,7 @@ def write_scientific_result(
     }
     content = (json.dumps(payload, indent=2, allow_nan=False, sort_keys=True) + "\n").encode()
     content_id = hashlib.sha256(content).hexdigest()
-    path = directory / f"{digest}-{content_id}_result.json"
-    _write_atomic(path, content)
+    path = _publish_scientific_file(directory, content, content_id)
     return path_artifact_summary(
         path, output_dir, artifact_type="ScientificResult",
         artifact_id=f"{run_dir.name}-{atom_id}-{content_id}",
@@ -98,18 +98,42 @@ def publish_scientific_document(path: Path, run_id: str, output_dir: Path) -> Pa
     digest = hashlib.sha256(content).hexdigest()
     directory = output_dir / "derivatives" / "scientific" / run_id / "documents"
     directory.mkdir(parents=True, exist_ok=True)
-    target = directory / f"{digest}-{path.name}"
-    _write_atomic(target, content)
-    return target
+    return _publish_scientific_file(directory, content, digest, path.name)
 
 
-def _write_atomic(path: Path, content: bytes) -> None:
-    with NamedTemporaryFile(dir=path.parent, delete=False) as temporary:
+def _install_new_file(staged: Path, target: Path) -> None:
+    """Publish completed bytes with exclusive creation, including on exFAT."""
+    try:
+        os.link(staged, target)
+    except FileExistsError:
+        raise
+    except OSError:
+        # Filesystems without hard links must reserve the name before replacing it.
+        with target.open("xb"):
+            pass
+        try:
+            staged.replace(target)
+        except OSError:
+            target.unlink(missing_ok=True)
+            raise
+
+
+def _publish_scientific_file(directory: Path, content: bytes, digest: str, document: str | None = None) -> Path:
+    """Publish without replacing another execution whose digest shares the prefix."""
+    with NamedTemporaryFile(dir=directory, delete=False) as temporary:
         staged = Path(temporary.name)
         try:
             temporary.write(content)
             temporary.close()
-            staged.replace(path)
+            for name in scientific_filenames(digest, document):
+                target = directory / name
+                try:
+                    _install_new_file(staged, target)
+                except FileExistsError:
+                    if target.is_symlink() or not target.is_file() or sha256_file(target) != digest:
+                        continue
+                return target
+            raise ValueError(f"Scientific output filename collision in {directory}")
         finally:
             staged.unlink(missing_ok=True)
 
@@ -213,6 +237,7 @@ def collect_group_result_artifacts(outdir: Path) -> list[dict[str, Any]]:
         "channel_group_summary.json": ("ChannelGroupSummaryJson", "group_summary"),
         "group_glm_results.csv": ("GroupGLMResultsTable", "group_level_glm"),
         "group_glm_results.json": ("GroupGLMResultsJson", "group_level_glm"),
+        "group_feature_summary.json": ("GroupFeatureSummary", "group_level_glm"),
         "group_glm_validation.json": ("GroupGLMValidation", "group_level_glm"),
         "contrast_matrix.csv": ("ContrastMatrixTable", "group_contrast"),
         "contrast_results.csv": ("ContrastResultsTable", "group_contrast"),

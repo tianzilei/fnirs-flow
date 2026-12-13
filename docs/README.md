@@ -1,6 +1,6 @@
 # Documentation Index
 
-> Last updated: 2026-12-11
+> Last updated: 2026-12-13
 
 This page indexes the public documentation shipped with the release tree.
 Private research notes, literature worktables, generated outputs, caches, and
@@ -17,7 +17,8 @@ platform metadata are excluded from the public release.
 | [Public API and CLI](specs/fnirs_flow_public_api.md) | HTTP contracts, CLI examples, evidence lineage, and MNE AR(1) |
 | [Task GLM acceptance](specs/mvp_task_glm_acceptance_checklist.md) | Scientific checks, guided and expert WebUI usability, and verified export |
 | [MethodAtom parameters](specs/method_atom_parameter_ui_contract.md) | Registry metadata and WebUI controls |
-| [Package profiles](specs/package_profile_spec.md) | Export, inspection, relinking, and rerun |
+| [Research MethodAtoms](specs/research_atoms.md) | Higher-order networks, DOT imaging, reference maps and experimental models |
+| [Package contents](specs/package_profile_spec.md) | Export, inspection, relinking, and rerun |
 | [Vendor-processed Hb](specs/vendor_processed_hb_analysis.md) | Frozen inputs, first-level models, and derivatives |
 | [External harnesses](specs/fnirs_flow_harness.md) | CLI and API entry points for tool hosts |
 | [AI Flow guide](../ai_flow_generation_guide.md) | Current-schema candidate drafts and review |
@@ -31,6 +32,8 @@ platform metadata are excluded from the public release.
 - Isolated scientific backend workers with mixed-profile conflict checks
 - Versioned Flow saves with ETag conflict detection and project-scoped WebUI requests
 - Guided task setup, recording preflight, recoverable submission, and verified run export
+- Saved methods reports with execution settings, references and TXT download
+- Research MethodAtoms for network analysis and optical imaging
 - MNE first-level OLS and opt-in Prais–Winsten AR(1)
 - Verified evidence lineage with offset pagination
 - Optical acquisition, SNIRF export, geometry, spatial registration, and anatomical labeling
@@ -58,22 +61,15 @@ kept outside this code-oriented release tree.
 The public repository does not ship hosted CI/CD workflows. Maintainers run
 the local commands below before publishing release artifacts.
 
-Validation of the merged public release on 2026-12-07 passed 2,730 Python tests with 65 skips
-on Python 3.12.14, MNE 1.12.1, and NumPy 1.26.4. The separate Cedalion
-environment passed 27 tests covering its API and recording indices. All 41
-WebUI unit tests and 49 browser end-to-end tests passed, including guided
-analysis with the public BIDS-NIRS sample in Chromium. Ruff, type checks,
-both WebUI builds, package-content checks, and installed-wheel smoke checks
-also passed.
-
-The skips cover optional dependencies and external data or reference fixtures.
-See the [public main validation record](../CHANGELOG.md#validation-on-public-main)
-for the browser matrix and scientific checks.
+The [v1.3.3 release notes](https://github.com/tianzilei/fnirs-flow/releases/tag/v1.3.3)
+record the checks, test counts and skips for this release. See the
+[changelog](../CHANGELOG.md) for migration instructions.
 
 Reproduce the validation from a source checkout with the development extras
 installed. The available optional backends and reference data determine skips.
 
 ```bash
+python -m pip install -e ".[dev]" build
 npm --prefix webui ci
 python -m pytest --tb=short -q -p no:cacheprovider
 python -m pytest tests/test_processed_hb_flow_gate.py tests/test_processed_hb_design_contract.py -q
@@ -82,6 +78,9 @@ npm --prefix webui run test:unit
 npm --prefix webui run build
 npm --prefix webui exec -- playwright install chromium firefox webkit
 npm --prefix webui run test:e2e
+python tools/release/check_release_version.py --tag v1.3.3
+python -m build
+python tools/release/check_package_contents.py
 ```
 
 ## Public Release Contents
@@ -107,7 +106,7 @@ python cli.py compile configs/demo_task_glm_real.json --outdir outputs/demo
 python cli.py discover bids-nirs-tapping --outdir outputs/demo --data-root /path/to/bids-nirs-dataset
 python cli.py dry-run outputs/demo --outdir outputs/demo
 python cli.py run outputs/demo --outdir outputs/demo --data-root /path/to/bids-nirs-dataset
-python cli.py export outputs/demo --outdir outputs/demo --profile reproducibility_package
+python cli.py export outputs/demo --outdir outputs/demo
 python cli.py verify-package outputs/demo/demo_package.fnirsflow.zip
 python cli.py import-package outputs/demo/demo_package.fnirsflow.zip --outdir outputs/imported
 python cli.py relink-data outputs/imported --data-root /path/to/bids-nirs-dataset

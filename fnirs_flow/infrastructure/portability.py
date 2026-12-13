@@ -164,7 +164,7 @@ def find_absolute_path_records(path: Path, *, content: bytes | None = None) -> l
 
     If *content* is provided the bytes are decoded directly instead of reading from *path*.
     """
-    suffix = path.suffix.lower() if path.suffix else ""
+    suffix = ".json" if path.name == "participant_table.snapshot" else path.suffix.lower()
     if suffix not in TEXT_EXTENSIONS:
         return []
     if suffix in TABULAR_EXTENSIONS:
@@ -236,7 +236,8 @@ def format_archive_portability_error(findings: list[str]) -> str:
 
 def is_trackable_bundle_path(relative: PurePosixPath) -> bool:
     """Return whether a workspace file belongs in a lightweight project bundle."""
-    if relative == PurePosixPath("project.json"):
+    # Only the editable project's canonical input, never snapshots in run archives.
+    if relative in {PurePosixPath("project.json"), PurePosixPath("outputs/compiled/participant_table.snapshot")}:
         return True
     if not relative.parts:
         return False

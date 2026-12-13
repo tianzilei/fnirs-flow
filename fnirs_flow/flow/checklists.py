@@ -7,10 +7,12 @@ from typing import Any
 
 from fnirs_flow.flow.empty_markers import is_empty_marker_atom
 from fnirs_flow.flow.models import FlowGraph
+from fnirs_flow.flow.port_schemas import SCHEMA_ALIASES, schema_accepts
 from fnirs_flow.reporting.readiness import RiskItem
 
 OPERATION_ALIASES: dict[str, tuple[str, ...]] = {
-    "build_design_matrix": ("design_matrix", "study_design"),
+    "build_design_matrix": ("design_matrix",),
+    "optical_density_conversion": ("optical_density",),
     "compute_qc": ("qc_metrics", "signal_qc"),
     "estimate_contrast": ("contrast", "estimate_contrast"),
     "filtering": ("bandpass_filter", "filter"),
@@ -31,13 +33,7 @@ HANDLE_SCHEMA_ALIASES: dict[str, str] = {
     "design_matrix": "DesignMatrix",
     "glm_result": "GLMResults",
     "contrast_result": "ContrastResults",
-    "channel_results": "ContrastResults",
-}
-
-SCHEMA_ALIASES: dict[str, str] = {
-    "GLMResult": "GLMResults",
-    "ContrastResult": "ContrastResults",
-    "ChannelResults": "ContrastResults",
+    "channel_results": "ChannelResults",
 }
 
 OPERATION_OUTPUT_SCHEMAS: dict[str, tuple[str, ...]] = {
@@ -129,7 +125,7 @@ TASK_GLM_CHECKLIST = FlowChecklist(
             recommended_atom_types=("signal_qc", "qc_metrics"),
             default_template_id="qc_metrics",
             alternative_template_ids=("sci_check", "cv_check", "snr_check"),
-            input_requirements=("OpticalDensityData",),
+            input_requirements=("RawData | OpticalDensityData",),
             depends_on=("signal_conversion",),
             allow_empty_marker=True,
             category="preprocessing",
@@ -184,7 +180,7 @@ TASK_GLM_CHECKLIST = FlowChecklist(
             label="Study design",
             required=True,
             recommended_template_ids=("study_design",),
-            recommended_atom_types=("design",),
+            recommended_atom_types=("study_design",),
             default_template_id="study_design",
             depends_on=("data_input",),
             category="design",
@@ -195,9 +191,9 @@ TASK_GLM_CHECKLIST = FlowChecklist(
             label="Design matrix",
             required=True,
             recommended_template_ids=("design_matrix",),
-            recommended_atom_types=("design",),
+            recommended_atom_types=("design_matrix", "build_design_matrix"),
             default_template_id="design_matrix",
-            input_requirements=("DataManifest",),
+            input_requirements=("HaemoglobinData", "DesignSpec"),
             depends_on=("haemoglobin_conversion", "study_design"),
             category="design",
             guidance="Build the GLM design matrix from haemoglobin data and design spec.",
@@ -234,7 +230,7 @@ TASK_GLM_CHECKLIST = FlowChecklist(
             recommended_atom_types=("data_export",),
             default_template_id="channel_output",
             alternative_template_ids=("roi_output",),
-            input_requirements=("ContrastResults",),
+            input_requirements=("ContrastResults | ChannelResults",),
             depends_on=("contrast",),
             category="output",
             guidance="Export channel-level or ROI-level results.",
@@ -623,17 +619,15 @@ def _atom_matches_step(atom: Any, step: FlowChecklistStep) -> bool:
     template_id = str(getattr(atom, "template_id", "") or atom.metadata.get("template_id", ""))
     atom_type = str(getattr(atom, "atom_type", "") or getattr(atom, "type", ""))
     operation = str(getattr(atom, "operation", "") or "")
-    identifiers = {
-        template_id,
-        atom_type,
-        operation,
-        *OPERATION_ALIASES.get(operation, ()),
-        *OPERATION_ALIASES.get(atom_type, ()),
-    }
-    return (
-        bool(identifiers.intersection(step.recommended_template_ids))
-        or bool(identifiers.intersection(step.recommended_atom_types))
-    )
+    kind = operation or template_id or atom_type
+    if step.slot_id == "study_design" and kind in {"design_matrix", "build_design_matrix"} and any(
+        port.direction == "in" and port.port_schema == "DataManifest" for port in atom.ports
+    ):
+        return True
+    identifiers = {template_id, kind, *OPERATION_ALIASES.get(kind, ())}
+    return bool(identifiers.intersection(
+        (*step.recommended_template_ids, *step.alternative_template_ids, *step.recommended_atom_types)
+    ))
 
 
 def _step_satisfied(flow: FlowGraph, step: FlowChecklistStep) -> bool:
@@ -674,7 +668,14 @@ def _input_requirement_missing(flow: FlowGraph, atom: Any, step: FlowChecklistSt
                 for schema in OPERATION_OUTPUT_SCHEMAS.get(source_operation, ())
             )
         incoming_schemas.update(edge_schemas)
-    return tuple(schema for schema in step.input_requirements if _canonical_schema(schema) not in incoming_schemas)
+    required = step.input_requirements
+    if step.slot_id == "design_matrix" and any(
+        port.direction == "in" and port.port_schema == "DataManifest" for port in atom.ports
+    ):
+        required = ("DataManifest",)
+    return tuple(
+        schema for schema in required if not any(schema_accepts(source, schema) for source in incoming_schemas)
+    )
 
 
 def _step_skipped(flow: FlowGraph, step: FlowChecklistStep) -> bool:

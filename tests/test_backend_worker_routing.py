@@ -46,6 +46,9 @@ for line in sys.stdin:
     }
     if request["operation"] == "read_run":
         assert Path(request["raw"]).is_file()
+        options = dict(request["parameters"]["mapping"])
+        assert options == ({"recording_index": 2} if backend == "cedalion" else {})
+        response["method_settings"] = options
         response["result"] = {"reference": {"backend_id": backend, "token": 1, "type_name": "MockRecording"}}
     elif request["operation"] == "optical_density":
         reference = request["raw"]["reference"]
@@ -141,6 +144,7 @@ def test_run_routes_to_separate_processes(tmp_path, isolated_settings, cross_bac
     path = tmp_path / "input.snirf"
     path.write_bytes(b"mock recording")
     dag = _mixed_dag()
+    dag["atoms"][0]["parameters"] = {"recording_index": 2}
     if cross_backend:
         dag["edges"][1]["source"] = "cedalion-read_run"
     (compiled / "execution_dag.json").write_text(json.dumps(dag))
@@ -150,6 +154,7 @@ def test_run_routes_to_separate_processes(tmp_path, isolated_settings, cross_bac
     result = ExecutionService(runtime_settings=isolated_settings).execute(ExecutionRequest(project_dir=str(project)))
     run, = result.run_results
     atoms = {atom.atom_id: atom for atom in run.atom_results}
+    assert atoms["cedalion-read_run"].provenance["method_settings"]["recording_index"] == 2
     assert atoms["cedalion-optical_density"].output_handles["data"] == "MockDensity"
     if cross_backend:
         assert run.status == "failed"

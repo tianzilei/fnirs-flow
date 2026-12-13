@@ -37,7 +37,9 @@ def estimate_contrast(
         if variance < 0:
             raise ValueError("CONTRAST_COVARIANCE_NOT_PSD")
         se = float(np.sqrt(variance))
-        statistic = float(estimate[0] / se) if se > 0 else float("nan")
+        if not np.isfinite(se) or se <= 0:
+            raise ValueError("CONTRAST_NOT_ESTIMABLE: non-positive standard error")
+        statistic = float(estimate[0] / se)
         p_value = float(2 * stats.t.sf(abs(statistic), df)) if np.isfinite(statistic) else float("nan")
         return {
             "contrast_id": contrast_id,

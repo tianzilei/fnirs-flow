@@ -11,18 +11,18 @@ from pathlib import Path, PurePosixPath
 from typing import Any, cast
 from zipfile import BadZipFile, ZipFile
 
-from fnirs_flow.domain.errors import (
-    ProjectBundleError,
-)
+from fnirs_flow.domain.errors import ProjectBundleError
+from fnirs_flow.domain.project_flow import DATA_WORKSPACE_FILE
 from fnirs_flow.domain.project_models import ProjectRead
 from fnirs_flow.infrastructure.concurrency import get_lock_registry
 from fnirs_flow.infrastructure.filesystem import is_macos_metadata_path
 from fnirs_flow.infrastructure.portability import normalize_project_relative_path
+from fnirs_flow.infrastructure.store.access import StoreAccess
 from fnirs_flow.infrastructure.uri import URIBindingStore
 
 logger = logging.getLogger(__name__)
 
-class ProjectReadMixin:
+class ProjectReadMixin(StoreAccess):
     """Read-side project access: summaries, Flows, outputs, bindings, and cached state."""
 
     def _project_bindings(self, project_id: str) -> URIBindingStore:
@@ -30,12 +30,37 @@ class ProjectReadMixin:
             raise KeyError(project_id)
         return URIBindingStore(self._base_dir / ".dataset_bindings" / project_id)
 
+    def _active_workspace_settings(self, project_id: str) -> dict[str, Any]:
+        path = self.get_output_dir(project_id) / "compiled" / DATA_WORKSPACE_FILE
+        try:
+            settings = json.loads(path.read_text(encoding="utf-8"))
+            return settings if isinstance(settings, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
     def get_dataset_binding(
-        self, dataset_id: str, *, project_id: str | None = None, legacy_fallback: bool = True
+        self, dataset_id: str, *, project_id: str | None = None, legacy_fallback: bool = True,
+        workspace_settings: dict[str, Any] | None = None,
     ) -> Path | None:
-        """Resolve the project binding before considering pre-existing global records."""
+        """Resolve the saved revision's dataset folder, then legacy bindings."""
         if project_id:
             bindings = self._project_bindings(project_id)
+            if workspace_settings is None:
+                workspace_settings = self._active_workspace_settings(project_id)
+            if isinstance(workspace_settings, dict) and workspace_settings.get("dataset_id") == dataset_id:
+                key = str(workspace_settings.get("binding_key", ""))
+                if re.fullmatch(r"workspace-[0-9a-f]{64}", key) and bindings.has_binding(key):
+                    return bindings.get_binding(key)
+                root = self.get_project_data_root(project_id)
+                path = workspace_settings.get("dataset_path")
+                if root and isinstance(path, str):
+                    try:
+                        relative = normalize_project_relative_path(path, allow_empty=True)
+                        base = Path(root).resolve()
+                        candidate = (base / relative).resolve()
+                    except (OSError, ValueError):
+                        return None
+                    return candidate if candidate.is_relative_to(base) and candidate.is_dir() else None
             if bindings.has_binding(dataset_id) or not legacy_fallback:
                 return bindings.get_binding(dataset_id)
         return self._uri_bindings.get_binding(dataset_id)
@@ -44,7 +69,18 @@ class ProjectReadMixin:
         bindings = self._uri_bindings.list_bindings()
         if project_id in self._projects:
             assert project_id is not None
-            bindings.update(self._project_bindings(project_id).list_bindings())
+            bindings.update({
+                key: path for key, path in self._project_bindings(project_id).list_bindings().items()
+                if not re.fullmatch(r"workspace-[0-9a-f]{64}", key)
+            })
+            settings = self._active_workspace_settings(project_id)
+            dataset_id = settings.get("dataset_id")
+            if isinstance(dataset_id, str) and dataset_id:
+                selected = self.get_dataset_binding(dataset_id, project_id=project_id, workspace_settings=settings)
+                if selected is not None:
+                    bindings[dataset_id] = selected
+                else:
+                    bindings.pop(dataset_id, None)
         return bindings
 
     def get_project_data_root(self, project_id: str) -> str:
@@ -152,19 +188,22 @@ class ProjectReadMixin:
         return self._bundles.read_committed_json(project_id, f"outputs/{relative}")
 
     def read_committed_outputs(
-        self, project_id: str, directory: str, filenames: tuple[str, ...],
-    ) -> tuple[dict[str, Any], dict[str, dict[str, Any]], list[str]] | None:
+        self, project_id: str, directory: str, filenames: tuple[str, ...], *, allow_missing: bool = False,
+    ) -> tuple[dict[str, Any], dict[str, Any], list[str]] | None:
         """Read metadata, output JSON, and a directory listing from one bundle revision."""
         output_dir = PurePosixPath("outputs", directory)
         try:
             with ZipFile(self.get_package_path(project_id)) as bundle:
                 metadata = json.loads(bundle.read("project.json"))
-                outputs = {name: json.loads(bundle.read((output_dir / name).as_posix())) for name in filenames}
                 output_files = sorted(
                     path.name for entry in bundle.infolist()
                     if not entry.is_dir() and (path := PurePosixPath(entry.filename)).parent == output_dir
                     and not is_macos_metadata_path(path.name)
                 )
+                outputs = {
+                    name: json.loads(bundle.read((output_dir / name).as_posix()))
+                    for name in filenames if not allow_missing or name in output_files
+                }
         except (BadZipFile, KeyError, ValueError, OSError):
             return None
         return metadata, outputs, output_files
@@ -179,12 +218,36 @@ class ProjectReadMixin:
         flow = metadata.get("flow", {})
         return (normalize_stored_flow(flow) if flow else {}), str(metadata.get("flow_version", "legacy"))
 
+    def get_saved_flow_validation(self, project_id: str) -> tuple[str, dict[str, Any] | None] | None:
+        """Read the report and its Flow version from the same committed metadata."""
+        metadata = self._read_committed_metadata(project_id)
+        if metadata is None:
+            return None
+        return str(metadata.get("flow_version", "legacy")), (metadata.get("state") or {}).get("validation_result")
+
     def _read_committed_metadata(self, project_id: str) -> dict[str, Any] | None:
         try:
             return self._bundles.read_project_metadata(project_id)
         except ProjectBundleError as exc:
             logger.warning("Failed to read the committed project '%s': %s", project_id, exc)
             return None
+
+    def get_draft_source(self, project_id: str) -> tuple[dict[str, Any], str, int, str] | None:
+        """Read the saved Flow and dataset hint for a guarded draft write."""
+        from fnirs_flow.domain.project_flow import normalize_stored_flow
+
+        # Read the revision first. Any publication between the two reads
+        # invalidates this draft's later compare-and-save.
+        revision = self.read_current_revision(project_id)
+        metadata = self._read_committed_metadata(project_id)
+        if metadata is None:
+            return None
+        return (
+            normalize_stored_flow(metadata.get("flow", {})),
+            str(metadata.get("flow_version", "legacy")),
+            revision,
+            str(metadata.get("state", {}).get("dataset_id", "")),
+        )
 
     def get_project_state(self, project_id: str) -> dict[str, Any]:
         """Return a copy of the loaded project workflow state."""

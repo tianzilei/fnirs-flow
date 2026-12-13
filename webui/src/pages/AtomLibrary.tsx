@@ -1,5 +1,11 @@
+import { templateDescription, templateLabels } from '../features/flow/templateCopy';
+import { countLabel } from '../utils/wording';
 import { useMemo, useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { AtomImport } from '../features/atoms/AtomImport';
+import { AtomTemplateDialog, type TemplateAction } from '../features/atoms/AtomTemplateDialog';
+import { PythonEditor, AtomFileActions, type PythonDraft } from '../features/atoms/PythonEditor';
+import { matchingPreset, templateMatches } from '../features/atoms/templateSearch';
 import {
   Layers,
   Search,
@@ -14,7 +20,8 @@ import {
   ShieldCheck,
   Braces,
 } from 'lucide-react';
-import { listAtomTemplates, type AtomTemplate } from '../api/client';
+import { formatApiError, listAtomTemplates, type AtomImportItem, type AtomTemplate } from '../api/client';
+import { SelectMenu } from '../components/SelectMenu';
 
 const categoryColors: Record<string, string> = {
   data: '#0f766e',
@@ -66,14 +73,52 @@ export function AtomLibrary() {
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
   const [activeCategory, setActiveCategory] = useState('all');
-  const [selectedAtom, setSelectedAtom] = useState<AtomTemplate | null>(null);
+  const [selectedMethod, setSelectedMethod] = useState<AtomTemplate | null>(null);
+  const [variantId, setVariantId] = useState('');
+  const selectedAtom = selectedMethod?.variants?.find((variant) => variant.id === variantId) ?? selectedMethod;
+
+  const [draft, setDraft] = useState<PythonDraft | null>(null);
+  const [action, setAction] = useState<TemplateAction | null>(null);
+  const [notice, setNotice] = useState<{ message: string; selectedId?: string; items?: AtomImportItem[] } | null>(null);
+  const [loadError, setLoadError] = useState('');
+
+  function onImported(items: AtomImportItem[]) {
+    const message = items[0].python_source_sha256 ? 'Atom registered' :
+      items.length === 1 ? 'Atom imported' : items.length + ' Atoms imported';
+    setNotice({ message, selectedId: items[0].template_id, items });
+  }
+
+  function onSaved(message: string, selectedId?: string) {
+    setAction(null);
+    setSelectedMethod(null);
+    setVariantId('');
+    if (!selectedId) setQuery('');
+    setNotice({ message, selectedId });
+  }
+
+  function showImported(items: AtomTemplate[], id: string) {
+    const method = items.find(item => item.id === id || item.variants?.some(v => v.id === id));
+    if (!method) return;
+    setActiveCategory('all');
+    setQuery(id);
+    setSelectedMethod(method);
+    setVariantId(id);
+  }
 
   useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setLoadError('');
     listAtomTemplates()
-      .then(setTemplates)
-      .catch(() => setTemplates([]))
-      .finally(() => setLoading(false));
-  }, []);
+      .then(items => {
+        if (!active) return;
+        setTemplates(items);
+        if (notice?.selectedId) showImported(items, notice.selectedId);
+      })
+      .catch(err => { if (active) setLoadError(formatApiError(err)); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [notice]);
 
   const categories = useMemo(() => {
     const seen = new Set(templates.map((t) => t.category));
@@ -82,33 +127,55 @@ export function AtomLibrary() {
     );
   }, [templates]);
 
+  const labels = useMemo(() => templateLabels(templates), [templates]);
   const filteredTemplates = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
     return templates.filter((t) => {
       const inCategory = activeCategory === 'all' || t.category === activeCategory;
-      const text = [t.display_name, t.atom_type, t.operation, t.description, t.category].join(' ').toLowerCase();
-      return inCategory && (!normalizedQuery || text.includes(normalizedQuery));
+      const text = [labels.get(t.id), t.display_name, t.atom_type, t.operation, templateDescription(t), t.category].join(' ').toLowerCase();
+      return inCategory && (templateMatches(t, normalizedQuery) || text.includes(normalizedQuery));
     });
-  }, [activeCategory, query, templates]);
+  }, [activeCategory, query, templates, labels]);
 
   return (
     <div className="page atom-library-page work-page">
       <section className="page-header">
         <div>
-          <h2>Atom Library</h2>
-          <p>Browse method templates and their inputs, outputs and evidence.</p>
+          <div className="atom-library-title">
+            <h2>Atom Library</h2>
+            <span className="template-count">{templates.length} methods</span>
+          </div>
+          <p>Browse methods, create a JSON preset or build and test a Python Atom.</p>
         </div>
-        <span className="template-count">{templates.length} templates</span>
+        <AtomImport onImported={onImported} onPython={setDraft} onCreate={() => setAction({ mode: 'create' })} />
       </section>
+
+      {action && <AtomTemplateDialog {...action} templates={templates} categories={categoryOrder}
+        onClose={() => setAction(null)} onSaved={onSaved} />}
+      {draft && <PythonEditor draft={draft} onClose={() => setDraft(null)}
+        onRegistered={items => { onImported(items); setDraft(null); }} />}
+
+      {loadError && <p className="error-message" role="alert">Could not reload the library. {loadError}</p>}
+      {notice && (
+        <div className="atom-import-success" role="status">
+          <strong>{notice.message}</strong>
+          {notice.items?.map(item => (
+            <button key={item.template_id} type="button" disabled={loading}
+              onClick={() => showImported(templates, item.template_id)}>{item.name}</button>
+          ))}
+          <button type="button" onClick={() => { setNotice(null); setQuery(''); }}>Dismiss</button>
+        </div>
+      )}
 
       <div className="atom-library-layout">
         <div className="atom-library-list">
           <label className="search-field">
-            <Search size={15} />
+            <Search size={15} aria-hidden="true" />
+            <span>Search atoms</span>
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search atoms by name, type, operation, description..."
+              placeholder="Name, type or operation"
               type="search"
             />
           </label>
@@ -131,39 +198,46 @@ export function AtomLibrary() {
           {loading ? (
             <div className="sidebar-loading">
               <Sparkles size={16} />
-              <span>Loading templates...</span>
+              <span>Loading templates…</span>
             </div>
           ) : (
             <div className="atom-library-items">
               {filteredTemplates.map((atom) => {
                 const Icon = categoryIcons[atom.category] || CircleDot;
                 return (
-                  <div
+                  <button
+                    type="button"
                     key={atom.id}
-                    className={`atom-library-item ${selectedAtom?.id === atom.id ? 'selected' : ''}`}
-                    onClick={() => setSelectedAtom(atom)}
+                    className={`atom-library-item ${selectedMethod?.id === atom.id ? 'selected' : ''}`}
+                    aria-pressed={selectedMethod?.id === atom.id}
+                    onClick={() => {
+                      const match = matchingPreset(atom, query);
+                      if (match || selectedMethod?.id !== atom.id) setVariantId(match?.id ?? '');
+                      setSelectedMethod(atom);
+                    }}
                     draggable
                     onDragStart={(event) => {
-                      event.dataTransfer.setData('application/atom-template', JSON.stringify(atom));
+                      const template = selectedMethod?.id === atom.id ? selectedAtom : matchingPreset(atom, query) ?? atom;
+                      event.dataTransfer.setData('application/atom-template', JSON.stringify(template));
                       event.dataTransfer.effectAllowed = 'copy';
                     }}
                   >
                     <span className="atom-icon" style={{ color: categoryColors[atom.category] || '#525252' }}>
                       <Icon size={16} />
                     </span>
-                    <div className="atom-info">
-                      <span className="atom-name">{atom.display_name || atom.atom_type}</span>
+                    <span className="atom-info">
+                      <span className="atom-name">{labels.get(atom.id)}</span>
                       <span className="atom-operation">{atom.operation || atom.atom_type}</span>
-                    </div>
+                    </span>
                     <span className="atom-category-badge" style={{ borderColor: categoryColors[atom.category] || '#94a3b8' }}>
                       {atom.category}
                     </span>
                     {atom.evidence_refs.length > 0 && (
-                      <span className="atom-evidence" title={`${atom.evidence_refs.length} evidence refs`}>
-                        E{atom.evidence_refs.length}
+                      <span className="atom-evidence" title={countLabel(atom.evidence_refs.length, 'reference')}>
+                        {countLabel(atom.evidence_refs.length, 'reference')}
                       </span>
                     )}
-                  </div>
+                  </button>
                 );
               })}
 
@@ -183,9 +257,43 @@ export function AtomLibrary() {
                 <span className="atom-detail-category" style={{ color: categoryColors[selectedAtom.category] || '#525252' }}>
                   {selectedAtom.category}
                 </span>
-                <h3>{selectedAtom.display_name || selectedAtom.atom_type}</h3>
+                <h3>{labels.get(selectedAtom.id) ?? selectedAtom.display_name}</h3>
                 <p className="atom-detail-type">{selectedAtom.atom_type}</p>
               </div>
+              {selectedMethod && !!selectedMethod.variants?.length && (
+                <SelectMenu
+                  aria-label={`${selectedMethod.display_name} variant`}
+                  value={selectedAtom.id}
+                  options={[selectedMethod, ...selectedMethod.variants].map((template) => ({
+                    value: template.id,
+                    label: template.display_name,
+                  }))}
+                  onChange={setVariantId}
+                />
+              )}
+
+              <AtomFileActions key={selectedAtom.id} atom={selectedAtom} onEdit={setDraft} />
+              {selectedAtom.webui_managed && (
+                <div className="button-group">
+                  <button type="button" className="ghost-button" aria-haspopup="dialog"
+                    onClick={() => setAction({ mode: 'edit', target: selectedAtom })}>Edit JSON</button>
+                  <button type="button" className="ghost-button danger" aria-haspopup="dialog"
+                    onClick={() => setAction({ mode: 'delete', target: selectedAtom })}>Delete template</button>
+                </div>
+              )}
+
+              {selectedAtom.origin === 'imported' && (
+                <div className="atom-detail-section local-atom-info">
+                  <h4>{selectedAtom.python_source_sha256 ? 'Local Python Atom' : 'Local Atom'}</h4>
+                  <code>{selectedAtom.id}</code>
+                  {selectedAtom.python_source_sha256 && <p>Version <code>{selectedAtom.python_source_sha256.slice(0, 12)}</code></p>}
+                  <p>Drag this template onto the canvas. After compilation, review and trust it in Runs.</p>
+                  <button type="button" className="primary-button"
+                    onClick={() => navigate('../flow?template=' + encodeURIComponent(selectedAtom.id))}>
+                    <ArrowRight size={14} aria-hidden="true" /> Find in Flow
+                  </button>
+                </div>
+              )}
 
               <div className="atom-detail-section">
                 <h4>Operation</h4>
@@ -220,10 +328,10 @@ export function AtomLibrary() {
                 </div>
               )}
 
-              {selectedAtom.description && (
+              {templateDescription(selectedAtom) && (
                 <div className="atom-detail-section">
                   <h4>Description</h4>
-                  <p>{selectedAtom.description}</p>
+                  <p>{templateDescription(selectedAtom)}</p>
                 </div>
               )}
 
@@ -277,7 +385,7 @@ export function AtomLibrary() {
           ) : (
             <div className="atom-detail-empty">
               <Layers size={32} />
-              <p>Select an atom to view details</p>
+              <p>Select a template to view details</p>
             </div>
           )}
         </aside>

@@ -212,7 +212,10 @@ def optical_sensitivity(call: ScientificInputs) -> Any:
     p = call.parameters
     from fnirs_flow.execution.spm_optical_sensitivity import spm_optical_sensitivity
 
-    return spm_optical_sensitivity(p)
+    params = {**p, "_project_dir": call.context.parameters.get("_project_dir")}
+    if "spatial_priors" in call.inputs:
+        params["spatial_priors"] = call.inputs["spatial_priors"]
+    return spm_optical_sensitivity(params)
 
 
 def kalman_filter(call: ScientificInputs) -> Any:

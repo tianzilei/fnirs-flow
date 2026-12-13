@@ -98,7 +98,7 @@ def normalize_flow_payload(payload: dict[str, Any]) -> dict[str, Any]:
 def serialize_flow_payload(flow: FlowGraph, *, schema_version: str | None = None) -> dict[str, Any]:
     """Serialize a canonical Flow to the requested persistence schema."""
     version = schema_version or flow.schema_version or CURRENT_SCHEMA_VERSION
-    data = flow.model_dump(exclude_none=True)
+    data = flow.model_dump(mode="json", exclude_none=True)
     atoms = data.pop("flow_atoms", [])
     if schema_version == "0.1.0":
         data["nodes"] = [

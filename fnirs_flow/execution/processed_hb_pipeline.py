@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import hashlib
 from collections import defaultdict
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import numpy as np
 
-import fnirs_flow
 from fnirs_flow.adapters.processed_hb_mne_bridge import regularize_processed_hb_time
 from fnirs_flow.adapters.vendor_processed_hb import parse_vendor_processed_hb
 from fnirs_flow.analysis.contrasts import estimate_contrast
@@ -18,12 +19,13 @@ from fnirs_flow.analysis.design_models import bind_design_contrasts
 from fnirs_flow.analysis.first_level_solvers import SolverConfig, fit_first_level, least_squares
 from fnirs_flow.analysis.numerics import lag_one_correlation
 from fnirs_flow.data.frozen_events import ingest_frozen_events
+from fnirs_flow.data.processed_hb_models import ProcessedHbRun
+from fnirs_flow.execution.errors import ExecutionCancelledError
 from fnirs_flow.execution.processed_hb_designs import (
     PROCESSED_HB_MODEL_IDS as PROCESSED_HB_MODEL_IDS,
 )
 from fnirs_flow.execution.processed_hb_designs import (
     _contrast_definitions,
-    _requested_models,
     compile_record_designs,
 )
 from fnirs_flow.execution.processed_hb_inputs import read_record_window_config
@@ -33,14 +35,15 @@ from fnirs_flow.execution.processed_hb_outputs import (
     write_native_timestamps,
 )
 from fnirs_flow.execution.processed_hb_preflight import (
-    _load_manifest,
-    _load_preset,
+    RunContext,
     _resolve,
     _resolve_manifest_artifact,
     load_run_context,
 )
 from fnirs_flow.execution.processed_hb_publish import PublishContext, publish_run
-from fnirs_flow.execution.processed_hb_runtime import _failure_stage, _git_commit, _task_mark_observation
+from fnirs_flow.execution.processed_hb_runtime import _failure_stage, _task_mark_observation
+from fnirs_flow.execution.processed_hb_selection import dry_run_processed_hb as dry_run_processed_hb
+from fnirs_flow.execution.processed_hb_selection import select_records
 from fnirs_flow.infrastructure.filesystem import sha256_file
 from fnirs_flow.processed_hb import (
     aggregate_window_modality_availability,
@@ -48,65 +51,12 @@ from fnirs_flow.processed_hb import (
     extract_processed_hb_channel_window_features,
     ingest_frozen_window_set,
     join_channel_annotation_table,
-    processed_hb_feature_dictionary,
     read_processed_hb_artifact_mask,
-    write_processed_hb_ml_derivatives,
 )
 
 
 class _SkipWindowBranch(Exception):
     """Skip a reported window or QC failure while retaining main-model eligibility."""
-
-
-def dry_run_processed_hb(
-    compiled_dir: str | Path,
-    *,
-    data_root: str | Path | None = None,
-    fnirs_record_ids: list[str] | None = None,
-    record_pair_ids: list[str] | None = None,
-) -> dict[str, Any]:
-    manifest = _load_manifest(compiled_dir)
-    preset, _ = _load_preset(Path(compiled_dir))
-    models = _requested_models(preset)
-    selected = [
-        run
-        for run in manifest.runs
-        if (not fnirs_record_ids or run.fnirs_record_id in fnirs_record_ids)
-        and (not record_pair_ids or run.record_pair_id in record_pair_ids)
-    ]
-    records = []
-    for run in selected:
-        try:
-            _resolve(run.signal_uri, data_root)
-            discovery_status, reason = "available", ""
-        except FileNotFoundError:
-            discovery_status, reason = "missing", "SIGNAL_FILE_MISSING"
-        eligible = run.analysis_included and run.event_primary_eligible and discovery_status == "available"
-        records.append(
-            {
-                "fnirs_record_id": run.fnirs_record_id,
-                "record_pair_id": run.record_pair_id,
-                "discovery_status": discovery_status,
-                "reason_code": reason or ("FROZEN_EXCLUDED" if not run.analysis_included else ""),
-                "eligible": eligible,
-                "expected_models": len(models),
-                "declared_channel_count": run.declared_channel_count,
-                "expected_series_fits": (
-                    run.declared_channel_count * 2 * len(models) if run.declared_channel_count else None
-                ),
-            }
-        )
-    eligible_count = sum(bool(record["eligible"]) for record in records)
-    return {
-        "data_branch": "vendor_processed_hb",
-        "records": records,
-        "counts": {
-            "total": len(records),
-            "eligible": eligible_count,
-            "missing": sum(r["discovery_status"] == "missing" for r in records),
-        },
-        "estimands": {model: {"eligible_record_pairs": eligible_count} for model in models},
-    }
 
 
 def run_processed_hb(
@@ -116,29 +66,84 @@ def run_processed_hb(
     data_root: str | Path | None = None,
     fnirs_record_ids: list[str] | None = None,
     record_pair_ids: list[str] | None = None,
+    participant_labels: list[str] | None = None,
+    session_labels: list[str] | None = None,
+    cancel_check: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
+    def check_cancelled() -> None:
+        if cancel_check is not None and cancel_check():
+            raise ExecutionCancelledError("Processed-Hb execution cancelled")
+
+    check_cancelled()
     context = load_run_context(compiled_dir, outdir, data_root)
+    selected = select_records(context.manifest, fnirs_record_ids, record_pair_ids, participant_labels, session_labels)
+    if participant_labels or session_labels:
+        fnirs_record_ids = [run.fnirs_record_id for run in selected]
+    target = context.derivatives
+    target.parent.mkdir(parents=True, exist_ok=True)
+    # Compute in isolation so that retries cannot inherit old matrices, timestamps or freezes.
+    with TemporaryDirectory(dir=target.parent, prefix=".processed-hb-") as temporary:
+        stage = Path(temporary)
+        result = _process_records(
+            context, selected, stage, data_root, fnirs_record_ids, record_pair_ids, check_cancelled,
+        )
+        check_cancelled()
+        _publish_files(stage, target)
+    result["derivatives"] = str(target)
+    result["artifacts"] = {key: str(target / Path(value).name) for key, value in result["artifacts"].items()}
+    return result
+
+
+def _publish_files(stage: Path, target: Path) -> None:
+    """Replace generated files only, retaining independent outputs such as dry-run reports."""
+    import json
+
+    manifest = "analysis_manifest.json"
+    target.mkdir(parents=True, exist_ok=True)
+    if (target / manifest).is_file():
+        prior = json.loads((target / manifest).read_text(encoding="utf-8")).get("output_artifact_sha256", {})
+        for name, digest in prior.items():
+            relative = Path(name)
+            if len(relative.parts) != 2 or relative.parts[0] not in {
+                "native_timestamps", "design_matrices", "processed_hb_window_features",
+            }:
+                continue
+            old = target / relative
+            if old.parent.is_symlink() or old.is_symlink():
+                raise ValueError("Unexpected link in processed-Hb derivative directory")
+            if old.is_file() and not (stage / relative).exists() and sha256_file(old) == digest:
+                old.unlink()
+    for path in sorted(stage.rglob("*")):
+        if not path.is_file() or path == stage / manifest:
+            continue
+        dest = target / path.relative_to(stage)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        path.replace(dest)
+    (stage / manifest).replace(target / manifest)
+
+
+def _process_records(
+    context: RunContext, selected: list[ProcessedHbRun], derivatives: Path, data_root: str | Path | None,
+    fnirs_record_ids: list[str] | None, record_pair_ids: list[str] | None, check_cancelled: Callable[[], None],
+) -> dict[str, Any]:
     compiled = context.compiled
     manifest = context.manifest
     preset = context.preset
     preset_path = context.preset_path
     models = context.models
-    derivatives = context.derivatives
     solver = context.solver
     events_path = context.events_path
     contrast_path = context.contrast_path
     started = datetime.now(timezone.utc)
     rows: dict[str, list[dict[str, Any]]] = defaultdict(list)
     successful_pairs: set[str] = set()
+    successful_records: set[str] = set()
     eligible_pairs: set[str] = set()
     requested_estimands: set[tuple[str, str, str]] = set()
     resolved_mapping_path: Path | None = None
 
-    for run in manifest.runs:
-        if fnirs_record_ids and run.fnirs_record_id not in fnirs_record_ids:
-            continue
-        if record_pair_ids and run.record_pair_id not in record_pair_ids:
-            continue
+    for run in selected:
+        check_cancelled()
         base = {
             "analysis_version": preset["analysis_version"],
             "subject_id": run.subject_id,
@@ -414,28 +419,6 @@ def run_processed_hb(
                         input_sha256=recording.provenance.sha256,
                         artifact_mask_sha256=artifact_mask.sha256,
                     )
-                    ml_root = derivatives / "processed_hb_window_features"
-                    write_processed_hb_ml_derivatives(
-                        ml_root,
-                        features=[{**base, **r} for r in window_features],
-                        qc=[{**base, **r} for r in window_qc],
-                        availability=[{**base, **r} for r in window_availability],
-                        input_manifest=[
-                            {
-                                **base,
-                                "signal_uri": run.signal_uri,
-                                "input_sha256": run.input_sha256,
-                                "artifact_mask_uri": run.artifact_mask_uri,
-                                "artifact_mask_sha256": artifact_mask.sha256,
-                            }
-                        ],
-                        feature_dictionary=processed_hb_feature_dictionary(),
-                        provenance={
-                            "software_version": fnirs_flow.__version__,
-                            "git_commit": _git_commit(),
-                            "window_set_version": preset.get("window_set_version", ""),
-                        },
-                    )
                     rows["window_qc"].extend([{**base, **r} for r in identified_window_qc])
                     rows["window_features"].extend([{**base, **r} for r in window_features])
                     rows["window_availability"].extend([{**base, **r} for r in window_availability])
@@ -455,7 +438,7 @@ def run_processed_hb(
             bundles = compile_record_designs(
                 regularized.timestamps_s,
                 list(event_set.events),
-                models,
+                tuple(models),
                 preset,
                 lambda exclusion: rows["exclusions"].append(
                     {**base, **exclusion, "source_artifact": manifest.events_uri}
@@ -576,6 +559,7 @@ def run_processed_hb(
                 continue
             record_pair_success = len(bundles) == len(models)
             for bundle in bundles:
+                check_cancelled()
                 matrix_uri = write_design_matrix(derivatives, run.fnirs_record_id, bundle)
                 rows["designs"].append(
                     {
@@ -598,6 +582,7 @@ def run_processed_hb(
                     }
                 )
                 for channel_index, channel in enumerate(recording.channels):
+                    check_cancelled()
                     series_row_indices: dict[str, dict[str, list[int]]] = {
                         chromophore: {name: [] for name in ("estimates", "covariance", "contrasts", "residual_qc")}
                         for chromophore in ("hbo", "hbr")
@@ -613,6 +598,8 @@ def run_processed_hb(
                                 fallback_policy=solver["fallback_policy"],
                                 solver_config=SolverConfig(**preset["solver_config"], **preset["covariance_config"]),
                             )
+                            if fit_result["calculation_status"] != "success":
+                                raise ValueError(str(fit_result["reason_code"]))
                         except Exception as exc:
                             reason = str(exc).split(":", 1)[0]
                             stage = "covariance" if reason.startswith("COVARIANCE_") else "solver"
@@ -842,6 +829,9 @@ def run_processed_hb(
                         )
             if record_pair_success:
                 successful_pairs.add(run.record_pair_id)
+                successful_records.add(run.fnirs_record_id)
+        except ExecutionCancelledError:
+            raise
         except Exception as exc:
             if not parser_added:
                 try:
@@ -876,6 +866,7 @@ def run_processed_hb(
                 }
             )
 
+    check_cancelled()
     return publish_run(
         PublishContext(
             compiled=compiled,
@@ -889,6 +880,7 @@ def run_processed_hb(
             requested_estimands=requested_estimands,
             eligible_pairs=eligible_pairs,
             successful_pairs=successful_pairs,
+            successful_records=successful_records,
             started=started,
             resolved_mapping_path=resolved_mapping_path,
             fnirs_record_ids=fnirs_record_ids,

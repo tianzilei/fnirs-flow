@@ -17,7 +17,9 @@ from fnirs_flow.execution.backend_worker_router import (
     read_envelope,
     write_envelope,
 )
+from fnirs_flow.execution.builtin_handlers import read_recording
 from fnirs_flow.execution.concurrency import native_thread_limit
+from fnirs_flow.execution.method_details import method_details, provenance_offset
 from fnirs_flow.execution.operation_contracts import OperationContext
 from fnirs_flow.execution.orchestrator_impl import ExecutionService
 from fnirs_flow.infrastructure.preprocessing_cache import CacheStep, SourceFingerprint
@@ -66,14 +68,16 @@ def serve(directory: Path) -> None:
                     source = SourceFingerprint(**cache_args.pop("source"))
                     cache = CacheStep(source=source, **cache_args)
                 operation = request["operation"]
+                start = provenance_offset(adapter)
                 with native_thread_limit(settings["threads"]), (cache.activate() if cache else nullcontext()):
                     if operation == "read_run":
-                        result = adapter.read_run(raw)
+                        result = read_recording(adapter, raw, parameters)
                     else:
                         result = service.dispatcher.execute(
                             operation, OperationContext(adapter, raw, parameters, service)
                         )
                 response["result"] = encode_value(result, reference)
+                response["method_settings"] = method_details(adapter, start, operation, result, parameters)
             except Exception as exc:
                 response["error"] = {"type": type(exc).__name__, "message": str(exc)}
                 if type(exc).__name__ == "GLMInputDataError":

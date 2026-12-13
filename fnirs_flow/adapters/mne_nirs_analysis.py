@@ -110,7 +110,10 @@ def block_averaging(
 def stimulus_sample_bounds(onset: int, duration: int, n_samples: int) -> tuple[int, int] | None:
     """Return the half-open interval assigned to the GLM stimulus regressor."""
     start = max(0, int(onset))
-    return (start, min(start + max(1, int(duration)), n_samples)) if start < n_samples else None
+    if duration < 0:
+        raise ValueError("Event duration must be nonnegative")
+    end = min(int(onset) + max(1, int(duration)), n_samples)
+    return (start, end) if start < end else None
 
 
 def build_design_matrix(
@@ -143,7 +146,7 @@ def build_design_matrix(
 
     # Build duration-aware stimulus functions, then convolve with the selected
     # canonical HRF. The second events column stores duration in samples for
-    # fnirs-flow; zero remains backward-compatible as a one-sample event.
+    # fnirs-flow. Integrate sustained stimuli in seconds and preserve unit impulses.
     n_samples = len(raw.times)
     n_conditions = len(event_id)
     hrf = _canonical_hrf(sfreq, hrf_model)
@@ -156,7 +159,7 @@ def build_design_matrix(
             bounds = stimulus_sample_bounds(onset_sample, duration_samples, n_samples)
             if bounds is not None:
                 start, end = bounds
-                stimulus[start:end] = 1.0
+                stimulus[start:end] += 1.0 if duration_samples == 0 else 1.0 / sfreq
         condition_columns.append(np.convolve(stimulus, hrf, mode="full")[:n_samples])
 
     regressor_names = list(event_id.keys())
@@ -179,6 +182,7 @@ def build_design_matrix(
 
     return {
         "design_matrix": X,
+        "stimulus_scaling": "seconds_or_unit_impulse_v1",
         "n_samples": n_samples,
         "n_conditions": n_conditions,
         "conditions": list(event_id.keys()),
@@ -274,6 +278,8 @@ def first_level_glm(
     elif nonfinite_policy not in {"error", "drop_channels"}:
         raise ValueError("nonfinite_policy must be 'error' or 'drop_channels'")
     n_channels = data.shape[0]
+    types = raw.get_channel_types() if hasattr(raw, "get_channel_types") else []
+    chromophores = [types[i] if i < len(types) and types[i] in {"hbo", "hbr"} else "" for i in channel_indices]
     if not np.isfinite(X).all():
         raise ValueError("GLM design matrix contains non-finite values")
     if X.shape[0] <= X.shape[1]:
@@ -325,6 +331,7 @@ def first_level_glm(
             "covariances": np.asarray(ar_covariances),
             "n_channels": n_channels,
             "channel_indices": channel_indices,
+            "chromophores": chromophores,
             "n_conditions": len(design_matrix.get("conditions", [])),
             "n_regressors": X.shape[1],
             "conditions": design_matrix["conditions"],
@@ -345,7 +352,10 @@ def first_level_glm(
     if data_scale == 0.0:
         data_scale = 1.0
     scaled_data = data / data_scale
-    scaled_betas = np.linalg.lstsq(X, scaled_data.T, rcond=None)[0].T
+    coefficients, _, rank, _ = np.linalg.lstsq(X, scaled_data.T, rcond=None)
+    if rank < X.shape[1]:
+        raise ValueError("GLM design matrix is rank deficient. Check missing or identical condition regressors.")
+    scaled_betas = coefficients.T
     fitted = np.einsum("cr,sr->cs", scaled_betas, X, optimize=False)
     scaled_residuals = scaled_data - fitted
     betas = scaled_betas * data_scale
@@ -366,6 +376,7 @@ def first_level_glm(
         "residuals": residuals,
         "n_channels": n_channels,
         "channel_indices": channel_indices,
+        "chromophores": chromophores,
         "n_conditions": len(design_matrix.get("conditions", [])),
         "n_regressors": X.shape[1],
         "conditions": design_matrix["conditions"],
@@ -476,6 +487,7 @@ def estimate_contrast(
         "n_contrasts": len(contrasts),
         "n_channels": n_channels,
         "channel_indices": channel_indices,
+        "chromophores": glm_result.get("chromophores", []),
         "conditions": glm_result.get("conditions", []),
     }
 
@@ -491,8 +503,13 @@ def channel_output(contrast_result: dict[str, Any]) -> dict[str, Any]:
     """
     channels = []
     channel_indices = list(contrast_result.get("channel_indices", range(contrast_result["n_channels"])))
+    chromophores = contrast_result.get("chromophores", [])
+    if chromophores and len(chromophores) != len(channel_indices):
+        raise ValueError("Channel types and contrast rows must align")
     for i, original_index in enumerate(channel_indices):
         ch_data: dict[str, Any] = {"channel_idx": original_index}
+        if chromophores and chromophores[i]:
+            ch_data["chromophore"] = chromophores[i]
         for contrast in contrast_result["contrasts"]:
             name = contrast["name"]
             ch_data[f"{name}_beta"] = float(contrast["contrast_values"][i])
@@ -551,18 +568,18 @@ def roi_output(
             for channel in channels
             if int(channel.get("channel_idx", -1)) in channel_indices
         ]
-        roi_data = {"roi_name": roi_name, "n_channels": len(selected_channels)}
         if not selected_channels:
-            roi_data["status"] = "no_retained_channels"
-        else:
-            keys = set().union(*(channel.keys() for channel in selected_channels)) - {"channel_idx"}
-            for key in sorted(keys):
-                if key.endswith(("_standard_error", "_t_statistic", "_p_value", "_df")):
-                    continue
-                values = [channel[key] for channel in selected_channels if key in channel]
-                if values and np.isfinite(values).all():
+            rois.append({"roi_name": roi_name, "n_channels": 0, "status": "no_retained_channels"})
+        for kind in sorted({channel.get("chromophore", "") for channel in selected_channels}):
+            members = [channel for channel in selected_channels if channel.get("chromophore", "") == kind]
+            roi_data: dict[str, Any] = {"roi_name": roi_name, "n_channels": len(members)}
+            if kind:
+                roi_data["chromophore"] = kind
+            for key in sorted({k for channel in members for k in channel if k.endswith("_beta")}):
+                values = [channel[key] for channel in members if key in channel]
+                if len(values) == len(members) and np.isfinite(values).all():
                     roi_data[f"{key}_mean"] = float(np.mean(values))
-        rois.append(roi_data)
+            rois.append(roi_data)
 
     return {
         "rois": rois,

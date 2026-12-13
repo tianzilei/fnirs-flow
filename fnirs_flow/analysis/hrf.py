@@ -25,3 +25,15 @@ def canonical_hrf(sfreq: float, model: str, duration: float = 32.0) -> np.ndarra
         raise ValueError(f"Unsupported HRF model: {model}")
     scale = np.max(hrf)
     return hrf / scale if scale else hrf
+
+
+def stimulus_mass(t: np.ndarray, onset: float, duration: float, dt: float) -> np.ndarray:
+    """Integrate a unit-height box over each sample bin, or insert a unit impulse."""
+    if not np.isfinite([onset, duration, dt]).all() or duration < 0 or dt <= 0:
+        raise ValueError("INVALID_EVENT_TIMING")
+    if duration == 0:
+        mass = np.zeros(len(t))
+        if t[0] <= onset < t[-1] + dt:
+            mass[min(int(np.searchsorted(t, onset)), len(t) - 1)] = 1.0
+        return mass
+    return np.asarray(np.maximum(0.0, np.minimum(t + dt, onset + duration) - np.maximum(t, onset)))

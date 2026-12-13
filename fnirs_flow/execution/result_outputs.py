@@ -25,7 +25,7 @@ class ChannelResult(BaseModel):
     condition: str = ""
     contrast: str = ""
     beta: float = 0.0
-    t_stat: float = 0.0
+    t_stat: float | None = None
     p_value: float = 1.0
     metadata: dict[str, Any] = Field(default_factory=dict)
 
@@ -42,7 +42,7 @@ class ROIResult(BaseModel):
     condition: str = ""
     contrast: str = ""
     beta: float = 0.0
-    t_stat: float = 0.0
+    t_stat: float | None = None
     p_value: float = 1.0
     n_channels: int = 0
     channels: list[str] = Field(default_factory=list)
@@ -60,7 +60,7 @@ class GroupSummary(BaseModel):
     n_subjects: int = 0
     mean_beta: float = 0.0
     std_beta: float = 0.0
-    mean_t_stat: float = 0.0
+    mean_t_stat: float | None = None
     p_value: float = 1.0
     confidence_interval: tuple[float, float] = (0.0, 0.0)
     excluded_subjects: list[str] = Field(default_factory=list)
@@ -255,7 +255,7 @@ def compute_group_statistics(
     for r in roi_results:
         if r.subject in exclude:
             continue
-        if not np.isfinite([r.beta, r.t_stat]).all():
+        if not np.isfinite(r.beta) or (r.t_stat is not None and not np.isfinite(r.t_stat)):
             raise ValueError("Group summary requires finite subject coefficients and t statistics.")
         key = (r.source_atom_id, r.roi, r.chromophore, r.contrast)
         if key not in groups:
@@ -270,14 +270,17 @@ def compute_group_statistics(
         for result in results:
             subject_results.setdefault(result.subject, []).append(result)
         betas = [float(np.mean([item.beta for item in items])) for items in subject_results.values()]
-        t_stats = [float(np.mean([item.t_stat for item in items])) for items in subject_results.values()]
+        t_stats = [
+            float(np.mean([item.t_stat for item in items if item.t_stat is not None]))
+            for items in subject_results.values() if all(item.t_stat is not None for item in items)
+        ]
 
         if not betas:
             continue
 
         mean_beta = float(np.mean(betas))
         std_beta = float(np.std(betas, ddof=1)) if len(betas) > 1 else 0.0
-        mean_t = float(np.mean(t_stats))
+        mean_t = float(np.mean(t_stats)) if len(t_stats) == len(betas) else None
 
         # Compute p-value (one-sample t-test: H0: mean_beta = 0)
         n = len(betas)

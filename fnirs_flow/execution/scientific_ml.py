@@ -59,11 +59,21 @@ def _splits(
     n = min(5, maximum) if n_splits is None else positive_count(n_splits, name="n_splits", minimum=2)
     if not 2 <= n <= maximum:
         raise ValueError("Cross-validation requires enough independent units from every class in each split.")
-    cv = (
-        StratifiedKFold(n_splits=n, shuffle=True, random_state=seed) if groups is None
-        else StratifiedGroupKFold(n_splits=n, shuffle=True, random_state=seed)
-    )
-    folds = list(cv.split(x, y, groups))
+    stratified = StratifiedKFold(n_splits=n, shuffle=True, random_state=seed)
+    if groups is None:
+        folds = list(stratified.split(x, y))
+    else:
+        units, first, row_units = np.unique(groups, return_index=True, return_inverse=True)
+        unit_labels = y[first]
+        if np.array_equal(y, unit_labels[row_units]):
+            # Stratify independent subjects directly when each has one class label.
+            folds = [
+                (np.flatnonzero(np.isin(row_units, train)), np.flatnonzero(np.isin(row_units, test)))
+                for train, test in stratified.split(units, unit_labels)
+            ]
+        else:
+            cv = StratifiedGroupKFold(n_splits=n, shuffle=True, random_state=seed)
+            folds = list(cv.split(x, y, groups))
     for train, test in folds:
         if (classes.size != np.unique(y[train]).size or classes.size != np.unique(y[test]).size
                 or (groups is not None and np.intersect1d(groups[train], groups[test]).size)):

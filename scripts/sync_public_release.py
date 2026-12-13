@@ -80,6 +80,7 @@ PUBLIC_DOC_FILES = [
     "docs/specs/fnirs_flow_public_api.md",
     "docs/specs/fnirs_flow_harness.md",
     "docs/specs/method_atom_parameter_ui_contract.md",
+    "docs/specs/research_atoms.md",
     "docs/specs/package_profile_spec.md",
     "docs/specs/mvp_task_glm_acceptance_checklist.md",
     "docs/specs/vendor_processed_hb_analysis.md",
@@ -102,6 +103,7 @@ PUBLIC_TOOL_FILES = [
     "tools/release/check_licenses_and_notices.py",
     "tools/release/check_package_contents.py",
     "tools/release/check_release_version.py",
+    "tools/release/verify_harness_trial.py",
     "tools/release/render_current_status.py",
     "tools/schema/generate_openapi.py",
 ]
@@ -147,6 +149,7 @@ PRIVATE_PUBLIC_REL_PATHS = (
     "fnirs_flow/processed_hb/pipeline.py",
     "schemas/processed_hb_analysis.schema.json",
     "tests/test_calibration_holdout_validation.py",
+    "tests/test_release_contracts.py",  # imports private calibration and replay tools
     "tests/test_evidence_count_report.py",
     "tests/test_evidence_inventory.py",
     "tests/test_v130_readiness.py",

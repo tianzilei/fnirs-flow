@@ -87,7 +87,7 @@
       "ports": [
         {"name": "hb_data", "direction": "in", "schema": "HaemoglobinData", "required": true},
         {"name": "design_matrix", "direction": "in", "schema": "DesignMatrix", "required": true},
-        {"name": "glm_result", "direction": "out", "schema": "GLMResult", "required": true}
+        {"name": "glm_results", "direction": "out", "schema": "GLMResults", "required": true}
       ],
       "status": "configured", "execution_trust_level": "builtin_managed",
       "backend_binding": {"backend_id": "mne_nirs", "operation": "first_level_glm"}
@@ -96,7 +96,7 @@
       "id": "estimate_contrast", "type": "estimate_contrast", "atom_type": "estimate_contrast", "operation": "estimate_contrast", "category": "analysis",
       "position": {"x": 1280, "y": 40}, "config": {"contrasts": [{"name": "tapping_minus_rest", "weights": [1, -1]}]},
       "ports": [
-        {"name": "glm_result", "direction": "in", "schema": "GLMResult", "required": true},
+        {"name": "glm_results", "direction": "in", "schema": "GLMResults", "required": true},
         {"name": "contrast_result", "direction": "out", "schema": "ContrastResult", "required": true}
       ],
       "status": "configured", "execution_trust_level": "builtin_managed",
@@ -133,7 +133,7 @@
     {"id": "e07", "source": "beer_lambert_law", "target": "design_matrix", "source_handle": "hb_data", "target_handle": "hb_data"},
     {"id": "e08", "source": "beer_lambert_law", "target": "first_level_glm", "source_handle": "hb_data", "target_handle": "hb_data"},
     {"id": "e09", "source": "design_matrix", "target": "first_level_glm", "source_handle": "design_matrix", "target_handle": "design_matrix"},
-    {"id": "e10", "source": "first_level_glm", "target": "estimate_contrast", "source_handle": "glm_result", "target_handle": "glm_result"},
+    {"id": "e10", "source": "first_level_glm", "target": "estimate_contrast", "source_handle": "glm_results", "target_handle": "glm_results"},
     {"id": "e11", "source": "estimate_contrast", "target": "channel_output", "source_handle": "contrast_result", "target_handle": "contrast_result"},
     {"id": "e12", "source": "channel_output", "target": "roi_output", "source_handle": "channel_results", "target_handle": "channel_results"}
   ],

@@ -6,11 +6,12 @@ import json
 
 from fnirs_flow.execution.models import ExecutionRequest
 from fnirs_flow.execution.orchestrator_impl import ExecutionService
+from tests.package_inputs import write_package_inputs
 
 
 def _write_compiled_project(tmp_path, dag, runs):
     compiled = tmp_path / "compiled"
-    compiled.mkdir(parents=True, exist_ok=True)
+    write_package_inputs(compiled)
     (compiled / "plan.json").write_text("{}", encoding="utf-8")
     (compiled / "execution_dag.json").write_text(json.dumps(dag), encoding="utf-8")
     (compiled / "data_manifest.json").write_text(
@@ -51,6 +52,13 @@ def test_project_package_export_executes_once_for_multiple_runs(tmp_path):
     assert [atom.status for atom in project_runs[0].atom_results] == ["completed"]
     packages = list((tmp_path / "export").glob("*_package.fnirsflow.zip"))
     assert len(packages) == 1
+    import zipfile
+
+    report = tmp_path / "derivatives/reports/methods.txt"
+    assert str(report) in result.reports
+    assert "3 were skipped" in report.read_text(encoding="utf-8")
+    with zipfile.ZipFile(packages[0]) as archive:
+        assert archive.read("derivatives/reports/methods.txt") == report.read_bytes()
     assert any(artifact["type"] == "PackageArchive" for artifact in result.artifacts)
     manifest = json.loads((tmp_path / "logs" / "artifact_manifest.json").read_text(encoding="utf-8"))
     assert any(item["artifact_type"] == "PackageArchive" for item in manifest["artifacts"])

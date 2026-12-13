@@ -16,6 +16,7 @@ from fnirs_flow.exporters.reports import (
     generate_run_report,
     generate_validation_report,
 )
+from tests.package_inputs import write_package_inputs
 
 
 class TestReports:
@@ -67,7 +68,7 @@ class TestReports:
 class TestPackageExportImport:
     def _setup_output_dir(self, tmp_path):
         outdir = tmp_path / "output"
-        outdir.mkdir()
+        write_package_inputs(outdir)
         (outdir / "plan.json").write_text('{"flow_id": "test"}')
         (outdir / "execution_dag.json").write_text('{"nodes": []}')
         (outdir / "adapter_manifest.json").write_text("{}")
@@ -100,6 +101,7 @@ class TestPackageExportImport:
 
     def test_package_copies_and_quarantines_local_atom_definition(self, tmp_path):
         outdir = tmp_path / "local-atom-output"
+        write_package_inputs(outdir)
         atom_dir = outdir / "method_atoms"
         atom_dir.mkdir(parents=True)
         definition = {"template_id": "local_known_op", "operation": "optical_density"}
@@ -309,7 +311,7 @@ class TestPackageExportImport:
 
     def test_reproducibility_package_prefers_runtime_manifest_and_results(self, tmp_path):
         outdir = tmp_path / "output"
-        (outdir / "compiled").mkdir(parents=True)
+        write_package_inputs(outdir / "compiled")
         (outdir / "logs").mkdir()
         (outdir / "derivatives" / "channel").mkdir(parents=True)
         (outdir / "compiled" / "plan.json").write_text("{}", encoding="utf-8")
@@ -332,7 +334,7 @@ class TestPackageExportImport:
 
     def test_reproducibility_package_includes_group_metadata_artifacts(self, tmp_path):
         outdir = tmp_path / "output"
-        (outdir / "compiled").mkdir(parents=True)
+        write_package_inputs(outdir / "compiled")
         (outdir / "logs").mkdir()
         group_dir = outdir / "derivatives" / "group"
         group_dir.mkdir(parents=True)

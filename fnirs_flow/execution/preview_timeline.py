@@ -224,7 +224,7 @@ class PreviewTimelineCapture:
         return artifact
 
 
-def _sample_trace(values: np.ndarray, start: int) -> list[PreviewPoint]:
+def sample_trace(values: np.ndarray, start: int) -> list[PreviewPoint]:
     finite = np.isfinite(values)
     indices = np.flatnonzero(finite)
     if len(indices) > _POINT_LIMIT:
@@ -237,7 +237,7 @@ def _sample_trace(values: np.ndarray, start: int) -> list[PreviewPoint]:
             if available.size:
                 valid = block[available]
                 chosen.update((left + int(available[valid.argmin()]), left + int(available[valid.argmax()])))
-        indices = np.asarray(sorted(chosen))
+        indices = np.asarray(sorted(chosen), dtype=np.intp)
     points: list[PreviewPoint] = []
     previous: int | None = None
     for index in indices.tolist():
@@ -265,7 +265,7 @@ def read_preview_timeline(artifact: Path, start_s: float, end_s: float | None, o
         signal = np.load(artifact.parent / _SIGNAL_FILE, mmap_mode="r", allow_pickle=False)
         left = max(0, floor(start_s * metadata.sfreq) - 1)
         right = min(metadata.n_samples, ceil(end_s * metadata.sfreq) + 1)
-        hbo, hbr = (_sample_trace(series[left:right], left) for series in signal)
+        hbo, hbr = (sample_trace(series[left:right], left) for series in signal)
     page = PreviewTimelinePage(
         metadata=metadata, start_s=start_s, end_s=end_s, hbo=hbo, hbr=hbr,
         items=[PreviewTimelineItem.model_validate_json(row[0]) for row in rows[:_PAGE_SIZE]],

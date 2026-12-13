@@ -1,3 +1,4 @@
+import { countLabel } from '../../utils/wording';
 import { useEffect, useId, useRef, useState } from 'react';
 import { formatApiError, getTaskPreviewTimeline } from '../../api/client';
 import type { PreviewPoint, PreviewTimelineItem, PreviewTimelinePage } from '../../api/generated';
@@ -229,7 +230,7 @@ export function GuidedPreviewTimeline({ projectId, attemptId, recordId }: {
         <p className="preview-timeline-meta">
           {page.metadata.channel ? `${page.metadata.channel} · GLM input · ${page.metadata.signal_unit}` : 'Representative HbO/HbR pair unavailable'}
           {' · '}Representative-pair QC {page.metadata.qc.representative_status}
-          {page.metadata.qc.glm_excluded_channels > 0 && ` · ${page.metadata.qc.glm_excluded_channels} channels excluded from GLM`}
+          {page.metadata.qc.glm_excluded_channels > 0 && ` · ${countLabel(page.metadata.qc.glm_excluded_channels, 'channel')} excluded from GLM`}
         </p>
         <TimelineChart page={page} selected={selected} onSelect={setSelection} />
         <ul className="preview-timeline-legend" aria-label="Timeline legend">

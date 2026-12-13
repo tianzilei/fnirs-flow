@@ -85,7 +85,22 @@ def roi_or_laterality(call: ScientificInputs) -> Any:
 
 def correlate(call: ScientificInputs) -> Any:
     raw = call.observations
-    return np.corrcoef(varying_signals(_array(raw)))
+    from fnirs_flow.execution.network_inference_extensions import distinct_labels
+
+    signals = varying_signals(_array(raw))
+    matrix = np.corrcoef(signals)
+    if isinstance(raw, dict) and "parcels" in raw:
+        labels, kind = raw["parcels"], raw["chromophore"]
+    elif hasattr(raw, "ch_names"):
+        labels = raw.ch_names
+        types = set(raw.get_channel_types()) if hasattr(raw, "get_channel_types") else set()
+        kind = next(iter(types)) if types in ({"hbo"}, {"hbr"}) else None
+    else:
+        return matrix
+    result = {"connectivity_matrix": matrix, "node_names": distinct_labels(labels, len(signals))}
+    if kind:
+        result["chromophore"] = kind
+    return result
 
 
 def phase_locking_value(call: ScientificInputs) -> Any:
@@ -175,9 +190,21 @@ def graph_metrics(call: ScientificInputs) -> Any:
     edges = np.where(np.abs(matrix) >= threshold, matrix, 0.0)
     np.fill_diagonal(edges, 0)
     graph = nx.from_numpy_array(edges)
+    # Normalize signed weights by the largest absolute edge. NetworkX
+    # divides by the algebraic maximum, which can be tiny or negative.
+    scale = float(np.max(np.abs(edges)))
+    if scale and np.any(edges < 0):
+        roots = np.cbrt(edges / scale)
+        triangle_sums = np.einsum("ij,ji->i", np.dot(roots, roots), roots)
+        clustering = {i: float(triangle_sums[i] / (d * (d - 1))) if d >= 2 else 0.0
+                      for i, d in graph.degree()}
+    else:
+        clustering = nx.clustering(graph, weight="weight")
     return {
+        "threshold": threshold,
+        "weight_normalization": "max_abs",
         "degree": dict(graph.degree()),
-        "clustering": nx.clustering(graph, weight="weight"),
+        "clustering": clustering,
         "density": float(nx.density(graph)),
         "n_nodes": graph.number_of_nodes(),
         "n_edges": graph.number_of_edges(),

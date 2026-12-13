@@ -147,9 +147,9 @@ def _map_bandpass_params(homer3_params: dict[str, Any]) -> tuple[dict[str, Any],
         consumed.add("hpf")
     # Detect notch filter (lpf=-1, hpf=-1)
     if homer3_params.get("lpf") == -1 and homer3_params.get("hpf") == -1:
-        params["method"] = "notch"
+        params = {"filter_type": "notch"}
     else:
-        params["method"] = "bandpass"
+        params["filter_type"] = "bandpass"
     return params, consumed
 
 
@@ -202,15 +202,14 @@ def _map_cbsi_params(homer3_params: dict[str, Any]) -> tuple[dict[str, Any], set
 def _map_bll_params(homer3_params: dict[str, Any]) -> tuple[dict[str, Any], set[str]]:
     """Map Homer3 Beer-Lambert law params.
 
-    Homer3 writes a per-wavelength DPF vector while fnirs-flow stores one
-    partial pathlength factor; the first entry is used for both wavelengths.
+    Retain the wavelength order. Equal entries can use the scalar representation.
     """
     params: dict[str, Any] = {}
     consumed: set[str] = set()
     if "DPF" in homer3_params:
         dpf = homer3_params["DPF"]
         if isinstance(dpf, list) and len(dpf) >= 1:
-            params["ppf"] = dpf[0]
+            params["ppf"] = dpf[0] if all(x == dpf[0] for x in dpf) else list(dpf)
         else:
             params["ppf"] = float(dpf)
         consumed.add("DPF")

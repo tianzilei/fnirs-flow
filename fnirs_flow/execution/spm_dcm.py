@@ -9,10 +9,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
-from scipy.io import loadmat, savemat
+from scipy.io import savemat
 from scipy.sparse import issparse
 
 from fnirs_flow.execution.spm_batch import run_spm_script, trusted_spm_root
+from fnirs_flow.infrastructure.matlab import loadmat
 
 _SCRIPT = """root = getenv('FNIRS_SPM_SOURCE');
 addpath(root);
@@ -34,6 +35,12 @@ end
 loaded = load('model.mat', 'DCM');
 paths = load('paths.mat', 'recording_files');
 DCM = loaded.DCM;
+if exist('dot_priors.mat', 'file')
+    prior = load('dot_priors.mat', 'xyz');
+    for k = 1:numel(DCM.xY)
+        DCM.xY(k).xyz = prior.xyz(k, :)';
+    end
+end
 DCM.Y.P.fname.nirs = paths.recording_files(:);
 DCM.Y.P.fname.pos = fullfile(pwd(), 'probe.mat');
 DCM.Y.P.fname.g = fullfile(pwd(), 'greens.mat');
@@ -96,6 +103,12 @@ def _dense(value):
     return value.toarray() if issparse(value) else np.asarray(value, dtype=float)
 
 
+def _connections(value):
+    # simplify_cells squeezes a dense single-region matrix to a scalar.
+    matrix = _dense(value)
+    return matrix.reshape(1, 1) if matrix.ndim == 0 else matrix
+
+
 def _prepared_model(model):
     if not isinstance(model, dict) or not isinstance(model.get("M"), dict):
         raise ValueError("Supply an SPM DCM with a prepared observation series, model and priors.")
@@ -110,7 +123,17 @@ def _prepared_model(model):
         log_precision_prior, precision_covariance = map(_dense, (settings["hE"], settings["hC"]))
         parameter_covariance = _dense(settings["pC"])
         parameter_count = sum(_dense(value).size for value in settings["pE"].values())
-        connections = _dense(settings["pE"]["A"])
+        connections = _connections(settings["pE"]["A"])
+        if connections.shape == (1, 1):
+            # A single observation or input column is squeezed by simplify_cells.
+            if series.ndim == 1:
+                series = series[:, None]
+            if inputs.ndim == 1:
+                inputs = inputs[:, None]
+            if precision_covariance.ndim == 0:
+                precision_covariance = precision_covariance.reshape(1, 1)
+            if parameter_covariance.ndim == 0:
+                parameter_covariance = parameter_covariance.reshape(1, 1)
         q = np.atleast_1d(observations["Q"])
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         raise ValueError("Prepared SPM DCM is missing its observations, precision components or priors.") from exc
@@ -190,6 +213,8 @@ def read_spm_dcm_result(path, connection_shape):
         name: value.toarray().squeeze() if issparse(value) else np.asarray(value, dtype=float)
         for name, value in posterior.items()
     }
+    if connection_shape == (1, 1):
+        posterior["A"] = _connections(posterior["A"])
     covariance = np.asarray(estimate.get("posterior_covariance"), dtype=float)
     energy = float(estimate.get("free_energy", np.nan))
     parameter_count = sum(value.size for value in posterior.values())
@@ -215,6 +240,29 @@ def read_spm_dcm_result(path, connection_shape):
     if "solver_path" in estimate:
         result["executed_solver_path"] = estimate["solver_path"]
     return result
+
+
+def ordered_dot_priors(regions, priors):
+    """Join by SPM region name, preserving the model's A/B/C order."""
+    entries = [regions] if isinstance(regions, dict) else regions
+    if not isinstance(entries, (list, tuple)) or not entries or not isinstance(priors, dict):
+        raise ValueError("Supply named DOT priors for all DCM regions.")
+    names = [region.get("name") for region in entries if isinstance(region, dict)]
+    if not all(isinstance(label, str) and label.strip() for label in [*names, *priors]):
+        raise ValueError("DOT prior labels must be nonempty region names.")
+    names = [label.strip() for label in names]
+    normalized = {label.strip(): point for label, point in priors.items()}
+    if len(normalized) != len(priors):
+        raise ValueError("DOT prior labels must be distinct.")
+    priors = normalized
+    if (len(names) != len(entries) or len(set(names)) != len(names)
+            or set(names) != set(priors)):
+        raise ValueError("DOT prior labels must exactly match distinct DCM region names.")
+    points = np.asarray([priors[name] for name in names], dtype=float)
+    if (points.shape != (len(names), 3) or not np.isfinite(points).all()
+            or len(np.unique(points, axis=0)) != len(names)):
+        raise ValueError("Expected distinct finite MNI xyz coordinates in mm.")
+    return points
 
 
 def invert_spm_dcm(parameters):
@@ -247,7 +295,7 @@ def invert_spm_dcm(parameters):
             raise ValueError("dcm_model_path must contain a single DCM structure.")
         try:
             options, design = model["options"], model["U"]
-            endogenous = model["a"]
+            endogenous = _connections(model["a"])
             recorded = model["Y"]["P"]
             ordered_names = np.atleast_1d(recorded["fname"]["nirs"]).tolist()
             driving_inputs, driving_connections = (
@@ -263,6 +311,12 @@ def invert_spm_dcm(parameters):
             or not np.isfinite(driving_inputs).all() or not np.isfinite(driving_connections).all()
         ):
             raise ValueError("DCM requires the named model runs and a finite deterministic bilinear driven design.")
+        if "spatial_priors" in parameters:
+            xyz = ordered_dot_priors(model.get("xY"), parameters["spatial_priors"])
+            if np.shape(endogenous) != (len(xyz), len(xyz)):
+                raise ValueError("DOT priors must match the endogenous network size.")
+            savemat(directory / "dot_priors.mat", {"xyz": xyz})
+            fingerprints["ordered_dot_xyz_mm"] = sha256(xyz.astype("<f8").tobytes()).hexdigest()
         run_files, run_hashes = [], []
         for i, name in enumerate(ordered_names, 1):
             path = directory / f"run_{i}.mat"

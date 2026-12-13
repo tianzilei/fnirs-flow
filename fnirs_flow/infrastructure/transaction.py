@@ -254,13 +254,13 @@ class ProjectTransaction:
         )
         self._committed = True
 
-        # 4. Reload in-memory metadata from the new workspace
-        workspace = bundles.workspace_path(self._project_id)
-        metadata_path = workspace / "project.json"
-        if metadata_path.exists():
-            self._store.record_committed_metadata(
-                self._project_id, json.loads(metadata_path.read_text(encoding="utf-8")), int(manifest["revision"]),
-            )
+        # Use the metadata just serialized to staging. The authoritative revision is
+        # already on disk; a failed cache refresh must not invite a duplicate commit.
+        if proj_meta is not None:
+            try:
+                self._store.record_committed_metadata(self._project_id, proj_meta, int(manifest["revision"]))
+            except (OSError, ValueError, KeyError):
+                logger.warning("Committed project metadata refresh failed for %s", self._project_id, exc_info=True)
 
         return cast(dict[str, Any], manifest)
 

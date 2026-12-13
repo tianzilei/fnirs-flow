@@ -140,7 +140,7 @@
       "ports": [
         {"name": "haemoglobin", "direction": "in", "schema": "HaemoglobinData", "required": true},
         {"name": "design_matrix", "direction": "in", "schema": "DesignMatrix", "required": true},
-        {"name": "glm_result", "direction": "out", "schema": "GLMResult", "required": true}
+        {"name": "glm_results", "direction": "out", "schema": "GLMResults", "required": true}
       ],
       "status": "configured"
     },
@@ -162,7 +162,7 @@
         ]
       },
       "ports": [
-        {"name": "glm_result", "direction": "in", "schema": "GLMResult", "required": true},
+        {"name": "glm_results", "direction": "in", "schema": "GLMResults", "required": true},
         {"name": "contrast_result", "direction": "out", "schema": "ContrastResult", "required": true}
       ],
       "status": "configured"
@@ -206,7 +206,7 @@
     {"id": "e-mbll-glm", "source": "beer_lambert_law", "target": "first_level_glm", "source_handle": "hb_data", "target_handle": "haemoglobin"},
     {"id": "e-data-design", "source": "dataset_discovery", "target": "design_matrix", "source_handle": "data_manifest", "target_handle": "data_manifest"},
     {"id": "e-design-glm", "source": "design_matrix", "target": "first_level_glm", "source_handle": "design_matrix", "target_handle": "design_matrix"},
-    {"id": "e-glm-contrast", "source": "first_level_glm", "target": "estimate_contrast", "source_handle": "glm_result", "target_handle": "glm_result"},
+    {"id": "e-glm-contrast", "source": "first_level_glm", "target": "estimate_contrast", "source_handle": "glm_results", "target_handle": "glm_results"},
     {"id": "e-contrast-channel", "source": "estimate_contrast", "target": "channel_output", "source_handle": "contrast_result", "target_handle": "contrast_result"},
     {"id": "e-channel-roi", "source": "channel_output", "target": "roi_output", "source_handle": "channel_results", "target_handle": "channel_results"}
   ],

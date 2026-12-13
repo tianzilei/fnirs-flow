@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 
 from fnirs_flow.analysis.design_models import (
+    ConditionLabelError,
     DesignBundle,
     compile_condition_glm,
     compile_event_order_glm,
@@ -63,7 +64,9 @@ def compile_record_designs(
                     "scope_type": "model",
                     "scope_id": model_id,
                     "status": "fail",
-                    "reason_code": "INSUFFICIENT_EVENTS",
+                    "reason_code": (
+                        "INVALID_CONDITION_LABELS" if isinstance(exc, ConditionLabelError) else "INSUFFICIENT_EVENTS"
+                    ),
                     "message": str(exc),
                     "observed_value": sum(event.event_eligible for event in events),
                     "threshold": "model_contract",

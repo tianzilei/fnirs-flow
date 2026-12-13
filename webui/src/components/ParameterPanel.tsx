@@ -1,4 +1,6 @@
-import { useRef, useState } from 'react';
+import { optionLabel, parameterCopy } from '../features/flow/parameterCopy';
+import { countLabel } from '../utils/wording';
+import { useId, useRef, useState, type ReactNode } from 'react';
 import { ChevronDown, ChevronLeft, Download, FolderOpen, Upload } from 'lucide-react';
 import {
   buildParameterDataJson,
@@ -7,6 +9,7 @@ import {
 } from '../flow/parameterBulkIO';
 import { SelectMenu } from './SelectMenu';
 import { AtomParameterAssistant } from '../features/ai/AtomParameterAssistant';
+import type { AIAcceptedAdvice } from '../api/client';
 
 interface AtomInfo {
   atom_id?: string;
@@ -25,7 +28,9 @@ interface Parameter {
   value: unknown;
   control?: string;
   description?: string;
+  unit?: string;
   placeholder?: string;
+  optional?: boolean;
   advanced?: boolean;
   modified?: boolean;
   source?: string;  // 'template_default' | 'user_override' | 'evidence'
@@ -33,6 +38,8 @@ interface Parameter {
   enum?: unknown[];
   minimum?: number;
   maximum?: number;
+  exclusiveMinimum?: number;
+  step?: number;
   min?: number;
   max?: number;
   range?: [number, number] | { min?: number; max?: number; minimum?: number; maximum?: number };
@@ -54,12 +61,13 @@ interface ParameterPanelProps {
   title: string;
   parameters: Parameter[];
   onChange: (name: string, value: unknown) => void;
-  onBulkChange?: (values: Record<string, unknown>) => void;
+  onBulkChange?: (values: Record<string, unknown>, acceptance?: AIAcceptedAdvice) => void;
   defaultCollapsed?: boolean;
   warnings?: string[];
   atomInfo?: AtomInfo;
   aiProjectId?: string;
   loadProjectFolders?: (parent: string) => Promise<ProjectDataFolder[]>;
+  children?: ReactNode;
 }
 
 type ParameterKind = 'boolean' | 'number' | 'number-list' | 'text';
@@ -115,14 +123,14 @@ function normalizeOptionItem(item: unknown, index: number): NormalizedOption {
       const value = record.value;
       return {
         key: `${index}:${JSON.stringify(value)}`,
-        label: String(record.label ?? value ?? ''),
+        label: record.label == null ? optionLabel(value) : String(record.label),
         value,
       };
     }
   }
   return {
     key: `${index}:${JSON.stringify(item)}`,
-    label: String(item ?? ''),
+    label: optionLabel(item),
     value: item,
   };
 }
@@ -149,6 +157,7 @@ function selectedOptionKey(options: NormalizedOption[], value: unknown): string 
 }
 
 function numberRange(param: Parameter): string {
+  if (param.exclusiveMinimum !== undefined) return `> ${param.exclusiveMinimum}`;
   const range = param.range;
   const min =
     Array.isArray(range) ? range[0] :
@@ -190,7 +199,9 @@ export function ParameterPanel({
   atomInfo,
   aiProjectId,
   loadProjectFolders,
+  children,
 }: ParameterPanelProps) {
+  const panelId = useId();
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
   const [basicCollapsed, setBasicCollapsed] = useState(false);
   const [advancedCollapsed, setAdvancedCollapsed] = useState(defaultCollapsed);
@@ -219,7 +230,7 @@ export function ParameterPanel({
     link.click();
     link.remove();
     URL.revokeObjectURL(url);
-    setBulkStatus(`Exported a JSON template containing ${parameters.length} parameters.`);
+    setBulkStatus(`Exported a JSON template containing ${countLabel(parameters.length, 'parameter')}.`);
   };
 
   const importData = async (file: File | null | undefined) => {
@@ -237,8 +248,8 @@ export function ParameterPanel({
       } else {
         entries.forEach(([name, value]) => onChange(name, value));
       }
-      const ignoredSuffix = result.ignored.length > 0 ? ` Ignored ${result.ignored.length} unknown parameters.` : '';
-      setBulkStatus(`Imported ${entries.length} parameter values.${ignoredSuffix}`);
+      const ignoredSuffix = result.ignored.length > 0 ? ` Ignored ${countLabel(result.ignored.length, 'unknown parameter')}.` : '';
+      setBulkStatus(`Imported ${countLabel(entries.length, 'parameter value')}.${ignoredSuffix}`);
     } catch (error) {
       setBulkStatus(error instanceof Error ? error.message : 'Import failed.');
     }
@@ -251,6 +262,28 @@ export function ParameterPanel({
     const canSelect = kind !== 'boolean' && kind !== 'number-list' && options.length > 0;
     const selectedKey = selectedOptionKey(options, param.value);
     const pathParam = isPathParameter(param);
+    const id = `${panelId}:${encodeURIComponent(param.name)}`;
+    const range = (kind === 'number' || kind === 'number-list') && numberRange(param);
+    const { label, hint } = parameterCopy(param.name, param.description, param.unit);
+    const description = pathParam && !/relative/i.test(hint)
+      ? `${hint} Use a path relative to the project data folder.`.trim() : hint;
+    const error = typeof param.value === 'number' && param.exclusiveMinimum !== undefined
+      && param.value <= param.exclusiveMinimum ? `Enter a value above ${param.exclusiveMinimum}.` : pathError[param.name];
+    const fieldProps = {
+      id,
+      'aria-invalid': error ? true : undefined,
+      'aria-describedby': [
+        description && `${id}:hint`, range && `${id}:range`, error && `${id}:error`,
+      ].filter(Boolean).join(' ') || undefined,
+    };
+    const hintText = param.placeholder || (pathParam ? 'relative/path/inside-project' : undefined);
+    const placeholder = param.optional ? (hintText ? `Optional · ${hintText}` : 'Optional') : hintText;
+    const listInput = param.type.endsWith('-list') || Array.isArray(param.value);
+    const emptyList = param.optional && Array.isArray(param.value) && param.value.length === 0;
+    const selectOptions = options.map((opt) => ({
+      value: opt.key,
+      label: param.optional && (opt.value === '' || opt.value == null) ? 'Optional' : opt.label,
+    }));
 
     const updatePathParam = (value: string) => {
       const cleanValue = normalizeRelativePathInput(value);
@@ -292,51 +325,62 @@ export function ParameterPanel({
 
     return (
       <div key={param.name} className={`param-row ${param.modified ? 'modified' : ''}`}>
-        <label className="param-label">
-          {param.name}
+        <label className="param-label" htmlFor={id}>
+          {label}
+          {label !== param.name && <code className="parameter-key">{param.name}</code>}
           {param.modified && <span className="modified-badge">modified</span>}
-          {param.source && <span className="param-source" title={`Source: ${param.source}`}>source: {param.source}</span>}
+          {param.source && <span className="param-source" title={`Source: ${param.source}`}>Source: {optionLabel(param.source)}</span>}
         </label>
         <div className="param-control">
           <div className="param-input">
             {kind === 'boolean' ? (
               <input
+                {...fieldProps}
                 type="checkbox"
                 checked={param.value === true}
                 onChange={(e) => onChange(param.name, e.target.checked)}
               />
             ) : canSelect ? (
               <SelectMenu
-                aria-label={param.name}
+                {...fieldProps}
+                aria-label={label === param.name ? label : `${label} (${param.name})`}
                 value={selectedKey}
+                placeholder={currentValue || placeholder}
                 onChange={(value) => {
                   const option = options.find((item) => item.key === value);
                   if (option) onChange(param.name, option.value);
                 }}
-                options={[
-                  { value: '', label: currentValue ? `Current: ${currentValue}` : 'Select…', disabled: true },
-                  ...options.map((opt) => ({ value: opt.key, label: opt.label })),
-                ]}
+                options={selectOptions}
               />
             ) : kind === 'number' ? (
               <input
+                {...fieldProps}
                 type="number"
+                min={param.exclusiveMinimum === 0 ? Number.MIN_VALUE : param.minimum}
+                max={param.maximum}
+                step={param.step ?? 'any'}
+                aria-label={param.name}
                 value={typeof param.value === 'number' ? param.value : ''}
+                placeholder={placeholder}
                 onChange={(e) => {
                   const val = parseFloat(e.target.value);
-                  onChange(param.name, Number.isNaN(val) ? 0 : val);
+                  onChange(param.name, Number.isNaN(val) ? null : val);
                 }}
               />
             ) : (
               <div className={pathParam ? 'path-input-row' : undefined}>
                 <input
+                  {...fieldProps}
                   type="text"
-                  value={formatEditableValue(param.value)}
+                  aria-label={param.name}
+                  value={emptyList ? '' : formatEditableValue(param.value)}
                   onChange={(e) => {
                     if (pathParam) updatePathParam(e.target.value);
-                    else onChange(param.name, parseEditableValue(param.value, e.target.value));
+                    else if (param.optional && listInput) {
+                      onChange(param.name, e.target.value ? parseEditableValue([], e.target.value) : []);
+                    } else onChange(param.name, parseEditableValue(param.value, e.target.value));
                   }}
-                  placeholder={param.placeholder || (pathParam ? 'relative/path/inside-project' : undefined)}
+                  placeholder={placeholder}
                 />
                 {pathParam && loadProjectFolders && (
                   <button type="button" className="icon-button" onClick={openFolderPicker} title="Browse project folders">
@@ -346,8 +390,8 @@ export function ParameterPanel({
               </div>
             )}
           </div>
-          {pathParam && !param.description && <span className="param-desc">Project-relative path only. Absolute paths are not allowed.</span>}
-          {pathError[param.name] && <span className="param-error">{pathError[param.name]}</span>}
+          {description && <span className="param-desc" id={`${id}:hint`}>{description}</span>}
+          {error && <span role="alert" className="param-error" id={`${id}:error`}>{error}</span>}
           {pathParam && folderParam === param.name && loadProjectFolders && (
             <div className="param-folder-picker">
               <div className="folder-browser-header">
@@ -365,7 +409,7 @@ export function ParameterPanel({
                   Close
                 </button>
               </div>
-              {folderLoading && <span className="param-desc">Loading folders...</span>}
+              {folderLoading && <span className="param-desc">Loading folders…</span>}
               {!folderLoading && folderEntries.length === 0 && <span className="param-desc">No child folders.</span>}
               <div className="folder-list compact-list">
                 {folderEntries.map((folder) => (
@@ -393,10 +437,7 @@ export function ParameterPanel({
               </button>
             </div>
           )}
-          {(kind === 'number' || kind === 'number-list') && numberRange(param) && (
-            <span className="param-range">Range: {numberRange(param)}</span>
-          )}
-          {param.description && <span className="param-desc">{param.description}</span>}
+          {range && <span className="param-range" id={`${id}:range`}>Range: {range}</span>}
         </div>
       </div>
     );
@@ -429,17 +470,17 @@ export function ParameterPanel({
   const renderBulkParameterIO = () => (
     <section className="bulk-param-panel">
       <div className="bulk-param-summary">
-        <strong>{parameters.length} parameters</strong>
+        <strong>{countLabel(parameters.length, 'parameter')}</strong>
         <span>Export a JSON template, fill in the parameters externally, then import the completed template.</span>
       </div>
       <div className="bulk-param-actions">
         <button type="button" className="ghost-button compact" onClick={exportTemplate}>
           <Download size={14} />
-          <span>Export Template</span>
+          <span>Export parameter template</span>
         </button>
         <button type="button" className="ghost-button compact" onClick={() => bulkFileInputRef.current?.click()}>
           <Upload size={14} />
-          <span>Import Data</span>
+          <span>Import parameter values</span>
         </button>
         <input
           ref={bulkFileInputRef}
@@ -452,7 +493,7 @@ export function ParameterPanel({
           }}
         />
       </div>
-      {modifiedCount > 0 && <span className="bulk-param-note">{modifiedCount} parameters imported or edited manually.</span>}
+      {modifiedCount > 0 && <span className="bulk-param-note">{countLabel(modifiedCount, 'parameter')} imported or edited manually.</span>}
       {bulkStatus && <span className="bulk-param-note">{bulkStatus}</span>}
     </section>
   );
@@ -535,10 +576,11 @@ export function ParameterPanel({
             renderBulkParameterIO()
           ) : (
             <>
-              {renderGroup('Basic Parameters', basicParams, basicCollapsed, setBasicCollapsed)}
-              {renderGroup('Advanced Parameters', advancedParams, advancedCollapsed, setAdvancedCollapsed)}
+              {renderGroup('Basic parameters', basicParams, basicCollapsed, setBasicCollapsed)}
+              {renderGroup('Advanced parameters', advancedParams, advancedCollapsed, setAdvancedCollapsed)}
             </>
           )}
+          {children}
         </div>
       )}
     </div>

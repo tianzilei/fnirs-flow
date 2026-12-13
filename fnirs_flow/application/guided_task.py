@@ -9,7 +9,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from fnirs_flow.application.data_use_cases import load_data_manifest
 from fnirs_flow.application.errors import ProjectRevisionConflictError
@@ -22,6 +22,8 @@ from fnirs_flow.application.guided_writes import (
 )
 from fnirs_flow.application.models import ExecutionPreviewReceipt
 from fnirs_flow.application.project_flow import get_import_metadata
+from fnirs_flow.domain.project_flow import GUIDED_TASK_KEY as _GUIDE
+from fnirs_flow.domain.project_flow import guided_task_metadata
 from fnirs_flow.execution.engine import RunContext
 from fnirs_flow.execution.models import ExecutionRequest
 from fnirs_flow.execution.plan_loader import resolve_runs
@@ -40,12 +42,12 @@ from fnirs_flow.infrastructure.project_store import ProjectStore
 from fnirs_flow.infrastructure.transaction import ProjectTransaction
 from fnirs_flow.registry.node_library import MethodAtomTemplate
 
-_GUIDE = "guided_task"
 _SIGNAL_EDGE = "e-mbll-glm"
-_GUIDED_DATASETS = {"example": "bids-nirs-tapping", "own": "project-local-data"}
+GUIDED_DATASETS = {"example": "bids-nirs-tapping", "own": "project-local-data"}
 
 
 class GuidedTaskStart(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     mode: Literal["example", "own"]
     revision: int = Field(ge=0)
 
@@ -157,6 +159,10 @@ def _read_flow(store: ProjectStore, project_id: str) -> FlowGraph:
     return load_canonical_flow(store.get_flow(project_id) or {})
 
 
+def has_guided_task(flow: dict[str, Any] | None) -> bool:
+    return guided_task_metadata(flow) is not None
+
+
 def _save_flow(store: ProjectStore, project_id: str, flow: FlowGraph) -> None:
     store.update_flow(project_id, flow.model_dump(mode="json", by_alias=True, exclude_none=True))
 
@@ -184,7 +190,7 @@ def start_guided_task(store: ProjectStore, project_id: str, request: GuidedTaskS
             atom.template_snapshot = template.model_dump(mode="json", by_alias=True, exclude_none=True)
         flow.metadata.checklist[_GUIDE] = {"mode": request.mode, "version": 1}
         atoms = _guided_atoms(flow)
-        atoms["dataset_discovery"].config["dataset_id"] = _GUIDED_DATASETS[request.mode]
+        atoms["dataset_discovery"].config["dataset_id"] = GUIDED_DATASETS[request.mode]
         if request.mode == "own":
             flow.study_design = {"type": "task"}
             design = atoms["design_matrix"].config
@@ -332,13 +338,13 @@ def _read_guided_task_state(
     settings = flow.metadata.checklist.get(_GUIDE) or {}
     mode = settings.get("mode") if isinstance(settings, dict) else None
     task_path = f"/api/projects/{project_id}/guided-task"
-    if mode not in _GUIDED_DATASETS or settings.get("version") != 1:
+    if mode not in GUIDED_DATASETS or settings.get("version") != 1:
         state = GuidedTaskStatus(active=False, revision=project.revision)
         if not flow.flow_atoms and not get_import_metadata(store, project_id).get("read_only"):
             state.next_request = guided_start_request(project_id, project.revision)
         return state, flow, None, []
     _guided_atoms(flow)
-    dataset_id = _GUIDED_DATASETS[mode]
+    dataset_id = GUIDED_DATASETS[mode]
     root, records = resolve_guided_records(store, project_id, dataset_id)
     choice = settings.get("selection")
     state = GuidedTaskStatus(

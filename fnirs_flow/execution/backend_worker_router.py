@@ -125,6 +125,7 @@ class BackendWorker:
         self.check_cancelled = check_cancelled
         self.records: list[ArtifactRecord] = []
         self.versions: dict[str, str] = {}
+        self.method_settings: dict[str, Any] = {}
         self.warnings: list[str] = []
         self._values: dict[int, WorkerValue] = {}
         self._sequence = 0
@@ -198,6 +199,7 @@ class BackendWorker:
             self.records.append(record.model_copy(update={"artifact_id": f"{self.backend_id}-{record.artifact_id}"}))
         self.warnings = response["warnings"]
         self.versions = response.get("versions", {})
+        self.method_settings = response.get("method_settings", {})
         if cache is not None:
             cache.status = response.get("cache", {}).get("status", "bypass")
             cache.key = response.get("cache", {}).get("key", "")

@@ -142,9 +142,9 @@ def _parse_bandpass_r(r_params: str) -> dict[str, Any]:
         params["l_freq"] = hpf
     # Detect notch
     if lpf == -1 and hpf == -1:
-        params["method"] = "notch"
+        params = {"filter_type": "notch"}
     else:
-        params["method"] = "bandpass"
+        params["filter_type"] = "bandpass"
     return params
 
 
@@ -197,7 +197,7 @@ def _parse_bll_r(r_params: str) -> dict[str, Any]:
     if dpf_match:
         vals = [float(v.strip()) for v in dpf_match.group(1).split(",")]
         if vals:
-            params["ppf"] = vals[0]
+            params["ppf"] = vals[0] if all(x == vals[0] for x in vals) else vals
     return params
 
 

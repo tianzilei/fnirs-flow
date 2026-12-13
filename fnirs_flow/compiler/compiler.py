@@ -27,9 +27,17 @@ from fnirs_flow.dependencies.resolver import resolve_dependencies
 from fnirs_flow.execution.operations import create_default_registry
 from fnirs_flow.flow.data_export_contract import export_type
 from fnirs_flow.flow.empty_markers import normalize_empty_markers
+from fnirs_flow.flow.migrations.legacy_glm import resolve_legacy_glm_ports
 from fnirs_flow.flow.models import FlowGraph
-from fnirs_flow.flow.operation_parameters import LEGACY_MNE_OLS_SOURCE, canonical_operation, resolve_builtin_parameters
+from fnirs_flow.flow.operation_parameters import (
+    LEGACY_MNE_OLS_SOURCE,
+    canonical_operation,
+    resolve_builtin_parameters,
+    resolve_operation,
+)
+from fnirs_flow.flow.port_schemas import resolve_passthrough_schemas
 from fnirs_flow.flow.serialization import load_canonical_flow
+from fnirs_flow.infrastructure.canonical_json import canonical_json_sha256
 from fnirs_flow.infrastructure.filesystem import remove_macos_metadata_paths
 from fnirs_flow.validation.api import validate_flow
 
@@ -57,11 +65,13 @@ class CompileResult:
         plan: dict[str, Any],
         execution_dag: ExecutionDag,
         outdir: Path,
+        flow_hash: str,
     ):
         self.flow_graph = flow_graph
         self.plan = plan
         self.execution_dag = execution_dag
         self.outdir = outdir
+        self.flow_hash = flow_hash
 
 
 def _plan_atom_record(node: DagNode) -> dict[str, Any]:
@@ -199,6 +209,7 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
     flow_dict = normalize_empty_markers(flow_dict)
 
     flow = load_canonical_flow(flow_dict)
+    input_flow = flow.model_dump(mode="json", exclude_none=True)
     if any(node.template_id and not node.template_snapshot for node in flow.flow_atoms):
         from fnirs_flow.registry.atom_templates import create_method_atom_library
 
@@ -257,6 +268,7 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
     if report.has_fatal_risks:
         raise ValueError(f"Flow has fatal risks: {[r.message for r in report.risks if r.severity == 'fatal']}")
 
+    flow, _ = resolve_legacy_glm_ports(resolve_passthrough_schemas(flow))
     # Build execution DAG (will raise ValueError if cycles exist)
     layers = _topological_layers(flow)
     node_map = {n.id: n for n in flow.flow_atoms}
@@ -285,18 +297,18 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
                 backend_operation = node.backend_binding.operation
                 backend_version_spec = node.backend_binding.version_spec
                 dependency_profile_id = node.backend_binding.dependency_profile_id
-                required_capabilities = list(node.backend_binding.required_capabilities)
+                required_capabilities = sorted(node.backend_binding.required_capabilities)
 
             # MethodAtom-level dependency declarations
             if node.dependency_profile_id:
                 dependency_profile_id = node.dependency_profile_id
             if node.required_capabilities:
-                required_capabilities = list(node.required_capabilities)
+                required_capabilities = sorted(node.required_capabilities)
             dependency_optional = node.dependency_optional
 
             # MethodAtom-first: populate atom fields
             atom_type = node.atom_type
-            operation = str(node.operation or node.config.get("operation", atom_type))
+            operation = resolve_operation(node.operation, node.config, atom_type)
             canonical = canonical_operation(operation)
             execution_scope = node.execution_scope
             if "execution_scope" in node.config:
@@ -450,8 +462,11 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
     execution_dag = ExecutionDag(
         flow_id=flow.flow_id,
         atoms=dag_nodes,
-        edges=[{"source": e.source, "target": e.target,
-                "source_handle": e.source_handle, "target_handle": e.target_handle} for e in flow.edges],
+        edges=[{
+            "id": edge.id, "source": edge.source, "target": edge.target,
+            "source_handle": edge.source_handle, "target_handle": edge.target_handle,
+            **({"adapter_id": edge.adapter_id} if edge.adapter_id else {}),
+        } for edge in flow.edges],
         execution_layers=layers,
     )
 
@@ -513,7 +528,7 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
 
     # Write outputs to compiled/ subdirectory
     (compiled_dir / "flow.json").write_text(
-        json.dumps(flow.model_dump(mode="json", exclude_none=True), indent=2),
+        json.dumps(input_flow, indent=2),
         encoding="utf-8",
     )
     (compiled_dir / "plan.json").write_text(json.dumps(plan, indent=2), encoding="utf-8")
@@ -529,10 +544,15 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
             "confirmed_by": ai_generation.confirmed_by,
             "confirmed_at": ai_generation.confirmed_at,
         }
+        if ai_generation.confirmed_flow_sha256 is not None:
+            confirmation_record["confirmed_flow_sha256"] = ai_generation.confirmed_flow_sha256
         (compiled_dir / "parameter_confirmation_record.json").write_text(
             json.dumps(confirmation_record, indent=2),
             encoding="utf-8",
         )
+
+    else:
+        (compiled_dir / "parameter_confirmation_record.json").unlink(missing_ok=True)
 
     # Persist the read-only dependency resolution above.
     (compiled_dir / "dependency_plan.json").write_text(
@@ -546,7 +566,8 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
     write_risk_register(report.risks, compiled_dir)
     write_reporting_checklist(compiled_dir)
     write_artifact_manifest([], compiled_dir)
-    write_reproducibility_manifest(compiled_dir)
+    flow_hash = canonical_json_sha256(input_flow)
+    write_reproducibility_manifest(compiled_dir, flow_hash=flow_hash)
     remove_macos_metadata_paths(compiled_dir)
 
     return CompileResult(
@@ -554,4 +575,5 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
         plan=plan,
         execution_dag=execution_dag,
         outdir=compiled_dir,
+        flow_hash=flow_hash,
     )

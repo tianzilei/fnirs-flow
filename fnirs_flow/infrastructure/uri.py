@@ -8,6 +8,8 @@ from pathlib import Path, PurePosixPath
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlsplit
 
+from fnirs_flow.infrastructure.concurrency import get_lock_registry
+
 _SUPPORTED_SCHEMES = {"project", "external-data"}
 _DATASET_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _WINDOWS_DRIVE_PATTERN = re.compile(r"^[A-Za-z]:($|/)")
@@ -125,12 +127,18 @@ class URIBindingStore:
         self._bindings: dict[str, str] = {}
         self._load()
 
-    def _load(self) -> None:
+    def _load(self, *, strict: bool = False) -> None:
         try:
             data = json.loads(self._bindings_file.read_text(encoding="utf-8"))
+            if strict and (not isinstance(data, dict) or not isinstance(data.get("bindings"), dict)):
+                raise ValueError("Invalid URI bindings file")
             bindings = data.get("bindings", {}) if isinstance(data, dict) else {}
             self._bindings = {str(k): str(v) for k, v in bindings.items()} if isinstance(bindings, dict) else {}
-        except (FileNotFoundError, json.JSONDecodeError, OSError):
+        except FileNotFoundError:
+            self._bindings = {}
+        except (json.JSONDecodeError, OSError):
+            if strict:
+                raise
             self._bindings = {}
 
     def _save(self) -> None:
@@ -144,13 +152,29 @@ class URIBindingStore:
             finally:
                 temporary.unlink(missing_ok=True)
 
-    def bind(self, dataset_id: str, local_path: Path) -> None:
-        self._bindings[_validate_dataset_id(dataset_id)] = str(local_path.resolve())
-        self._save()
+    def _update(self, changes: dict[str, str | None]) -> None:
+        # Multiple stores may have read different snapshots before entering this section.
+        locks = get_lock_registry(self._project_dir / ".locks")
+        with locks.write_lock("uri-bindings", "update_bindings"):
+            self._load(strict=True)
+            previous = self._bindings.copy()
+            try:
+                for key, value in changes.items():
+                    if value is None:
+                        self._bindings.pop(key, None)
+                    else:
+                        self._bindings[key] = value
+                self._save()
+            except Exception:
+                self._bindings = previous
+                raise
+
+    def bind(self, dataset_id: str, local_path: Path, *aliases: str) -> None:
+        resolved = str(local_path.resolve())
+        self._update({_validate_dataset_id(key): resolved for key in (dataset_id, *aliases)})
 
     def unbind(self, dataset_id: str) -> None:
-        self._bindings.pop(_validate_dataset_id(dataset_id), None)
-        self._save()
+        self._update({_validate_dataset_id(dataset_id): None})
 
     def has_binding(self, dataset_id: str) -> bool:
         return _validate_dataset_id(dataset_id) in self._bindings

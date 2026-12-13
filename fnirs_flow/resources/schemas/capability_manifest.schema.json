@@ -29,6 +29,10 @@
       "type": "array",
       "items": { "type": "string" },
       "description": "Required Python packages"
+    },
+    "checksum": {
+      "type": "string",
+      "description": "SHA256 of the executable code"
     }
   }
 }

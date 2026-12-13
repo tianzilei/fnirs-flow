@@ -38,6 +38,7 @@ from fnirs_flow.cli_commands import (
     cmd_verify_package,
     cmd_webui,
 )
+from fnirs_flow.exporters.package_policy import EXPORT_PROFILE, LEGACY_EXPORT_PROFILES
 
 
 def _positive_package_mb(value: str) -> float:
@@ -134,6 +135,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Local WebUI server origin. Defaults to FNIRS_TASK_API_URL or http://127.0.0.1:8000.",
     )
     p_task.add_argument("--project-id", help="Existing project ID for a project-scoped action")
+    p_task.add_argument("--audience", choices=("model", "host"), default="model",
+                        help="Catalog audience for 'task actions'. The host catalog requires an operator credential.")
+    p_task.add_argument(
+        "--approval", type=Path, metavar="FILE",
+        help="Confirm the current Task GLM plan with a signed approval file instead of --input.",
+    )
     p_task.add_argument("--creation-key", help="Reuse a creation key with create_project or recover_project_creation")
     p_task.add_argument("--name", help="Project name for create_project")
     p_task.add_argument("--data-root", help="Local dataset root for create_project")
@@ -178,9 +185,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_export.add_argument("--outdir", required=True, help="Output directory for package")
     p_export.add_argument(
         "--profile",
-        default="reproducibility_package",
-        choices=["reproducibility_package", "submission_package", "reviewer_package"],
-        help="Package profile (default: reproducibility_package)",
+        default=EXPORT_PROFILE,
+        help=argparse.SUPPRESS,
     )
     p_export.add_argument(
         "--max-size-mb", type=_positive_package_mb, metavar="FLOAT",
@@ -201,7 +207,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_verify.add_argument(
         "--profile",
         default=None,
-        choices=["reproducibility_package", "submission_package", "reviewer_package"],
+        choices=[EXPORT_PROFILE, *LEGACY_EXPORT_PROFILES],
         help="Expected package profile (optional)",
     )
     p_verify.add_argument("--allow-large-package", action="store_true", help="Honor larger limits in a trusted archive")
@@ -373,7 +379,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_draft.add_argument("--name", default="", help="Study name")
     p_draft.add_argument("--format", default="snirf", help="Data format (default: snirf)")
     p_draft.add_argument("--conditions", default="", help="Comma-separated experimental conditions")
-    p_draft.add_argument("--model", default="template_based", help="Model identifier")
+    p_draft.add_argument("--model", default="template_based", help="Legacy option. This command uses a local template.")
     p_draft.add_argument("--output", "-o", default="", help="Output file path (default: stdout)")
     p_draft.set_defaults(func=cmd_generate_draft)
 

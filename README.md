@@ -30,7 +30,7 @@ that environment. Mixed Cedalion and MNE-NIRS Flows require separate
 environments, and edges that cross backends require portable values such as
 files or numeric arrays.
 
-**v1.3.1** | Python 3.10+
+**v1.3.3** | Python 3.10+
 
 See the [changelog](CHANGELOG.md) for release changes and migration notes.
 
@@ -114,6 +114,24 @@ current-schema Flow. The default is OLS. AR(1) uses Prais–Winsten fitting and
 exports channel contrast standard errors, t statistics, p values, and residual
 degrees of freedom. See the [MNE noise model contract](docs/specs/fnirs_flow_public_api.md#mne-task-glm-noise-model).
 
+### Analysis methods and references
+
+Each run writes a UTF-8 plain-text report to `derivatives/reports/methods.txt`.
+The vendor-processed Hb workflow writes `derivatives/processed_hb_first_level/methods.txt`.
+The report describes the procedures, records parameter values and lists references
+for the methods used. Check execution notes for skipped steps and partial runs.
+
+On the WebUI export page, select a run and open **Methods and references** to
+read the report, copy the text or download the TXT file. The ZIP includes the
+same report. Partial runs with saved results offer the TXT separately. Selecting
+the current compiled plan gives a prospective description in `methods.txt`.
+Historical runs without a saved report have no run-specific preview.
+
+Execution summaries record the publication status, the report checksum and a
+digest of the compiled inputs. If the plan changes, run it again before exporting
+the new results. A failed report write leaves the analysis tables available and
+records the failure in the execution summary or the processed Hb analysis manifest.
+
 ### Start the WebUI
 
 Source development requires Node.js 22.12 or later. Install the locked
@@ -133,7 +151,7 @@ python cli.py webui --dev
 
 # Option 3: start frontend and backend separately
 python -m uvicorn fnirs_flow.api.app:app --reload   # Backend :8000
-npm --prefix webui run dev                          # Frontend :5173
+npm --prefix webui run dev                          # Frontend :3000
 ```
 
 **CLI parameters**:
@@ -147,21 +165,34 @@ npm --prefix webui run dev                          # Frontend :5173
 ## Guided task analysis
 
 Use **Analyze my data** in the local WebUI for a standard BIDS-NIRS task
-dataset with SNIRF recordings and matching `events.tsv` files. **Run the
+dataset with SNIRF recordings and matching `events.tsv` files. **Set up the
 example** uses the [public finger-tapping dataset](https://doi.org/10.5281/zenodo.5529797).
 Download and extract the dataset, then select its root as the project data
 folder. The guided path uses the MNE-NIRS environment.
 
+Before launching the WebUI, include the dataset root or its parent in
+`FNIRS_ALLOWED_PATH_ROOTS`. **Operator Signature** records a typed name and
+the server time. Anyone with access to these actions, including a script or
+AI tool, can supply a name. The server does not verify the signer's identity.
+
+AI may sign and carry out the analysis on your behalf. At export, review the
+selected run and its contents yourself and confirm the export. Whoever
+publishes or uploads the material remains responsible for its contents,
+even if AI signed. See [final export review](docs/specs/fnirs_flow_harness.md#ai-operation-and-final-review).
+
 Find recordings, choose the contrast and short-channel regression, then
 select **Save and check task**. Review the effective model and recording scope,
-enter the approving researcher's name, and select **Confirm analysis plan**.
+type your name in **Operator Signature**, and select **Sign & Confirm**.
 **Run recording preview** produces first-level results for one recording.
-After reviewing it, select **Run confirmed analysis** to run the approved
-batch. **Export formal run package** saves a verified package tied to that
-run. **Open expert Flow** shows the saved configuration and its MethodAtoms.
+After reviewing it, select **Run full analysis** to run the approved
+batch. **Export full analysis package** opens the same final review as
+**Create ZIP** for that run. **Open expert Flow** shows the saved
+configuration and its MethodAtoms.
 
 With the local WebUI server running, `python cli.py task actions` lists the
-same actions available to API clients. Run an action with its JSON arguments
+model actions, including plan confirmation and archiving. The additional
+`create_project` action in `task actions --audience host` still requires the
+configured operator credential. Run an action with its JSON arguments
 from a file or standard input. For a project started in WebUI, use its project
 ID and the formal run's ID to export the same verified package.
 
@@ -169,11 +200,22 @@ ID and the formal run's ID to export the same verified package.
 printf '%s\n' '{"run_id":"RUN_ID"}' | python cli.py task export_formal --project-id PROJECT_ID --input -
 ```
 
-To free space in a long-running project, select a completed run in **Export
-Package** and choose **Archive run evidence**, or invoke the matching action.
+In **Export Package**, select a completed run and inspect **Files to export**.
+**Create ZIP** opens **Review ZIP contents**. Check the run ID and file list.
+For a new local archive, enter a name in **Operator Signature**. Select
+**Confirm & Create ZIP** to create and verify the download, then automatically
+archive that run locally. Cancel to leave the run and any previous ZIP unchanged.
+If local archiving fails, download the verified ZIP and retry from **Create ZIP**.
+
+Execution History keeps the run available and shows the plan and archive
+signatures separately. Exporting an archived run again preserves its original
+archive and signature. Exporting only the current plan leaves all runs in place.
+
+For automation, the direct `export_formal` and `archive_formal` commands
+remain separate. To archive a run explicitly after a direct export, use
 
 ```bash
-printf '%s\n' '{"attempt_id":"RUN_ID"}' | python cli.py task archive_formal --project-id PROJECT_ID --input -
+printf '%s\n' '{"attempt_id":"RUN_ID","archived_by":"Researcher"}' | python cli.py task archive_formal --project-id PROJECT_ID --input -
 ```
 
 Keep the returned archive file with the project when moving it to another
@@ -186,8 +228,7 @@ JSON. Keep an idempotency key when submitting a preview or formal run so
 `recover_submission` can look up the same attempt after a lost response.
 
 Set `FNIRS_GUIDED_TASK=0` when launching the server to disable the guided
-entry points. Existing projects and their formal run interfaces remain
-available.
+entry points. Existing run evidence remains available for viewing and export.
 
 ---
 
@@ -214,21 +255,35 @@ available.
 | `migrate-legacy-bundle` | Migrate an editable schema 1.0 project bundle | `python cli.py migrate-legacy-bundle PROJECT_ID --store-dir PROJECT_STORE` |
 | `processed-hb-acceptance` | Write processed-Hb release-acceptance evidence | `python cli.py processed-hb-acceptance outputs/processed --output outputs/processed/acceptance.json` |
 
+Editable `.fnirsflow` projects and their retained revisions contain the complete
+imported participant table. Keep them with the study data. For sharing, export
+a `.fnirsflow.zip` package, which excludes the original table and its preview.
+Review the derived analysis tables and participant identifiers before sharing.
+
 ### Vendor-Processed Hb Branch
 
 The Flow-integrated route is available for compiled
 projects, package reruns, URI binding, and WebUI/API orchestration.
-`vendor_processed_hb` is a data branch, not one MethodAtom. Its example flow is
-composed from eight generic MethodAtoms for manifest discovery, signal reading,
-event ingestion, time regularization, design compilation, first-level fitting,
-contrast estimation, and derivative writing.
+The `vendor_processed_hb` branch requires eight connected MethodAtoms for
+manifest discovery, signal reading, event ingestion, time regularization,
+design compilation, first-level fitting, contrast estimation, and derivative
+writing. The bundled example also declares ten optional window, feature and
+regression operations as a group. Their presence does not imply execution.
 
 ```bash
 python cli.py validate configs/vendor_processed_hb_flow.json
 python cli.py compile configs/vendor_processed_hb_flow.json --outdir outputs/processed
-python cli.py discover vendor-processed-hb --outdir outputs/processed --manifest-root /path/to/frozen-inputs
-python cli.py dry-run outputs/processed --outdir outputs/processed
-python cli.py run outputs/processed --outdir outputs/processed
+python cli.py discover vendor-processed-hb --outdir outputs/processed --manifest-root /path/to/frozen-inputs --data-root /path/to/signals
+python cli.py dry-run outputs/processed --outdir outputs/processed --data-root /path/to/signals
+```
+
+Check the eligible count against the study population. Review the model choices
+and complete the study-specific thresholds in
+`outputs/processed/compiled/processed_hb_preset.json`. Set
+`scientific_parameters_frozen` to `true` only after that review. Then run
+
+```bash
+python cli.py run outputs/processed --outdir outputs/processed --data-root /path/to/signals
 python cli.py processed-hb-acceptance outputs/processed --output outputs/processed/acceptance.json  # compatibility acceptance
 ```
 
@@ -248,12 +303,15 @@ python cli.py run outputs/demo --outdir outputs/demo \
   --run-label run-01
 ```
 
-`export` supports three profiles:
+Use one ZIP for reproduction, submission and review. In **Export Package**,
+choose the current plan or a completed run. Select **Create ZIP** to review
+the exact contents, then **Confirm & Create ZIP**. Import the run ZIP into
+a new project to inspect its results, execution record and original workflow
+locally in read-only mode. Raw recordings stay outside the ZIP. Use **Relink**
+to connect those files before a rerun.
 
 ```bash
-python cli.py export outputs/demo --outdir outputs/demo --profile reproducibility_package
-python cli.py export outputs/demo --outdir outputs/demo --profile submission_package
-python cli.py export outputs/demo --outdir outputs/demo --profile reviewer_package
+python cli.py export outputs/demo --outdir outputs/demo
 ```
 
 Packages default to 10 MiB for both the archive and extracted contents, and
@@ -261,7 +319,7 @@ Packages default to 10 MiB for both the archive and extracted contents, and
 selected members by basename or shell-style pattern (repeat `--exclude-name`):
 
 ```bash
-python cli.py export outputs/demo --outdir outputs/demo --profile reproducibility_package \
+python cli.py export outputs/demo --outdir outputs/demo \
   --max-size-mb 300 --max-member-mb 16 \
   --exclude-name first_level_glm_covariance.csv --exclude-name first_level_glm_estimates.csv
 ```
@@ -271,7 +329,7 @@ source size and `user_excluded` reason. Verification and import apply local defa
 `--allow-large-package` for a trusted archive. The opt-in honors declared
 limits within the absolute archive limits. CSV and TSV local path cells become
 portable project or external-data URIs. `portable_path_rewrites.csv` records
-each change using a hash and basename. See the [package profiles and import
+each change using a hash and basename. See the [package contents and import
 rules](docs/specs/package_profile_spec.md).
 
 ---
@@ -294,7 +352,13 @@ approval, preview, formal execution and export. A harness that authors a
 Flow file can use the [Flow generation guide](ai_flow_generation_guide.md)
 for schema context.
 
-The [example AI draft](configs/ai_draft_task_glm.json) shows the Flow 0.4.0 schema and confirmation metadata.
+The [historical AI draft](configs/ai_draft_task_glm.json) uses Flow 0.2.0.
+The legacy `demo_task_flow_v0_2_method_atoms.json` fixture exercises migration
+diagnostics for conflicting inputs and is expected to fail compilation.
+
+The [complete Task GLM example](configs/demo_task_glm_real.json) loads through
+the legacy importer. Use `generate-flow-draft --scenario task` for a new
+Flow 0.4.0 candidate.
 
 ## Recommendation System (v1.3.0)
 
@@ -318,6 +382,7 @@ See the [evidence pagination contract](docs/specs/fnirs_flow_public_api.md#12-ev
 
 - [Documentation index](docs/README.md)
 - [Public API and CLI contract](docs/specs/fnirs_flow_public_api.md)
+- [Research MethodAtoms](docs/specs/research_atoms.md)
 - [Task GLM acceptance checklist](docs/specs/mvp_task_glm_acceptance_checklist.md)
 - [Vendor-processed Hb analysis](docs/specs/vendor_processed_hb_analysis.md)
 

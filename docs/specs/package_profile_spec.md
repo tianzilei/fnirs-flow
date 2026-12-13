@@ -1,21 +1,42 @@
-# Package Profiles
+# Package contents and compatibility
 
-This specification covers `reproducibility_package`, `reviewer_package`, and
-`submission_package`. Each archive carries a package manifest. Available
-files and the export scope determine its contents.
+## 1. One export format
 
-## 1. Profiles
+Reproduction, submission and peer review use the same `.fnirsflow.zip`.
+Choose the current project plan or a completed run. The exporter writes
+`reproducibility_package` in the manifest and relinking instructions.
 
-| Profile ID | Includes when available | Typical use |
-|---|---|---|
-| `reproducibility_package` | Flow, compiled plan and DAG, data and risk manifests, reports, execution provenance, and failure manifest | Relink data and reproduce an analysis |
-| `reviewer_package` | Flow, plan and DAG, validation and reporting records, data and artifact manifests, dependency provenance, and failure manifest | Inspect a plan with its execution context |
-| `submission_package` | Flow, plan, MethodAtom manifest, analysis plan, risk register, and validation report | Share a smaller set of methods and validation evidence |
+The ZIP includes the available Flow, plan and DAG, MethodAtom and adapter
+manifests, analysis plan, validation and risk reports, reporting checklist,
+data and artifact manifests, provenance and failure records. A run export
+also carries the results for that execution. Inspect the file list before
+sharing a package.
+
+Older scripts that pass `submission_package` or `reviewer_package` now
+receive the full package, which can include more files than the former
+submission export. Existing archives keep their original manifests and
+verification requirements.
 
 Raw recordings are supplied separately. Dataset references and eligible
 local path cells in CSV or TSV tables are rewritten to portable URIs. When
 rewrites occur, `portable_path_rewrites.csv` records the source basename and
 a hash of its original value.
+
+### Scientific result filenames
+
+A scientific result uses the first 16 hexadecimal digits of its content
+SHA-256 followed by `_result.json`. The content includes the Atom identity.
+Scientific documents use the same short digest before the document name.
+When a name is taken by different content, the writer extends the prefix.
+Verification always uses the full SHA-256.
+
+Exporting an older run or importing a verified legacy ZIP shortens these
+names in the new copy. The original files and ZIP remain unchanged.
+The package manifest records old and new relative paths in
+`scientific_paths` when renaming occurs. Use that mapping to follow
+original references embedded in checksummed results. The portable
+execution records and artifact manifest refer to the new names directly.
+On Windows, keep the project and extraction folders short too.
 
 ## 2. Export Scope
 
@@ -33,10 +54,23 @@ scope. Package export works with inline and archived run evidence.
 See the [run export API](fnirs_flow_public_api.md#project-execution-and-run-specific-export)
 for receipts and recovery.
 
+### WebUI review and local storage
+
+**Files to export** lists the actual ZIP members for the selected scope.
+**Create ZIP** opens the review. Cancel leaves storage unchanged. Confirmation
+checks the reviewed scope and file contents again before publishing the ZIP.
+Changes require a fresh review.
+
+A verified run ZIP is a portable copy. The WebUI then archives that run in
+the local project store, recording the signature and time. The project keeps
+a reference to the local archive for subsequent result views. A failed
+archive leaves the verified download available. Repeating export keeps any
+existing archive and signature. A plan-only export skips archiving.
+
 ## 3. Verify, Import, Relink, and Rerun
 
 ```bash
-fnirs-flow export outputs/demo --outdir outputs/demo --profile reproducibility_package
+fnirs-flow export outputs/demo --outdir outputs/demo
 fnirs-flow verify-package outputs/demo/demo_package.fnirsflow.zip
 fnirs-flow import-package outputs/demo/demo_package.fnirsflow.zip --outdir outputs/imported
 fnirs-flow relink-data outputs/imported --data-root /path/to/bids-nirs-dataset
@@ -44,7 +78,10 @@ fnirs-flow rerun outputs/imported --outdir outputs/rerun
 ```
 
 Import stages extraction and validation before publishing the destination.
-An imported package opens read-only. Fork it into an editable project before
+An imported package opens read-only. For a run ZIP, inspect the extracted
+results, original workflow and execution record before relinking. Import
+does not create a local execution job or require the original raw recordings.
+Fork it into an editable project before
 saving Flow edits. Relinking supplies data for a rerun. It does not change
 the exported package's original run evidence.
 

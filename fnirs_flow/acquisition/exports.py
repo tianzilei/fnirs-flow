@@ -154,7 +154,7 @@ def hb_from_mne(raw):
 def write_nirs_spm(signal, directory, *, formats=None):
     from scipy.io import savemat
 
-    from ._omm.omm_to_nirs_spm import vendor_round
+    from ._omm.omm_to_nirs_spm import task_flags, vendor_round
 
     if not isinstance(signal, OpticalSignal):
         signal = hb_from_mne(signal)
@@ -170,7 +170,7 @@ def write_nirs_spm(signal, directory, *, formats=None):
         raise FileExistsError("NIRS-SPM output already exists")
     native = signal.stage == "native_hb"
     time = vendor_round(signal.time, 3) if native else signal.time
-    task = (signal.flags == 0x140).astype("f8") if signal.flags is not None else np.zeros(len(time))
+    task = task_flags(signal.flags).astype("f8") if signal.flags is not None else np.zeros(len(time))
     hbo, hbr = signal.data[:, :, 0], signal.data[:, :, 1]
     total = signal.data[:, :, 2] if native else hbo + hbr
     data = {

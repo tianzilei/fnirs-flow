@@ -36,6 +36,7 @@ from fnirs_flow.adapters.mne_nirs_preprocessing import (
     scalp_coupling_index,
     short_channel_regression,
     short_channels,
+    snr_threshold_db,
     source_detector_distances,
     spline_motion_correction,
     temporal_derivative_distribution_repair,
@@ -563,7 +564,7 @@ class MneNirsAdapter:
 
         bad_mask = (
             ~np.isfinite(cv_values) | (cv_values > cv_threshold)
-            | ~np.isfinite(snr_values) | (snr_values < snr_threshold)
+            | ~np.isfinite(snr_values) | (snr_values < snr_threshold_db(snr_threshold))
             | ~np.isfinite(sci_values) | (sci_values < sci_threshold)
             | np.isin(raw.ch_names, raw.info.get("bads", []))
         )
@@ -582,6 +583,8 @@ class MneNirsAdapter:
             else 0.0,
             "cv_mean": float(np.mean(finite_cv)) if finite_cv.size else 0.0,
             "cv_max": float(np.max(finite_cv)) if finite_cv.size else 0.0,
+            "snr_unit": "dB",
+            "snr_threshold_unit": "power ratio",
             "snr_mean": float(np.mean(finite_snr)) if finite_snr.size else 0.0,
             "snr_min": float(np.min(finite_snr)) if finite_snr.size else 0.0,
             "n_channels": len(sci_values),
@@ -678,9 +681,11 @@ class MneNirsAdapter:
         if method != "spectral_power_ratio":
             raise ValueError("snr_check currently supports only method='spectral_power_ratio'")
         values = np.asarray(compute_snr(raw.get_data(), fs=raw.info["sfreq"]), dtype=float)
-        passed = np.isfinite(values) & (values >= snr_threshold)
+        passed = np.isfinite(values) & (values >= snr_threshold_db(snr_threshold))
         parameters = {"snr_threshold": snr_threshold, "method": method}
         result = {
+            "snr_unit": "dB",
+            "snr_threshold_unit": "power ratio",
             "snr_values": [float(value) if np.isfinite(value) else None for value in values],
             "pass_mask": passed.tolist(),
             "pass_rate": float(passed.mean()) if passed.size else 0.0,
@@ -712,10 +717,18 @@ class MneNirsAdapter:
             raise ValueError("baseline_window and response_window must contain exactly two values")
         baseline_bounds = (float(baseline_window[0]), float(baseline_window[1]))
         response_bounds = (float(response_window[0]), float(response_window[1]))
+        sfreq = float(raw.info["sfreq"])
+        if isinstance(events, list) and events and isinstance(events[0], dict):
+            samples = np.array([[row["onset"], row["duration"]] for row in events], dtype=float)
+            if not np.isfinite(samples).all() or (samples[:, 1] < 0).any():
+                raise ValueError("Event rows require finite onsets and nonnegative durations.")
+            events = [
+                [int(onset * sfreq), max(1, round(duration * sfreq)), 1] for onset, duration in samples
+            ]
         result = block_averaging(
             raw.get_data(),
             np.asarray(events),
-            sfreq=float(raw.info["sfreq"]),
+            sfreq=sfreq,
             baseline_window=baseline_bounds,
             response_window=response_bounds,
             baseline_correction=baseline_correction,
@@ -737,35 +750,26 @@ class MneNirsAdapter:
         data = raw.get_data()
         short_ch_mask = short_channels(raw.info, threshold=short_channel_threshold)
 
-        if not short_ch_mask.any():
-            self._provenance.log(
-                step_id="short_channel_regression",
-                parameters={
-                    "method": method, "short_channel_threshold": short_channel_threshold,
-                    "n_short_channels": 0, "applied": False,
-                },
-            )
-            if require_short_channels:
-                raise ValueError("Short-channel regression was not applied. No short channels remain.")
+        finite = np.isfinite(data).all(axis=1)
+        usable = data[short_ch_mask & finite]
+        n_usable = int(np.count_nonzero(np.ptp(usable, axis=1) > 0))
+        n_targets = int(np.count_nonzero(~short_ch_mask & finite))
+        applied = bool(n_usable and n_targets)
+        if require_short_channels and not applied:
+            reason = ("No short channels remain." if not short_ch_mask.any() else
+                      "No usable short-channel signal remains." if not n_usable else "No target channels remain.")
+            raise ValueError(f"Short-channel regression was not applied. {reason}")
+        self._provenance.log(
+            step_id="short_channel_regression",
+            parameters={"method": method, "short_channel_threshold": short_channel_threshold,
+                        "n_short_channels": int(short_ch_mask.sum()), "n_usable_short": n_usable,
+                        "n_targets": n_targets, "applied": applied},
+        )
+        if not applied:
             return raw
-
-        if require_short_channels and not np.any(
-            np.isfinite(data[short_ch_mask]).all(axis=1) & (np.std(data[short_ch_mask], axis=1) > 0)
-        ):
-            raise ValueError("Short-channel regression was not applied. No usable short-channel signal remains.")
         cleaned_data = short_channel_regression(data, short_ch_mask, method=method)
         raw = _copy_raw_with_data(raw, cleaned_data)
         raw._fnirs_flow_short_channel_regression = True
-
-        self._provenance.log(
-            step_id="short_channel_regression",
-            parameters={
-                "method": method,
-                "short_channel_threshold": short_channel_threshold,
-                "n_short_channels": int(short_ch_mask.sum()),
-                "applied": True,
-            },
-        )
         self._emit_artifact("HaemoglobinData", raw, "short_channel_regression", {"method": method})
         return raw
 

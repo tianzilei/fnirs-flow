@@ -173,6 +173,7 @@ def write_execution_summary(
 
     summary = {
         "attempt_id": result.attempt_id,
+        "methods": result.methods,
         "total_runs": result.total_runs,
         "successful_runs": result.successful_runs,
         "failed_runs": result.failed_runs,

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import csv
-import gzip
 import hashlib
 import json
 import platform
@@ -14,6 +13,8 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+
+from fnirs_flow.infrastructure.filesystem import csv_output
 
 from .ml import _apply_transform, nested_grouped_regression, validate_information_boundary
 
@@ -46,7 +47,7 @@ def _write_json(path: Path, value: Any) -> Path:
 
 def _write_csv_gz(path: Path, rows: Sequence[Mapping[str, Any]]) -> Path:
     fields = list(rows[0]) if rows else []
-    with gzip.open(path, "wt", newline="", encoding="utf-8") as stream:
+    with csv_output(path, compressed=True) as stream:
         writer = csv.DictWriter(stream, fieldnames=fields)
         if fields:
             writer.writeheader()

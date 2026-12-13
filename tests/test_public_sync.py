@@ -115,6 +115,10 @@ def test_public_ci_tools_are_in_copy_plan(tmp_path):
     assert "schemas/processed_hb_analysis.schema.json" not in copied
     assert "tests/test_processed_hb.py" not in copied
     assert "tests/test_processed_hb_cli.py" not in copied
+    assert "tests/test_release_contracts.py" not in copied
+    assert "docs/specs/research_atoms.md" in copied
+    assert "fnirs_flow/execution/research_files.py" in copied
+    assert "tests/test_research_regressions.py" in copied
     assert "tests/test_calibration_holdout_validation.py" not in copied
     assert "tests/test_evidence_count_report.py" not in copied
     assert "tests/test_evidence_inventory.py" not in copied

@@ -22,13 +22,14 @@ from fnirs_flow.api.models import ExecuteResult, ExecutionJobRead
 from fnirs_flow.application.errors import ProjectLockTimeoutError
 from fnirs_flow.application.execution_receipts import compact_run_receipt, load_run_receipt, summarize_execution_result
 from fnirs_flow.application.execution_use_cases import execute_project_runs
+from fnirs_flow.application.guided_contract import guided_formal_path, has_guided_formal_scope
 from fnirs_flow.application.models import (
     ExecutionJobDetail,
     ExecutionJobReceipt,
     ExecutionJobView,
     ExecutionPreviewReceipt,
 )
-from fnirs_flow.application.run_exports import run_archive_status, run_export_request
+from fnirs_flow.application.run_exports import preserve_legacy_run_results, run_archive_status, run_export_request
 from fnirs_flow.application.task_confirmation import TaskConfirmationError, check_confirmation, copy_confirmed_inputs
 from fnirs_flow.application.task_preview import TaskPreviewRead, TaskPreviewScope, execute_task_preview
 from fnirs_flow.execution.service import ExecutionCancelledError
@@ -57,9 +58,12 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _status_url(project_id: str, attempt_id: str, *, preview: bool) -> str:
-    scope = "guided-task/previews" if preview else "attempts"
-    return f"/api/projects/{project_id}/{scope}/{attempt_id}"
+def _status_url(job: ExecutionJobRead, *, preview: bool) -> str:
+    if preview:
+        return f"/api/projects/{job.project_id}/guided-task/previews/{job.attempt_id}"
+    if has_guided_formal_scope(job.confirmation_id, job.submission_scope):
+        return guided_formal_path(job.project_id, job.attempt_id)
+    return f"/api/projects/{job.project_id}/attempts/{job.attempt_id}"
 
 
 def status_read_request(job: ExecutionJobRead, *, preview: bool, view: ExecutionJobView = "receipt") -> dict:
@@ -117,13 +121,15 @@ def _canonicalize_execute_result(
     store.ensure_project_loaded(project_id)
     outdir = store.get_output_dir(project_id).resolve()
     archived = outdir / "attempts" / result.attempt_id / "results"
-    external, archive_digest = run_archive_status(outdir, project_id, result.attempt_id)
+    external, reference = run_archive_status(outdir, project_id, result.attempt_id)
     prefix = "outputs"
     if external or (archived / "run_archive.json").is_file():
         outdir = archived
         prefix = f"outputs/attempts/{result.attempt_id}/results"
     payload = result.model_dump(mode="json")
-    payload["run_archive_sha256"] = archive_digest
+    payload["run_archive_sha256"] = reference.digest if reference else None
+    payload["archived_by"] = reference.archived_by if reference else None
+    payload["archived_at"] = reference.archived_at if reference else None
     for run in payload.get("runs", []):
         for artifact in run.get("artifacts", []):
             artifact.update(_canonicalize_artifact_paths(outdir, prefix, artifact, archived=external))
@@ -267,7 +273,7 @@ class ExecutionJobManager:
         if job.project_id != project_id or job.attempt_id != attempt_id:
             raise ValueError("Job identity does not match its storage path.")
         scope = TaskPreviewScope.model_validate(payload.get("preview_scope")) if preview else None
-        job.status_url = _status_url(project_id, attempt_id, preview=preview)
+        job.status_url = _status_url(job, preview=preview)
         return job, scope
 
     def _load_persisted(self, *, recover: bool) -> None:
@@ -370,12 +376,12 @@ class ExecutionJobManager:
             attempt_id=attempt_id,
             project_id=project_id,
             status="queued",
-            status_url=_status_url(project_id, attempt_id, preview=preview_scope is not None),
             created_at=_now(),
             confirmation_id=confirmation_id,
             submission_digest=sha256(idempotency_key.encode()).hexdigest() if idempotency_key else "",
             submission_scope=submission_scope,
         )
+        job.status_url = _status_url(job, preview=preview_scope is not None)
         key = (project_id, attempt_id)
         if idempotency_key:
             prior = self.find_submission(project_id, idempotency_key)
@@ -396,6 +402,7 @@ class ExecutionJobManager:
                         and self.store.read_current_revision(project_id) != checked_confirmation_revision):
                     check_confirmation(self.store, project_id, confirmation_id)
                 if preview_scope is None:
+                    preserve_legacy_run_results(self.store, project_id, transaction.output_dir)
                     self._write_job(job, None)
                     transaction.commit()
                 else:
@@ -584,7 +591,7 @@ class ExecutionJobManager:
         if result.failed or result.failure_ids or result.successful != result.total_runs:
             if preview:
                 job.status = "failed"
-            elif job.confirmation_id:
+            else:
                 job.status = "partial" if result.successful else "failed"
         job.result = result
         if not preview:
@@ -705,7 +712,8 @@ class ExecutionJobManager:
     def formal_export_request(job: ExecutionJobRead) -> dict | None:
         result = job.result
         if (
-            job.status != "completed" or not job.submission_scope.startswith("formal:") or not job.snapshot_id
+            job.status != "completed" or not has_guided_formal_scope(job.confirmation_id, job.submission_scope)
+            or not job.snapshot_id
             or result is None or not result.total_runs or result.successful != result.total_runs
             or result.failed or result.failure_ids
         ):
@@ -715,7 +723,7 @@ class ExecutionJobManager:
     def _next_request(self, job: ExecutionJobRead, *, preview: bool) -> dict | None:
         if (
             job.status in {"queued", "running", "cancelling"} and job.status_url
-            and (preview or job.submission_scope.startswith("formal:"))
+            and (preview or has_guided_formal_scope(job.confirmation_id, job.submission_scope))
         ):
             return status_read_request(job, preview=preview)
         return self._preview_next_request(job) if preview else self.formal_export_request(job)
@@ -723,8 +731,9 @@ class ExecutionJobManager:
     @staticmethod
     def _details_request(job: ExecutionJobRead, *, preview: bool) -> dict | None:
         if (
-            job.status in _TERMINAL_STATES and (preview or job.submission_scope.startswith("formal:"))
-            and job.status_url == _status_url(job.project_id, job.attempt_id, preview=preview)
+            job.status in _TERMINAL_STATES
+            and (preview or has_guided_formal_scope(job.confirmation_id, job.submission_scope))
+            and job.status_url == _status_url(job, preview=preview)
         ):
             return status_read_request(job, preview=preview, view="full")
         return None

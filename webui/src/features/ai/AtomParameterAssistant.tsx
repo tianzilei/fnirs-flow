@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Sparkles } from 'lucide-react';
-import { formatApiError, suggestAtomParameters, type AIAtomParameterAdvice } from '../../api/client';
+import { formatApiError, suggestAtomParameters, type AIAcceptedAdvice, type AIAtomParameterAdvice } from '../../api/client';
 import { useAISettings } from './settings';
 
 interface AtomParameterAssistantProps {
@@ -8,7 +8,7 @@ interface AtomParameterAssistantProps {
   templateId: string;
   operation?: string;
   values: Record<string, unknown>;
-  onApply: (patch: Record<string, unknown>) => void;
+  onApply: (patch: Record<string, unknown>, acceptance?: AIAcceptedAdvice) => void;
 }
 
 function displayValue(value: unknown) {
@@ -20,6 +20,7 @@ export function AtomParameterAssistant({ projectId, templateId, operation, value
   const settings = useAISettings((state) => state.settings);
   const [intent, setIntent] = useState('');
   const [rate, setRate] = useState('');
+  const [reviewer, setReviewer] = useState('');
   const [result, setResult] = useState<{ suggestion: AIAtomParameterAdvice; source: string } | null>(null);
   const [loading, setLoading] = useState(false);
   const [applied, setApplied] = useState(false);
@@ -27,9 +28,10 @@ export function AtomParameterAssistant({ projectId, templateId, operation, value
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
   const source = JSON.stringify([values, settings, intent, rate]);
-  const showRate = ['filtering', 'bandpass_filter', 'hpf_lpf_filter', 'bandpass', 'notch', 'lowpass'].includes(operation ?? '');
+  const showRate = ['filtering', 'bandpass_filter', 'hpf_lpf_filter', 'bandpass', 'notch', 'lowpass', 'highpass']
+    .includes(operation ?? '');
   const numericRate = rate ? Number(rate) : null;
-  const rateValid = numericRate === null || (Number.isFinite(numericRate) && numericRate > 0);
+  const rateValid = numericRate === null ? !showRate : Number.isFinite(numericRate) && numericRate > 0;
 
   async function ask() {
     if (settings.mode !== 'openai-compatible' || !rateValid) return;
@@ -71,11 +73,13 @@ export function AtomParameterAssistant({ projectId, templateId, operation, value
             onChange={(event) => setIntent(event.target.value)} placeholder="Describe the goal for this Atom." />
         </label>
         {showRate && (
-          <label>Measured sampling rate in Hz (optional)
+          <label>Measured sampling rate in Hz
             <input type="number" min={0} step="any" value={rate} disabled={loading}
               onChange={(event) => setRate(event.target.value)} />
           </label>
         )}
+        <p className="muted">Requesting suggestions sends the method, eligible parameter values, your instructions
+          and any sampling rate you enter to {settings.provider_id}. Leave identifying information out of your instructions.</p>
         <button type="button" className="ghost-button compact" disabled={loading || !rateValid} onClick={ask}>
           {loading ? 'Checking parameters…' : 'Suggest parameters'}
         </button>
@@ -91,9 +95,17 @@ export function AtomParameterAssistant({ projectId, templateId, operation, value
             {suggestion.explanation && <p>{suggestion.explanation}</p>}
             {suggestion.questions.length > 0 && <ul>{suggestion.questions.map((question) => <li key={question}>{question}</li>)}</ul>}
             {suggestion.warnings?.map((warning) => <p className="warning" key={warning}>{warning}</p>)}
+            {changes.length > 0 && suggestion.provenance && <label>Reviewer
+              <input value={reviewer} maxLength={256} onChange={(event) => setReviewer(event.target.value)} />
+            </label>}
             {changes.length > 0 && (
-              <button type="button" className="ghost-button compact" onClick={() => {
-                onApply(Object.fromEntries(changes));
+              <button type="button" className="ghost-button compact" disabled={Boolean(suggestion.provenance && !reviewer.trim())}
+                onClick={() => {
+                const applied = Object.fromEntries(changes);
+                onApply(applied, suggestion.provenance ? {
+                  provenance: suggestion.provenance, suggested: suggestion.parameters, applied,
+                  accepted_by: reviewer.trim(), accepted_at: new Date().toISOString(),
+                } : undefined);
                 setResult(null);
                 setApplied(true);
               }}>Apply parameter changes</button>

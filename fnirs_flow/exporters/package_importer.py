@@ -14,6 +14,7 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from typing import Any
 
+from fnirs_flow.execution.group_inputs import relink_participants
 from fnirs_flow.exporters.package_policy import ABSOLUTE_MAX_PACKAGE_BYTES, MAX_MANIFEST_BYTES, validate_archive_size
 from fnirs_flow.infrastructure.concurrency import try_open_file_lock
 from fnirs_flow.infrastructure.filesystem import (
@@ -24,6 +25,11 @@ from fnirs_flow.infrastructure.filesystem import (
 from fnirs_flow.infrastructure.portability import (
     find_archive_absolute_path_records,
     format_archive_portability_error,
+)
+from fnirs_flow.infrastructure.scientific_paths import (
+    SCIENTIFIC_RECEIPTS,
+    compact_scientific_paths,
+    remap_scientific_references,
 )
 from fnirs_flow.infrastructure.uri import ProjectURI, URIBindingStore, create_external_data_uri
 
@@ -169,6 +175,8 @@ def _relink_manifest(manifest: dict[str, Any], data_root: Path) -> dict[str, Any
                 ("artifact_mask_uri", "artifact_mask_sha256"),
             ):
                 uri = str(run.get(uri_field, ""))
+                if not uri and uri_field == "artifact_mask_uri":
+                    continue
                 relative_text = _relative_data_path(uri, old_root) or Path(uri).name
                 local_path = root / relative_text
                 if not local_path.exists() and relative_text:
@@ -200,23 +208,28 @@ def _relink_manifest(manifest: dict[str, Any], data_root: Path) -> dict[str, Any
         if not relative_text:
             relative_text = _relative_data_path(str(run.get("uri") or run.get("path", "")), old_root)
         if relative_text:
+            portable_run = create_external_data_uri(dataset_id, relative_text)
+            relative_text = portable_run.path.as_posix()
             run_path = root / relative_text
-            run_uri = str(create_external_data_uri(dataset_id, relative_text))
+            run_uri = str(portable_run)
             run["relative_path"] = relative_text
             run["path"] = run_uri
             run["uri"] = run_uri
-            if not run_path.exists():
+            if not run_path.is_file():
                 missing_paths.append(str(run_path))
 
-        events_text = str(run.get("events_uri") or run.get("events_path", ""))
+        events_text = str(run.get("events_uri") or run.get("events_path") or "")
         events_relative = _relative_data_path(events_text, old_root)
         if not events_relative and relative_text.endswith("_nirs.snirf"):
             events_relative = relative_text.removesuffix("_nirs.snirf") + "_events.tsv"
         if events_relative:
-            events_path = root / events_relative
-            events_uri = str(create_external_data_uri(dataset_id, events_relative))
-            run["events_path"] = events_uri if events_path.exists() else ""
-            run["events_uri"] = events_uri
+            portable_events = create_external_data_uri(dataset_id, events_relative)
+            events_path = root / portable_events.path
+            events_uri = str(portable_events)
+            run["events_path"] = events_uri if events_path.is_file() else ""
+            if events_text and not events_path.is_file():
+                missing_paths.append(str(events_path))
+            run["events_uri"] = events_uri if events_text or events_path.is_file() else ""
 
     for item in manifest.get("files", []):
         relative = _relative_data_path(str(item.get("uri") or item.get("path", "")), old_root)
@@ -232,6 +245,7 @@ def _relink_manifest(manifest: dict[str, Any], data_root: Path) -> dict[str, Any
             table["path"] = uri
             table["uri"] = uri
 
+    manifest["dataset_id"] = dataset_id
     manifest["local_root"] = ""
     manifest["external_data_uri_prefix"] = f"external-data://{dataset_id}/"
     manifest["requires_data_binding"] = False
@@ -258,6 +272,9 @@ def relink_package_data(
         raise FileNotFoundError(f"data_manifest.json not found in {package_dir}")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     result = _relink_manifest(manifest, Path(data_root))
+    if result["missing_paths"]:
+        return {**result, "manifest_path": str(manifest_path)}
+    relink_participants(manifest_path.parent, manifest, Path(data_root))
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     if persist_binding:
         _write_uri_binding(package_dir, str(manifest.get("dataset_id") or "dataset"), Path(data_root))
@@ -270,7 +287,7 @@ def relink_package_data(
     return {**result, "manifest_path": str(manifest_path)}
 
 
-def _validate_zip_path(member: str, outdir: Path) -> bool:
+def _validate_zip_path(member: str, outdir: Path, *, destination: str | None = None) -> bool:
     """Check that a zip member path doesn't escape the output directory."""
     try:
         if not member or "\\" in member or member.startswith(("/", "~/", "//")):
@@ -282,7 +299,7 @@ def _validate_zip_path(member: str, outdir: Path) -> bool:
             return False
         if path.is_absolute() or not path.parts or any(part in {"", ".", ".."} for part in path.parts):
             return False
-        target = (outdir / member).resolve()
+        target = (outdir / (destination or member)).resolve()
         return target.is_relative_to(outdir.resolve())
     except (ValueError, OSError):
         return False
@@ -331,10 +348,12 @@ def _verify_declared_manifest(zf: zipfile.ZipFile, names: set[str]) -> None:
 
 def _validate_zip_for_import(
     package_path: Path, zf: zipfile.ZipFile, extract_dir: Path, *, allow_large_package: bool,
-) -> list[zipfile.ZipInfo]:
+) -> tuple[list[zipfile.ZipInfo], dict[str, str]]:
     validate_archive_size(zf, package_path.stat().st_size, allow_large_package=allow_large_package)
     infos = zf.infolist()
     names = [info.filename for info in infos]
+    # Derive extraction names locally. Never use a supplied manifest as a destination map.
+    aliases = compact_scientific_paths(names)
     file_infos: list[zipfile.ZipInfo] = []
     for info in infos:
         member = info.filename
@@ -342,7 +361,7 @@ def _validate_zip_for_import(
             if not _validate_zip_path(member.rstrip("/"), extract_dir):
                 raise ValueError(f"Unsafe zip entry: {member}")
             continue
-        if not _validate_zip_path(member, extract_dir):
+        if not _validate_zip_path(member, extract_dir, destination=aliases.get(member)):
             raise ValueError(f"Unsafe zip entry: {member}")
         mode = info.external_attr >> 16
         if stat.S_ISLNK(mode):
@@ -354,17 +373,52 @@ def _validate_zip_for_import(
         raise ValueError(format_archive_portability_error(path_findings))
 
     _verify_declared_manifest(zf, set(names))
-    return file_infos
+    return file_infos, aliases
 
 
-def _extract_validated_members(zf: zipfile.ZipFile, infos: list[zipfile.ZipInfo], extract_dir: Path) -> list[str]:
+def _update_legacy_receipts(root: Path, extracted: list[str], aliases: dict[str, str]) -> None:
+    """Keep original scientific bytes and update only the staged receipts and their index."""
+    changed = {}
+    for name in (SCIENTIFIC_RECEIPTS | {"history/attempts.jsonl"}).intersection(extracted):
+        path = root / name
+        text = path.read_text(encoding="utf-8")
+        history = name.endswith(".jsonl")
+        original = [json.loads(line) for line in text.splitlines() if line.strip()] if history else json.loads(text)
+        updated = remap_scientific_references(original, aliases)
+        if original == updated:
+            continue
+        if history:
+            content = "".join(json.dumps(item, sort_keys=True) + "\n" for item in updated)
+        else:
+            content = json.dumps(updated, indent=2)
+        data = content.encode("utf-8")
+        path.write_bytes(data)
+        changed[name] = hashlib.sha256(data).hexdigest()
+    if "manifest.json" in extracted:
+        manifest_path = root / "manifest.json"
+        manifest = json.loads(manifest_path.read_bytes())
+        files = manifest.get("files", {})
+        for name, digest in changed.items():
+            if name in files:
+                files[name]["sha256"] = digest
+        manifest["files"] = {aliases.get(name, name): entry for name, entry in files.items()}
+        manifest["scientific_paths"] = aliases
+        manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+
+def _extract_validated_members(
+    zf: zipfile.ZipFile, infos: list[zipfile.ZipInfo], extract_dir: Path, aliases: dict[str, str],
+) -> list[str]:
     extracted: list[str] = []
     for info in infos:
-        target = (extract_dir / info.filename).resolve()
+        name = aliases.get(info.filename, info.filename)
+        target = (extract_dir / name).resolve()
         target.parent.mkdir(parents=True, exist_ok=True)
         with zf.open(info) as source, target.open("wb") as destination:
             shutil.copyfileobj(source, destination)
-        extracted.append(info.filename)
+        extracted.append(name)
+    if aliases:
+        _update_legacy_receipts(extract_dir, extracted, aliases)
     return extracted
 
 
@@ -394,12 +448,19 @@ def import_package(
             package_path, incoming, relink_data, data_root, project_layout, persist_binding,
             allow_large_package=allow_large_package,
         )
+        # Never merge a second package with managed results of a prior import.
+        # A standalone import has no revision history, so keep its old tree
+        # outside the export root and return the backup path to the caller.
+        replace_output = any((target / name).exists() for name in (
+            "import_metadata.json", "derivatives", "compiled", "logs", "flow.json",
+        ))
         if target.exists():
-            shutil.copytree(target, staging, symlinks=True, ignore=macos_metadata_ignore)
             for path in incoming.rglob("*"):
                 relative = path.relative_to(incoming)
-                if any((staging / part).is_symlink() for part in (relative, *relative.parents)):
+                if any((target / part).is_symlink() for part in (relative, *relative.parents)):
                     raise ValueError(f"Package member conflicts with an existing symlink: {relative}")
+        if target.exists() and not replace_output:
+            shutil.copytree(target, staging, symlinks=True, ignore=macos_metadata_ignore)
             shutil.copytree(incoming, staging, dirs_exist_ok=True)
         else:
             incoming.rename(staging)
@@ -413,7 +474,9 @@ def import_package(
             if had_previous:
                 os.replace(previous, target)
             raise
-        if had_previous:
+        if had_previous and replace_output:
+            result["previous_output_dir"] = str(previous)
+        elif had_previous:
             shutil.rmtree(previous, ignore_errors=True)
 
     result["output_dir"] = str(target)
@@ -454,11 +517,11 @@ def _import_package_into(
     extracted_files: list[str] = []
 
     with zipfile.ZipFile(package_path, "r") as zf:
-        file_infos = _validate_zip_for_import(
+        file_infos, aliases = _validate_zip_for_import(
             package_path, zf, extract_dir, allow_large_package=allow_large_package,
         )
         _validate_json_members(zf)
-        extracted_files = _extract_validated_members(zf, file_infos, extract_dir)
+        extracted_files = _extract_validated_members(zf, file_infos, extract_dir, aliases)
 
     manifest_path = extract_dir / "data_manifest.json"
     manifest = (
@@ -471,7 +534,10 @@ def _import_package_into(
     relinked = False
     if relink_data and data_root is not None:
         if manifest_path.exists():
-            _relink_manifest(manifest, Path(data_root))
+            binding = _relink_manifest(manifest, Path(data_root))
+            if binding["missing_paths"]:
+                raise ValueError(f"Missing package input: {binding['missing_paths'][0]}")
+            relink_participants(extract_dir, manifest, Path(data_root))
             manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
             if persist_binding:
                 _write_uri_binding(outdir, str(manifest.get("dataset_id") or "dataset"), Path(data_root))
@@ -487,6 +553,25 @@ def _import_package_into(
         "relinked": relinked,
         "dataset_id": str(manifest.get("dataset_id") or "dataset"),
     }
+    # Keep the original execution as package evidence, never as a new local job.
+    if "action_attempt.json" in extracted_files:
+        attempt = json.loads((extract_dir / "action_attempt.json").read_text(encoding="utf-8"))
+        if isinstance(attempt, dict) and isinstance(attempt.get("result"), dict):
+            run_id = attempt.get("attempt_id")
+            result = attempt["result"]
+            if isinstance(run_id, str) and run_id and result.get("attempt_id") == run_id:
+                records = result.get("runs")
+                if not isinstance(records, list):
+                    records = []
+                import_metadata["execution"] = {
+                    "run_id": run_id,
+                    "snapshot_id": str(attempt.get("snapshot_id") or result.get("snapshot_id") or ""),
+                    "record_ids": [r["run_id"] for r in records
+                                   if isinstance(r, dict) and isinstance(r.get("run_id"), str)],
+                }
+    import_metadata["has_results"] = any(
+        path.startswith("derivatives/") or path.endswith("qc_summary.json") for path in extracted_files
+    )
 
     # Check custom atoms in every package index and quarantine them.
     _quarantine_imported_atoms(extract_dir, import_metadata)
@@ -741,15 +826,17 @@ def rerun_package(
     if manifest.get("data_branch") == "vendor_processed_hb":
         from fnirs_flow.execution.processed_hb_pipeline import run_processed_hb
 
-        processed = run_processed_hb(package_dir, outdir_path, data_root=data_root)
+        if task_labels or run_labels:
+            raise ValueError("Processed-Hb does not support task or run labels. Use participant labels.")
+        processed = run_processed_hb(
+            package_dir, outdir_path, data_root=data_root, participant_labels=participant_labels,
+        )
         return {
             "attempt_id": "processed-hb-rerun",
-            "total_runs": len(manifest.get("runs", [])),
-            "successful_runs": processed["successful_record_pairs"],
-            "failed_runs": processed["exclusions"],
-            "skipped_runs": 0,
-            "reports": processed["artifacts"],
-            "failure_ids": [],
+            **{key: processed[key] for key in (
+                "total_runs", "successful_runs", "failed_runs", "skipped_runs", "failure_ids",
+            )},
+            "reports": list(processed["artifacts"].values()),
             "outdir": str(outdir_path),
         }
 

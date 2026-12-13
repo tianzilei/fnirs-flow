@@ -16,8 +16,29 @@ import json
 import subprocess
 import sys
 import time
+from functools import wraps
 
 import pytest
+
+
+def isolated_imports(test):
+    """Start with a fresh interpreter without unloading native modules from other tests."""
+    @wraps(test)
+    def run(self, **kwargs):
+        args = [str(kwargs["tmp_path"])] if "tmp_path" in kwargs else []
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", """
+import sys
+from pathlib import Path
+from tests import test_lazy_backend_verification as suite
+instance = getattr(suite, sys.argv[1])()
+getattr(instance, sys.argv[2]).__wrapped__(instance, *(Path(p) for p in sys.argv[3:]))
+""", type(self).__name__, test.__name__, *args],
+            capture_output=True, text=True, timeout=90,
+        )
+        assert result.returncode == 0, result.stderr
+    return run
+
 
 # ============================================================================
 # §1: Backend registry stores string entry points
@@ -40,12 +61,9 @@ class TestBackendRegistryLazyLoading:
         assert desc["backend_id"] == "cedalion"
         assert desc["dependency_profile_id"] == "cedalion-26.5"
 
+    @isolated_imports
     def test_registry_no_import_at_registration(self):
         """Importing backend_registry does NOT import cedalion adapter."""
-        # Remove cedalion modules
-        for k in list(sys.modules.keys()):
-            if "cedalion" in k.lower():
-                del sys.modules[k]
 
         import importlib
 
@@ -55,11 +73,9 @@ class TestBackendRegistryLazyLoading:
         # Verify cedalion adapter was NOT imported
         assert "fnirs_flow.adapters.cedalion_adapter" not in sys.modules
 
+    @isolated_imports
     def test_describe_returns_metadata_only(self):
         """describe() returns metadata without loading backend class."""
-        for k in list(sys.modules.keys()):
-            if "cedalion" in k.lower():
-                del sys.modules[k]
 
         from fnirs_flow.adapters.backend_registry import get_registry
         reg = get_registry()
@@ -76,11 +92,9 @@ class TestBackendRegistryLazyLoading:
         # Verify no import happened
         assert "fnirs_flow.adapters.cedalion_adapter" not in sys.modules
 
+    @isolated_imports
     def test_is_available_uses_find_spec_only(self):
         """is_available() uses importlib.util.find_spec(), not import."""
-        for k in list(sys.modules.keys()):
-            if "cedalion" in k.lower():
-                del sys.modules[k]
 
         from fnirs_flow.adapters.backend_registry import get_registry
         reg = get_registry()
@@ -118,11 +132,9 @@ assert "fnirs_flow.adapters.mne_nirs_adapter" not in sys.modules
 class TestMethodAtomLibraryNoBackendImport:
     """Browsing MethodAtom library does NOT import any backend."""
 
+    @isolated_imports
     def test_import_library_no_cedalion(self):
         """Importing MethodAtom library doesn't import cedalion."""
-        for k in list(sys.modules.keys()):
-            if "cedalion" in k.lower():
-                del sys.modules[k]
 
         from fnirs_flow.registry.atom_templates import ALL_METHOD_ATOM_TEMPLATES
 
@@ -132,11 +144,9 @@ class TestMethodAtomLibraryNoBackendImport:
         # Cedalion NOT imported
         assert "cedalion" not in sys.modules
 
+    @isolated_imports
     def test_create_atom_no_backend_import(self):
         """Creating a FlowAtom from template doesn't import backend."""
-        for k in list(sys.modules.keys()):
-            if "cedalion" in k.lower():
-                del sys.modules[k]
 
         from fnirs_flow.registry.node_library import MethodAtomLibrary
 
@@ -158,11 +168,9 @@ class TestMethodAtomLibraryNoBackendImport:
         # Cedalion NOT imported
         assert "cedalion" not in sys.modules
 
+    @isolated_imports
     def test_list_templates_no_backend_import(self):
         """Listing templates doesn't import backends."""
-        for k in list(sys.modules.keys()):
-            if "cedalion" in k.lower():
-                del sys.modules[k]
 
         from fnirs_flow.registry.node_library import MethodAtomLibrary
 
@@ -191,11 +199,9 @@ class TestMethodAtomLibraryNoBackendImport:
 class TestMNEFlowNoCedalionImport:
     """Compiling/executing MNE-only Flow doesn't import Cedalion."""
 
+    @isolated_imports
     def test_compile_mne_flow_no_cedalion(self, tmp_path):
         """Compile a flow with only MNE backend - no Cedalion import."""
-        for k in list(sys.modules.keys()):
-            if "cedalion" in k.lower():
-                del sys.modules[k]
 
         from fnirs_flow.compiler.compiler import compile_flow
 
@@ -228,11 +234,9 @@ class TestMNEFlowNoCedalionImport:
         # Cedalion NOT imported
         assert "cedalion" not in sys.modules
 
+    @isolated_imports
     def test_resolve_mne_flow_no_cedalion(self):
         """Resolving dependencies for MNE flow doesn't import Cedalion."""
-        for k in list(sys.modules.keys()):
-            if "cedalion" in k.lower():
-                del sys.modules[k]
 
         from fnirs_flow.dependencies.resolver import resolve_dependencies
 
@@ -540,11 +544,9 @@ class TestMixedBackendFlow:
 class TestPerformanceBaseline:
     """Measure startup time and import overhead."""
 
+    @isolated_imports
     def test_import_time_no_cedalion(self):
         """Importing fnirs_flow modules doesn't trigger Cedalion import."""
-        for k in list(sys.modules.keys()):
-            if "cedalion" in k.lower():
-                del sys.modules[k]
 
         start = time.perf_counter()
         elapsed = time.perf_counter() - start

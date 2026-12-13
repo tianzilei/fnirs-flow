@@ -229,6 +229,17 @@ def assert_native_reference(registry, operation, tmp_path):
         assert result["n_trials"] == 2
         assert result["n_channels"] == 4
         assert result["n_excluded_trials"] == 1
+        linked_events = [
+            {"onset": sample / float(od.info["sfreq"]), "duration": 0.5, "trial_type": "task"}
+            for sample in (4, 128, 256)
+        ]
+        connected = _run(
+            registry, operation, od, adapter,
+            _inputs={"events": linked_events}, events=np.array([[4, 1, 1]]),
+            baseline_window=[-1, 0], response_window=[0, 1],
+        )
+        assert connected["n_trials"] == result["n_trials"]
+        np.testing.assert_allclose(connected["average"], result["average"])
         step = int(od.info["sfreq"])
         data = od.get_data()
         expected = np.stack(
@@ -252,6 +263,11 @@ def assert_native_reference(registry, operation, tmp_path):
             )
             assert result["n_rois"] == 1
             assert result["rois"][0]["a-b_beta_mean"] == 3.5
+            linked = _run(
+                registry, operation, adapter=adapter, contrast_result=adapter.estimate_contrast(glm, spec),
+                channel_results={"channels": []}, roi_mapping={"test_roi": [0, 1]},
+            )
+            assert linked["rois"] == result["rois"]
     return adapter
 
 

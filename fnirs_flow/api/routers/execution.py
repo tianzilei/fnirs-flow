@@ -23,6 +23,7 @@ from fnirs_flow.application.errors import (
     ProjectQuarantineError,
     StaleCompiledPlanError,
 )
+from fnirs_flow.application.guided_task import has_guided_task
 from fnirs_flow.application.models import ExecutionJobDetail, ExecutionJobReceipt, ExecutionJobView
 from fnirs_flow.infrastructure.project_bundle import ProjectBundleCapacityError
 
@@ -66,6 +67,12 @@ async def dry_run_endpoint(project_id: str) -> Any:
 
 @router.post("/api/projects/{project_id}/execute", response_model=ExecutionJobRead, status_code=202)
 async def execute_endpoint(project_id: str) -> Any:
+    if has_guided_task(_store().get_flow(project_id)):
+        raise api_error(
+            409, "GUIDED_EXECUTION_REQUIRED", "Guided projects use the approved preview and formal run routes.",
+            "execute", recoverable=True,
+            suggested_action="Open Guided Task and follow its review and run steps.",
+        )
     try:
         ready = _validate_execution(_store(), project_id)
     except StaleCompiledPlanError as exc:

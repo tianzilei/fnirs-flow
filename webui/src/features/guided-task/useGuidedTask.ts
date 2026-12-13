@@ -25,7 +25,8 @@ export function useGuidedTask(projectId: string) {
   const [confirmation, setConfirmation] = useState<api.TaskConfirmation | null>(null);
   const [job, setJob] = useState<api.TaskPreview | null>(null);
   const [formal, setFormal] = useState<api.ExecutionJob | null>(null);
-  const [exported, setExported] = useState<api.ExportResult | null>(null);
+  const [exported, setExported] = useState<api.ConfirmedExport | null>(null);
+  const [exportReview, setExportReview] = useState<api.ExportPreview | null>(null);
   const lifetime = useRef<AbortSignal | null>(null);
   const performing = useRef(false);
 
@@ -67,7 +68,14 @@ export function useGuidedTask(projectId: string) {
         setPlan(saved.plan);
         setConfirmation(saved.confirmation);
       } catch (failure) {
-        if (!signal.aborted) setLoadError(api.formatApiError(failure));
+        if (signal.aborted) return;
+        if (api.isStaleTaskPlan(failure)) {
+          setPlan(null);
+          setConfirmation(null);
+          setError('The saved plan is out of date. Find recordings again or save and check the task to rebuild it.');
+        } else {
+          setLoadError(api.formatApiError(failure));
+        }
       } finally {
         if (!signal.aborted) setBusy(false);
       }
@@ -77,14 +85,14 @@ export function useGuidedTask(projectId: string) {
   }, [projectId, loadRevision]);
 
   useAttemptPolling(projectId, job, busy, api.getTaskPreview, setJob, setError);
-  useAttemptPolling(projectId, formal, busy, api.getExecutionAttempt, setFormal, setError);
+  useAttemptPolling(projectId, formal, busy, api.getGuidedExecutionAttempt, setFormal, setError);
 
   useEffect(() => {
     if (!formal) return;
     const { project, currentAttempt } = useStore.getState();
     if (project?.id !== projectId || (currentAttempt && currentAttempt.attempt_id !== formal.attempt_id
       && currentAttempt.created_at >= formal.created_at)) return;
-    useStore.setState(executionAttemptState(formal));
+    useStore.setState((state) => executionAttemptState(formal, state.executionHistory));
   }, [projectId, formal]);
 
   const perform = async (action: (signal: AbortSignal) => Promise<void>) => {
@@ -236,17 +244,37 @@ export function useGuidedTask(projectId: string) {
 
   const exportFormal = () => perform(async (signal) => {
     if (!formal) return;
-    const result = await api.exportPackage(projectId, { run_id: formal.attempt_id });
+    const preview = await api.previewExport(projectId, formal.attempt_id, signal, true);
     if (signal.aborted) return;
-    if (!result.verified || result.run_id !== formal.attempt_id) {
-      throw new Error('The exported package did not verify for this formal run.');
+    if (preview.snapshot_id !== formal.snapshot_id) throw new Error('The package no longer matches this run.');
+    setExportReview(preview);
+  });
+
+  const confirmExport = (signature: string) => perform(async (signal) => {
+    if (!formal || !exportReview || exportReview.run_id !== formal.attempt_id) return;
+    try {
+      const result = await api.exportPackage(projectId, {
+        run_id: formal.attempt_id, review_id: exportReview.review_id,
+        ...(exportReview.archive_action === 'archive' && { archived_by: signature.trim() }),
+      }, true);
+      if (signal.aborted) return;
+      if (!result.verified || result.run_id !== formal.attempt_id || result.snapshot_id !== formal.snapshot_id) {
+        throw new Error('The exported package did not verify for this formal run.');
+      }
+      setExported(result);
+      if (result.archive || result.archive_error) {
+        void useStore.getState().refreshExecutionHistory();
+        void useStore.getState().refreshStatus();
+      }
+    } finally {
+      if (!signal.aborted) setExportReview(null);
     }
-    setExported(result);
   });
 
   return {
     task, record, positive, setPositive, negative, setNegative, short, setShort, reason, setReason,
-    busy, message, error, loadError, reloadTask, loadRevision, plan, confirmation, job, formal, formalForPreview, retryableFormal, exported,
+    busy, message, error, loadError, reloadTask, plan, confirmation, job, formal, formalForPreview, retryableFormal, exported,
+    exportReview, confirmExport, cancelExport: () => setExportReview(null),
     discover, inspect, save, confirm, startPreview, cancelPreview, startFormal, cancelFormal, exportFormal,
   };
 }

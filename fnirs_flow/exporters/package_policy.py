@@ -1,4 +1,4 @@
-"""Shared, bounded size-policy handling for package export, verification and import."""
+"""Shared policies for package export, verification and import."""
 
 from __future__ import annotations
 
@@ -14,6 +14,16 @@ ABSOLUTE_MAX_PACKAGE_BYTES = 8 * 1024**3
 MAX_PACKAGE_FILES = 5_000
 MAX_COMPRESSION_RATIO = 1_000
 MAX_MANIFEST_BYTES = 1024**2
+
+
+# Old identifiers are input aliases only. Read existing ZIPs under their original manifest rules.
+EXPORT_PROFILE = "reproducibility_package"
+LEGACY_EXPORT_PROFILES = ("submission_package", "reviewer_package")
+
+
+def validate_export_profile(profile_id: str) -> None:
+    if profile_id != EXPORT_PROFILE and profile_id not in LEGACY_EXPORT_PROFILES:
+        raise ValueError(f"Unsupported package profile: '{profile_id}'. Omit the profile to export a package.")
 
 
 @dataclass(frozen=True)
@@ -100,3 +110,34 @@ def validate_archive_size(zf: zipfile.ZipFile, package_size: int, *, allow_large
                 f"Package member exceeds the {label}: {info.filename}; "
                 f"max_member_bytes={policy.max_member_bytes} ({policy.max_member_bytes / 1024**2:g} MiB)"
             )
+
+
+def required_package_files(profile: str) -> list[str]:
+    """Get required files for a package profile."""
+    # Base required files
+    required = [
+        "plan.json",
+        "manifest.json",
+    ]
+
+    # Profile-specific requirements
+    if profile == "reproducibility_package":
+        required.extend([
+            "execution_dag.json",
+            "adapter_manifest.json",
+            "risk_register.json",
+            "reproducibility_manifest.json",
+        ])
+    elif profile == "reviewer_package":
+        required.extend([
+            "execution_dag.json",
+            "adapter_manifest.json",
+            "risk_register.json",
+            "reproducibility_manifest.json",
+        ])
+    elif profile == "submission_package":
+        required.extend([
+            "risk_register.json",
+        ])
+
+    return required

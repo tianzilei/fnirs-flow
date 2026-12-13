@@ -18,10 +18,12 @@ from fnirs_flow.execution.artifact_writer import (
 )
 from fnirs_flow.execution.artifacts import ArtifactRecord
 from fnirs_flow.execution.backend_worker_router import BackendWorker, BackendWorkerRouter, WorkerValue
+from fnirs_flow.execution.builtin_handlers import read_recording
 from fnirs_flow.execution.dag_payload import execution_atoms
-from fnirs_flow.execution.dag_scheduler import schedule_run_atoms
+from fnirs_flow.execution.dag_scheduler import bind_named_result_inputs, schedule_run_atoms
 from fnirs_flow.execution.engine import RunContext
 from fnirs_flow.execution.errors import ExecutionCancelledError
+from fnirs_flow.execution.method_details import method_details, provenance_offset
 from fnirs_flow.execution.models import AtomExecutionResult, RunExecutionResult
 from fnirs_flow.execution.operation_contracts import (
     PRIMARY_OBSERVATION_PORTS,
@@ -31,6 +33,7 @@ from fnirs_flow.execution.operation_contracts import (
 )
 from fnirs_flow.execution.operation_dispatcher import OperationDispatcher
 from fnirs_flow.execution.operations import OperationRegistry
+from fnirs_flow.execution.python_atoms import bind_python_source
 from fnirs_flow.flow.operation_parameters import resolve_builtin_parameters
 from fnirs_flow.infrastructure.preprocessing_cache import OPERATIONS as CACHE_OPERATIONS
 from fnirs_flow.infrastructure.preprocessing_cache import CacheStep, SourceFingerprint
@@ -131,7 +134,6 @@ def execute_run_dag(
             atom
             for atom in run_atoms
             if canonical_operation(str(atom.get("operation") or atom.get("atom_type", ""))) == "read_run"
-            and atom.get("backend_id")
         ),
         None,
     )
@@ -139,7 +141,8 @@ def execute_run_dag(
         (atom for atom in run_atoms if atom.get("backend_id") not in {None, "", "core"}),
         None,
     )
-    default_backend_id = str((read_atom or fallback_atom or {}).get("backend_id") or "mne_nirs")
+    default_backend_id = str((read_atom or {}).get("backend_id") or (fallback_atom or {}).get("backend_id")
+                             or "mne_nirs")
 
     # Create run output directory
     run_outdir = outdir / run_ctx.run_id
@@ -155,6 +158,7 @@ def execute_run_dag(
     }
     from fnirs_flow.execution.acquisition_handlers import OPERATIONS as acquisition_operations
     from fnirs_flow.execution.acquisition_handlers import AcquisitionAdapter, edge_inputs
+    from fnirs_flow.execution.scientific_handlers import RESEARCH_OPERATIONS
     acquisition_adapter = AcquisitionAdapter(run_outdir)
     explicit_acquisition = any(
         str(atom.get("operation")) in _EXPLICIT_READERS | {
@@ -182,6 +186,8 @@ def execute_run_dag(
         backend_id: str, read_definition: dict[str, Any],
     ) -> tuple[Any, list[ArtifactRecord], dict[str, Any], str, list[str]]:
         worker = router.get(backend_id)
+        options = {k: v for k, v in (read_definition.get("parameters") or {}).items()
+                   if k in ("recording_index", "hardware_format")}
         cache = None if source is None or backend_id != "mne_nirs" else CacheStep(
             cache_root, source, "read_run", dict(read_definition.get("parameters", {})),
             profile=str(worker.profile.python) if worker else "local",
@@ -190,14 +196,17 @@ def execute_run_dag(
         )
         if worker:
             offset = len(worker.records)
-            value = worker.execute("read_run", data_path, {}, cache)
+            value = worker.execute("read_run", data_path, options, cache)
             records = worker.records[offset:]
         else:
             local = adapter_pool.get(backend_id, **adapter_kwargs)
+            start = provenance_offset(local)
             with cache.activate() if cache else nullcontext():
-                value = local.read_run(run_ctx.data_path)
+                value = read_recording(local, run_ctx.data_path, options)
             records = local.artifacts.all() if hasattr(local, "artifacts") else []
         details = _step_provenance(cache, worker)
+        if worker is None:
+            details.update(_adapter_details(local, start, "read_run", value, options))
         return value, records, details, cache.key if cache else "", worker.warnings if worker else []
 
     # Acquisition readers own their input decoding and need no MNE instance.
@@ -317,7 +326,7 @@ def execute_run_dag(
                 backend_id = resolve_atom_backend_id(atom, default_backend_id)
                 data_value, records, details, data_key = raw, initial_artifacts, read_provenance, raw_key
                 reader_warnings = read_warnings
-                if is_read_atom and backend_id != default_backend_id:
+                if is_read_atom and (backend_id != default_backend_id or atom_id != (read_atom or {}).get("atom_id")):
                     data_value, records, details, data_key, reader_warnings = read_input(backend_id, atom)
                 data_result = AtomExecutionResult(
                     atom_id=atom_id,
@@ -351,8 +360,10 @@ def execute_run_dag(
                 # run DAG.  Treating every data-category predecessor as Raw
                 # creates false fan-in conflicts at downstream joins.
                 if is_read_atom:
-                    raw_outputs[atom_id] = raw_input if backend_id == default_backend_id else data_value
-                    raw_keys[atom_id] = input_key if backend_id == default_backend_id else data_key
+                    # Different records can use the same adapter. Bind the value
+                    # and cache lineage returned by this particular read.
+                    raw_outputs[atom_id] = data_value
+                    raw_keys[atom_id] = data_key
                 host._emit_progress(
                     "atom_completed",
                     run_id=run_ctx.run_id,
@@ -448,6 +459,7 @@ def execute_run_dag(
                     }
                 with warnings.catch_warnings(record=True) as caught, ExitStack() as cleanup:
                     warnings.simplefilter("always", RuntimeWarning)
+                    bind_named_result_inputs(atom_id, operation, params, intermediate_state, edges_list)
                     # Inject outputs only from this atom's actual DAG predecessors.
                     host._inject_edge_dependencies(
                         atom_id,
@@ -474,6 +486,7 @@ def execute_run_dag(
                     )
                     if worker:
                         worker.warnings = []
+                    bind_python_source(atom, params)
                     params["_inputs"] = edge_inputs(
                         atom_id, edges_list, intermediate_state,
                         strict_sources={str(a["atom_id"]) for a in run_atoms
@@ -482,7 +495,14 @@ def execute_run_dag(
                     )
                     if operation in _EXPLICIT_READERS:
                         params["_data_path"] = run_ctx.data_path
-                    if operation in _EXPLICIT_READERS or operation in {"sensitivity_analysis", "dcm_fnirs"}:
+                    if operation == "functional_connectivity_similarity":
+                        params["_run_subject"] = run_ctx.subject
+                    if operation == "dot_absorption_reconstruction":
+                        params["_run_identity"] = [run_ctx.subject, run_ctx.session, run_ctx.task,
+                                                   run_ctx.run, run_ctx.run_id]
+                    if operation in _EXPLICIT_READERS or operation in {"sensitivity_analysis", "dcm_fnirs"} or (
+                        operation in RESEARCH_OPERATIONS
+                    ):
                         params["_project_dir"] = host._active_project_dir
                     if operation in _REPORT_OPERATIONS:
                         params["_outdir"] = cleanup.enter_context(TemporaryDirectory(dir=run_outdir))
@@ -510,6 +530,7 @@ def execute_run_dag(
                         )
                     registered = declared_operation if host.registry.has(declared_operation) else operation
 
+                    start = provenance_offset(adapter)
                     # Dispatch based on category
                     if category == "preprocessing" or (category == "validation" and operation == "compute_qc"):
                         params.setdefault("_declared_operation", declared_operation)
@@ -623,6 +644,8 @@ def execute_run_dag(
                             )
                             atom_result.artifacts.append(document)
                             run_result.artifacts.append(document)
+                    if worker is None:
+                        atom_result.provenance.update(_adapter_details(adapter, start, operation, result, params))
                     if host.atom_observer is not None:
                         host.atom_observer(operation, raw_input, params, result)
                     caught_warnings = list(caught)
@@ -749,6 +772,16 @@ def _value_type(value: Any) -> str:
     return value.type_name if isinstance(value, WorkerValue) else type(value).__name__
 
 
+def _adapter_details(adapter: Any, start: int, operation: str, result: Any, params: dict[str, Any]) -> dict[str, Any]:
+    details: dict[str, Any] = {}
+    if settings := method_details(adapter, start, operation, result, params):
+        details["method_settings"] = settings
+    versions = getattr(adapter, "versions", None)
+    if isinstance(versions, dict) and versions:
+        details["backend_versions"] = versions
+    return details
+
+
 def _step_provenance(cache: CacheStep | None, worker: BackendWorker | None) -> dict[str, Any]:
     provenance: dict[str, Any] = {}
     if cache is not None:
@@ -756,4 +789,6 @@ def _step_provenance(cache: CacheStep | None, worker: BackendWorker | None) -> d
     if worker is not None:
         provenance["backend_worker"] = worker.backend_id
         provenance["backend_versions"] = worker.versions
+        if worker.method_settings:
+            provenance["method_settings"] = worker.method_settings
     return provenance

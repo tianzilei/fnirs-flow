@@ -90,8 +90,12 @@ assert not any(name == 'cedalion' or name.startswith('cedalion.') for name in sy
 
 
 def test_cedalion_dependency_profile_detects_wrong_mne_version(monkeypatch):
+    from types import SimpleNamespace
+
     import fnirs_flow.dependencies.resolver as module
 
+    runtime = SimpleNamespace(prefix=module.sys.prefix, version="3.12.0", version_info=(3, 12, 0))
+    monkeypatch.setattr(module, "sys", runtime)
     versions = {"cedalion": "26.5.1", "mne": "1.12.1", "numpy": "2.2.6"}
     monkeypatch.setattr(module.importlib.metadata, "version", versions.__getitem__)
     monkeypatch.setattr(module.importlib.util, "find_spec", lambda name: object())

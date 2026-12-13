@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -17,6 +17,7 @@ from fnirs_flow.application.data_use_cases import load_data_manifest
 from fnirs_flow.application.errors import ProjectRevisionConflictError
 from fnirs_flow.application.execution_use_cases import validate_project_execution
 from fnirs_flow.application.flow_use_cases import compile_project_flow_to_staging, validate_project_flow
+from fnirs_flow.application.guided_contract import has_operator_signoff
 from fnirs_flow.application.guided_task import (
     _GUIDE,
     GuidedTaskChoice,
@@ -30,6 +31,7 @@ from fnirs_flow.application.guided_task import (
     resolve_guided_records,
 )
 from fnirs_flow.application.guided_writes import save_guided_write_receipt
+from fnirs_flow.application.models import OperatorSignature
 from fnirs_flow.application.task_preview import prepare_task_preview
 from fnirs_flow.execution.dag_payload import execution_atoms
 from fnirs_flow.execution.task_inputs import inspect_mne_task_inputs
@@ -90,7 +92,7 @@ class TaskApprovalRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     plan_id: str = Field(min_length=1)
-    approved_by: str = Field(min_length=1, max_length=200)
+    approved_by: OperatorSignature
     preview_record_id: str = Field(min_length=1)
     formal_record_ids: list[str] = Field(min_length=1)
 
@@ -100,11 +102,17 @@ class TaskConfirmationSummary(BaseModel):
     project_id: str
     approved_by: str
     approved_at: str
+    approval_method: Literal["operator_signature"] | None = None
     plan: TaskPlanScope
 
 
 class TaskConfirmation(TaskConfirmationSummary):
     plan: TaskPlan
+    # Kept for existing token-verified receipts. A typed name makes no identity claim.
+    operator_verified: bool = False
+
+    def has_signoff(self) -> bool:
+        return has_operator_signoff(self.model_dump(exclude={"plan"}))
 
 
 def _digest(payload: Any) -> str:
@@ -208,7 +216,10 @@ def _read_plan(
     }
     derived_inputs = {
         pattern: sha256_file(compiled / pattern)
-        for pattern in ("participant_table_manifest.json", "column_role_map.json", "participant_exclusion_manifest.csv")
+        for pattern in (
+            "participant_table_manifest.json", "participant_table.snapshot", "column_role_map.json",
+            "participant_exclusion_manifest.csv",
+        )
         if (compiled / pattern).is_file()
     }
     identity = dict(
@@ -281,14 +292,15 @@ def confirm_task_with_revision(
                 or sorted(request.formal_record_ids) != sorted(plan.formal_record_ids)):
             raise TaskConfirmationError("The model or execution scope changed. Read the plan and confirm again.")
         if not request.approved_by.strip():
-            raise ValueError("Identify the local person who authorized this analysis.")
+            raise ValueError("Enter an operator signature.")
         saved = get_confirmation(store, project_id)
-        if saved and saved.plan.plan_id == plan.plan_id and saved.approved_by == request.approved_by.strip():
+        if (saved and saved.has_signoff() and saved.plan.plan_id == plan.plan_id
+                and saved.approved_by == request.approved_by.strip()):
             return saved, plan.revision
         now = datetime.now(timezone.utc).isoformat()
         confirmation = TaskConfirmation(
             confirmation_id=_digest([plan.plan_id, now]), project_id=project_id,
-            approved_by=request.approved_by.strip(), approved_at=now, plan=plan,
+            approved_by=request.approved_by.strip(), approved_at=now, plan=plan, approval_method="operator_signature",
         )
         target = tx.output_dir / _CONFIRMATION
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -304,6 +316,8 @@ def check_confirmation(
     if (confirmation is None or confirmation.project_id != project_id
             or confirmation.confirmation_id != confirmation_id):
         raise TaskConfirmationError("Read the current task plan and supply its confirmation.")
+    if not confirmation.has_signoff():
+        raise TaskConfirmationError("Sign the current task plan again.")
     try:
         plan, root = _read_plan(store, project_id)
     except (ValueError, OSError) as exc:

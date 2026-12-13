@@ -99,12 +99,24 @@ export const categoryOrder: Record<string, number> = {
 };
 
 const operationAliases: Record<string, string[]> = {
-  build_design_matrix: ['design_matrix', 'study_design'],
+  build_design_matrix: ['design_matrix'],
+  optical_density_conversion: ['optical_density'],
   compute_qc: ['qc_metrics', 'signal_qc'],
   estimate_contrast: ['contrast', 'estimate_contrast'],
   filtering: ['bandpass_filter', 'filter'],
   motion_correction: ['tddr_motion_correction', 'motion_correction'],
 };
+
+const schemaAliases: Record<string, string> = {
+  GLMResult: 'GLMResults',
+  ContrastResult: 'ContrastResults',
+};
+
+export function schemaAccepts(source: string, target: string): boolean {
+  const types = (schema: string) => schema.split('|').map((part) => part.trim()).map((part) => schemaAliases[part] ?? part);
+  const accepted = new Set(types(target));
+  return types(source).every((part) => accepted.has(part));
+}
 
 export function asRecords(value: unknown): Array<Record<string, unknown>> {
   return Array.isArray(value) ? (value as Array<Record<string, unknown>>) : [];
@@ -259,10 +271,7 @@ export function findPort(
 ): AtomPortRecord | undefined {
   if (!atom) return undefined;
   const ports = getAtomPorts(atom).filter((port) => port.direction === direction);
-  if (handle) {
-    return ports.find((port) => port.name === handle) || ports[0];
-  }
-  return ports[0];
+  return handle ? ports.find((port) => port.name === handle) : ports.length === 1 ? ports[0] : undefined;
 }
 
 function edgeTargetHandle(edge: Record<string, unknown>): string {
@@ -271,6 +280,66 @@ function edgeTargetHandle(edge: Record<string, unknown>): string {
 
 function edgeSourceHandle(edge: Record<string, unknown>): string {
   return String(edge.source_handle || edge.sourceHandle || '');
+}
+
+function outputSchema(
+  atom: Record<string, unknown>,
+  port: AtomPortRecord,
+  atomById: Map<string, Record<string, unknown>>,
+  edges: Array<Record<string, unknown>>,
+  visited = new Set<string>()
+): string {
+  if (port.schema !== 'same as input') return port.schema;
+  const id = String(atom.id);
+  if (visited.has(id)) return port.schema;
+  const inputs = getAtomPorts(atom).filter((item) => item.direction === 'in');
+  if (inputs.length !== 1) return port.schema;
+  const incoming = edges.filter((edge) => String(edge.target) === id && edgeTargetHandle(edge) === inputs[0].name);
+  if (incoming.length !== 1 || incoming[0].adapter_id ||
+      (incoming[0].data as Record<string, unknown> | undefined)?.adapter_id) return port.schema;
+  const source = atomById.get(String(incoming[0].source));
+  const sourcePort = findPort(source, edgeSourceHandle(incoming[0]), 'out');
+  if (!source || !sourcePort) return port.schema;
+  visited.add(id);
+  const resolved = outputSchema(source, sourcePort, atomById, edges, visited);
+  return schemaAccepts(resolved, inputs[0].schema) ? resolved : port.schema;
+}
+
+export function displayedAtomPorts(flow: Record<string, unknown>, atom: Record<string, unknown>): AtomPortRecord[] {
+  const ports = getAtomPorts(atom);
+  if (!ports.some((port) => port.direction === 'out' && port.schema === 'same as input')) return ports;
+  const atomById = new Map(flowAtoms(flow).map((item) => [String(item.id), item]));
+  const edges = asRecords(flow.edges);
+  return ports.map((port) => port.direction === 'out' ? { ...port, schema: outputSchema(atom, port, atomById, edges) } : port);
+}
+
+function orderAllowsConnection(source: Record<string, unknown>, target: Record<string, unknown>, policy: OrderPolicy): boolean {
+  if (policy.allow_order_violations) return true;
+  const contract = (atom: Record<string, unknown>, key: string) => {
+    const metadata = atom.metadata as Record<string, unknown> | undefined;
+    const value = (metadata?.order_contract as Record<string, unknown> | undefined)?.[key];
+    return Array.isArray(value) ? value : [];
+  };
+  const sourceCategory = String(source.category || '');
+  const targetCategory = String(target.category || '');
+  const downstream = contract(source, 'allowed_downstream_categories');
+  const upstream = contract(target, 'allowed_upstream_categories');
+  if (downstream.length && !downstream.includes(targetCategory)) return false;
+  if (upstream.length && !upstream.includes(sourceCategory)) return false;
+  if (downstream.includes(targetCategory) || upstream.includes(sourceCategory)) return true;
+  if (targetCategory === 'design' && sourceCategory === 'preprocessing' &&
+      ['design_matrix', 'build_design_matrix'].includes(String(target.operation || target.atom_type))) return true;
+  const sourceRank = categoryOrder[sourceCategory];
+  const targetRank = categoryOrder[targetCategory];
+  return sourceRank === undefined || targetRank === undefined || sourceRank <= targetRank;
+}
+
+export function nextEdgeId(edges: Array<{ id: string }>, source: string, target: string): string {
+  const prefix = `edge-${source}-${target}-`;
+  const existing = new Set(edges.map((edge) => edge.id));
+  let index = edges.length + 1;
+  while (existing.has(prefix + index)) index += 1;
+  return prefix + index;
 }
 
 export function atomTemplateId(atom: Record<string, unknown>) {
@@ -282,17 +351,11 @@ export function atomMatchesChecklistStep(atom: Record<string, unknown>, step: Fl
   const templateId = atomTemplateId(atom);
   const atomType = String(atom.atom_type || '');
   const operation = String(atom.operation || '');
-  const identifiers = new Set([
-    templateId,
-    atomType,
-    operation,
-    ...(operationAliases[operation] || []),
-    ...(operationAliases[atomType] || []),
-  ]);
-  return (
-    step.recommended_template_ids.some((id) => identifiers.has(id)) ||
-    step.recommended_atom_types.some((id) => identifiers.has(id))
-  );
+  const kind = operation || templateId || atomType;
+  if (step.slot_id === 'study_design' && ['design_matrix', 'build_design_matrix'].includes(kind) &&
+      getAtomPorts(atom).some((port) => port.direction === 'in' && port.schema === 'DataManifest')) return true;
+  const identifiers = new Set([templateId, kind, ...(operationAliases[kind] ?? [])]);
+  return [...checklistStepTemplateIds(step), ...step.recommended_atom_types].some((id) => identifiers.has(id));
 }
 
 export function checklistStepTemplateIds(step: FlowChecklistStep): string[] {
@@ -356,8 +419,9 @@ export function findChecklistStepTemplate(
   selectedId?: string
 ): AtomTemplate | undefined {
   return [selectedId, ...checklistStepTemplateIds(step)]
-    .filter(Boolean)
-    .map((id) => templates.find((item) => item.id === id || item.operation === id))
+    .filter((id): id is string => Boolean(id))
+    .map((id) => templates.find((item) => item.id === id || item.legacy_template_ids?.includes(id))
+      ?? templates.find((item) => item.operation === id))
     .find(Boolean);
 }
 
@@ -375,8 +439,23 @@ export function getAtomInputStatuses(
   const atomById = new Map(flowAtoms(flow).map((item) => [String(item.id), item]));
   const targetId = String(atom.id);
   const edges = asRecords(flow.edges);
-  return getAtomPorts(atom)
-    .filter((port) => port.direction === 'in')
+  const inputs = getAtomPorts(atom).filter((port) => port.direction === 'in');
+  if (atomTemplateId(atom) === 'atom_first_level_glm' && inputs.length === 1
+      && inputs[0].name === 'input_data' && inputs[0].schema === 'HaemoglobinData + DesignMatrix') {
+    const incoming = edges.filter((edge) => String(edge.target) === targetId);
+    return [['haemoglobin', 'HaemoglobinData'], ['design_matrix', 'DesignMatrix']].map(([name, schema]) => {
+      const matching = incoming.filter((edge) => {
+        if (edgeTargetHandle(edge) !== 'input_data' || edge.adapter_id) return false;
+        const source = atomById.get(String(edge.source));
+        const port = findPort(source, edgeSourceHandle(edge), 'out');
+        return Boolean(source && port && outputSchema(source, port, atomById, edges) === schema);
+      });
+      const edge = incoming.length <= 2 && matching.length === 1 ? matching[0] : undefined;
+      return { name, schema, required: true, connected: Boolean(edge),
+        ...(edge && { source_atom_id: String(edge.source), source_handle: edgeSourceHandle(edge) }) };
+    });
+  }
+  return inputs
     .map((port) => {
       const edge = edges.find(
         (candidate) => String(candidate.target) === targetId && edgeTargetHandle(candidate) === port.name
@@ -414,7 +493,7 @@ export function templatePorts(template: AtomTemplate): AtomPortRecord[] {
 export function createFlowAtomFromTemplate(template: AtomTemplate, id: string, position: { x: number; y: number }) {
   const blueprint = { ...(template.flow_atom_blueprint || {}) };
   const ports = asRecords(blueprint.ports).length > 0
-    ? asRecords(blueprint.ports).map((port) => normalizePortRecord(port))
+    ? asRecords(blueprint.ports).map((port) => ({ ...port, ...normalizePortRecord(port) }))
     : templatePorts(template);
   const blueprintMetadata = (blueprint.metadata as Record<string, unknown>) || {};
   return {
@@ -604,52 +683,22 @@ export function connectionProblem(
       edge.target === connection.target &&
       String(edge.targetHandle || findPort(targetAtom, edge.targetHandle, 'in')?.name || 'input') === targetPort.name
   );
-  if (targetPort.required && targetAlreadyConnected) return `Input '${targetPort.name}' is already connected.`;
+  if (targetAlreadyConnected) return `Input '${targetPort.name}' is already connected.`;
 
-  if (sourcePort.schema !== targetPort.schema) {
-    return `Schema mismatch: ${sourcePort.schema} cannot feed ${targetPort.schema} without an adapter.`;
+  const sourceSchema = outputSchema(sourceAtom, sourcePort, atomById, asRecords(edges));
+  if (!schemaAccepts(sourceSchema, targetPort.schema)) {
+    return `Schema mismatch: ${sourceSchema} cannot feed ${targetPort.schema} without an adapter.`;
   }
 
   if (wouldCreateCycle(edges, connection.source, connection.target)) return 'Cycle blocked: this link would feed a downstream atom back upstream.';
 
   const sourceCategory = String(sourceAtom?.category || '');
   const targetCategory = String(targetAtom?.category || '');
-  const sourceRank = categoryOrder[sourceCategory];
-  const targetRank = categoryOrder[targetCategory];
-  if (!policy.allow_order_violations && sourceRank !== undefined && targetRank !== undefined && sourceRank > targetRank) {
+  if (!orderAllowsConnection(sourceAtom, targetAtom, policy)) {
     return `Order policy blocked: ${sourceCategory} cannot feed earlier-stage ${targetCategory}.`;
   }
 
   return null;
-}
-
-export function maybeConnectLastCompatible(
-  flow: Record<string, unknown>,
-  atom: Record<string, unknown>
-): Record<string, unknown> {
-  const atoms = flowAtoms(flow).filter((item) => String(item.id) !== String(atom.id));
-  const targetPort = findPort(atom, undefined, 'in');
-  if (!targetPort) return flow;
-
-  const candidates = atoms
-    .map((candidate) => ({ atom: candidate, port: findPort(candidate, undefined, 'out') }))
-    .filter((candidate) => candidate.port?.schema === targetPort.schema);
-  const source = candidates[candidates.length - 1];
-  if (!source?.port) return flow;
-
-  const edges = asRecords(flow.edges);
-  const targetAlreadyConnected = edges.some(
-    (existing) => String(existing.target) === String(atom.id) && edgeTargetHandle(existing) === targetPort.name
-  );
-  if (targetAlreadyConnected) return flow;
-  const edge = {
-    id: `edge-${String(source.atom.id)}-${String(atom.id)}-${edges.length + 1}`,
-    source: String(source.atom.id),
-    target: String(atom.id),
-    source_handle: source.port.name,
-    target_handle: targetPort.name,
-  };
-  return { ...flow, edges: [...edges, edge] };
 }
 
 export function connectAtomRequiredInputs(
@@ -666,7 +715,9 @@ export function connectAtomRequiredInputsWithReport(
   allowedSourceIds?: Set<string>
 ): ConnectReport {
   const targetId = String(targetAtom.id);
-  const atoms = flowAtoms(flow).filter((item) => String(item.id) !== targetId);
+  const allAtoms = flowAtoms(flow);
+  const atoms = allAtoms.filter((item) => String(item.id) !== targetId);
+  const atomById = new Map(allAtoms.map((atom) => [String(atom.id), atom]));
   let edges = asRecords(flow.edges);
   const connectedEdges: Array<Record<string, unknown>> = [];
   const skippedInputs: ConnectSkippedInput[] = [];
@@ -690,18 +741,13 @@ export function connectAtomRequiredInputsWithReport(
     const candidates = atoms
       .map((candidate) => ({
         atom: candidate,
-        port: getAtomPorts(candidate).find((port) => port.direction === 'out' && port.schema === targetPort.schema),
+        port: getAtomPorts(candidate).find((port) => port.direction === 'out' &&
+          schemaAccepts(outputSchema(candidate, port, atomById, edges), targetPort.schema)),
       }))
       .filter((candidate) => {
         if (!candidate.port) return false;
         if (allowedSourceIds && !allowedSourceIds.has(String(candidate.atom.id))) return false;
-        const sourceCategory = String(candidate.atom.category || '');
-        const targetCategory = String(targetAtom.category || '');
-        const sourceRank = categoryOrder[sourceCategory];
-        const targetRank = categoryOrder[targetCategory];
-        if (!policy.allow_order_violations && sourceRank !== undefined && targetRank !== undefined && sourceRank > targetRank) {
-          return false;
-        }
+        if (!orderAllowsConnection(candidate.atom, targetAtom, policy)) return false;
         const edgeLike = edges.map((edge) => ({
           id: String(edge.id),
           source: String(edge.source),
@@ -713,7 +759,8 @@ export function connectAtomRequiredInputsWithReport(
     if (!source?.port) {
       const allOutputAtoms = atoms.filter((atom) => getAtomPorts(atom).some((port) => port.direction === 'out'));
       const schemaMatches = allOutputAtoms.filter((atom) =>
-        getAtomPorts(atom).some((port) => port.direction === 'out' && port.schema === targetPort.schema)
+        getAtomPorts(atom).some((port) => port.direction === 'out' &&
+          schemaAccepts(outputSchema(atom, port, atomById, edges), targetPort.schema))
       );
       const allowedSchemaMatches = allowedSourceIds
         ? schemaMatches.filter((atom) => allowedSourceIds.has(String(atom.id)))
@@ -724,11 +771,7 @@ export function connectAtomRequiredInputsWithReport(
         target: String(edge.target),
       })) as Edge[];
       const cycleFreeMatches = allowedSchemaMatches.filter((atom) => !wouldCreateCycle(edgeLike, String(atom.id), targetId));
-      const orderAllowedMatches = cycleFreeMatches.filter((atom) => {
-        const sourceRank = categoryOrder[String(atom.category || '')];
-        const targetRank = categoryOrder[String(targetAtom.category || '')];
-        return policy.allow_order_violations || sourceRank === undefined || targetRank === undefined || sourceRank <= targetRank;
-      });
+      const orderAllowedMatches = cycleFreeMatches.filter((atom) => orderAllowsConnection(atom, targetAtom, policy));
       let reason = 'no_schema_match';
       if (allOutputAtoms.length === 0) reason = 'no_upstream_atoms';
       else if (schemaMatches.length === 0) reason = 'schema_mismatch';
@@ -745,7 +788,7 @@ export function connectAtomRequiredInputsWithReport(
     }
 
     const edge = {
-      id: `edge-${String(source.atom.id)}-${targetId}-${edges.length + 1}`,
+      id: nextEdgeId(edges.map((item) => ({ id: String(item.id) })), String(source.atom.id), targetId),
       source: String(source.atom.id),
       target: targetId,
       source_handle: source.port.name,

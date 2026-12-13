@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import uuid
 from collections.abc import Callable
@@ -23,14 +24,13 @@ from fnirs_flow.domain.project_flow import assert_project_editable
 from fnirs_flow.domain.project_models import ProjectRead, ProjectSnapshot
 from fnirs_flow.infrastructure.concurrency import get_lock_registry
 from fnirs_flow.infrastructure.portability import contains_absolute_local_path
+from fnirs_flow.infrastructure.store.access import StoreAccess
 from fnirs_flow.infrastructure.transaction import ProjectTransaction
 
 logger = logging.getLogger(__name__)
 
 
-class ProjectWriteMixin:
-    """Write-side project mutations: creation, Flow/state saves, drafts, and snapshots."""
-
+class ProjectWriteMixin(StoreAccess):
     def _persist(self, project_id: str, *, reason: str = "metadata_updated") -> None:
         """Atomically write metadata and replace the canonical project bundle."""
         # Skip if a transaction is active — the transaction will persist on commit
@@ -172,22 +172,40 @@ class ProjectWriteMixin:
             if not self.ensure_project_loaded(project_id):
                 return False
             with self._lock:
-                self._replace_flow(project_id, normalized_flow)
+                self._replace_flow(project_id, normalized_flow, editing=True)
                 self._schedule_flow_save(project_id)
             return True
         with self.edit_project(project_id, "flow_saved") as transaction:
             if not allow_read_only:
                 assert_project_editable(self, project_id)
-            self._replace_flow(project_id, normalized_flow)
+            self._replace_flow(project_id, normalized_flow, editing=True)
             if transaction is not None:
                 transaction.commit()
         return True
 
-    def _replace_flow(self, project_id: str, flow: dict[str, Any]) -> None:
-        self._projects[project_id].update(flow=flow, flow_version=uuid.uuid4().hex, state={})
+    def _replace_flow(self, project_id: str, flow: dict[str, Any], *, editing: bool = False) -> str:
+        if editing:
+            previous = self._projects[project_id].get("flow") or {}
+            if flow.get("flow_id") == previous.get("flow_id"):
+                previous_metadata = previous.get("metadata")
+                generation = previous_metadata.get("ai_generation") if isinstance(previous_metadata, dict) else None
+                if isinstance(generation, dict) and any(
+                    generation.get(key) is not None for key in ("base_flow_version", "confirmed_flow_sha256")
+                ):
+                    # Editors can change Flow values but cannot replace its server-recorded approval.
+                    metadata = flow.get("metadata")
+                    flow["metadata"] = {**(metadata if isinstance(metadata, dict) else {}), "ai_generation": generation}
+        version = uuid.uuid4().hex
+        self._projects[project_id].update(flow=flow, flow_version=version, state={})
+        return version
 
-    def save_flow_versioned(self, project_id: str, flow: dict[str, Any], expected_version: str) -> str | None:
+    def save_flow_versioned(
+        self, project_id: str, flow: dict[str, Any], expected_version: str, *,
+        state_for_saved_flow: Callable[[dict[str, Any], int], dict[str, Any]] | None = None,
+    ) -> str | None:
         """Compare and persist under the project cross-process write lock."""
+        from fnirs_flow.domain.project_flow import preserve_guided_setup
+
         if self._find_project(project_id) is None:
             return None
         self.cancel_debounce(project_id)
@@ -201,7 +219,11 @@ class ProjectWriteMixin:
                 previous = self._projects[project_id]
                 self._projects[project_id] = metadata
                 try:
-                    self.update_flow(project_id, flow)
+                    self.update_flow(project_id, preserve_guided_setup(flow, metadata.get("flow")))
+                    if state_for_saved_flow is not None:
+                        project = self._projects[project_id]
+                        revision = self.read_current_revision(project_id) + 1
+                        project["state"].update(state_for_saved_flow(project["flow"], revision))
                     manifest = tx.commit()
                     self._projects[project_id]["revision"] = int(manifest["revision"])
                 except Exception:
@@ -219,7 +241,7 @@ class ProjectWriteMixin:
             if transaction is not None:
                 transaction.commit()
 
-    def save_draft(self, project_id: str, draft_flow: dict[str, Any]) -> bool:
+    def save_draft(self, project_id: str, draft_flow: dict[str, Any], *, base_revision: int | None = None) -> bool:
         """Save a draft flow without overwriting the current project flow.
 
         The draft is stored as pending_draft until confirmed or discarded.
@@ -228,6 +250,10 @@ class ProjectWriteMixin:
             return False
         with self.edit_project(project_id, "draft_saved") as transaction:
             assert_project_editable(self, project_id)
+            if base_revision is not None:
+                current_revision = self.read_current_revision(project_id)
+                if current_revision != base_revision:
+                    raise ProjectRevisionConflictError(current_revision, base_revision)
             self._projects[project_id]["pending_draft"] = draft_flow
             if transaction is not None:
                 transaction.commit()
@@ -235,10 +261,10 @@ class ProjectWriteMixin:
 
     def confirm_draft(
         self, project_id: str, *, review: Callable[[dict[str, Any]], None] | None = None,
-    ) -> dict[str, Any] | None:
+    ) -> tuple[dict[str, Any], str] | None:
         """Accept the pending draft as the current project flow.
 
-        Returns the confirmed flow, or None if no draft exists.
+        Return the confirmed Flow and its editor token from the same transaction.
         """
         if self._find_project(project_id) is None:
             return None
@@ -249,20 +275,22 @@ class ProjectWriteMixin:
                 return None
             if review is not None:
                 review(draft)
-            self._replace_flow(project_id, draft)
+            version = self._replace_flow(project_id, draft)
             self._projects[project_id]["pending_draft"] = None
             if transaction is not None:
                 transaction.commit()
-            return draft
+            return draft, version
 
-    def discard_draft(self, project_id: str) -> bool:
-        """Discard the pending draft without applying it."""
+    def discard_draft(self, project_id: str, *, check: Callable[[dict[str, Any]], None]) -> bool:
+        """Check the current pending draft before discarding it in the same transaction."""
         if self._find_project(project_id) is None:
             return False
         with self.edit_project(project_id, "draft_discarded") as transaction:
             assert_project_editable(self, project_id)
-            if self._projects[project_id].get("pending_draft") is None:
+            draft = self._projects[project_id].get("pending_draft")
+            if draft is None:
                 return False
+            check(draft)
             self._projects[project_id]["pending_draft"] = None
             if transaction is not None:
                 transaction.commit()
@@ -278,11 +306,24 @@ class ProjectWriteMixin:
                 return
             self._bundles.save(project_id, reason=reason)
 
-    def bind_dataset(self, dataset_id: str, local_path: Path, *, project_id: str | None = None) -> None:
+    def bind_dataset(
+        self, dataset_id: str, local_path: Path, *, project_id: str | None = None, for_discovery: bool = False,
+    ) -> str | None:
         """Bind a dataset for this project, or update the legacy global store."""
         with self._lock:
             bindings = self._project_bindings(project_id) if project_id else self._uri_bindings
+            if project_id and for_discovery:
+                key = "workspace-" + sha256(f"{dataset_id}\n{local_path.resolve()}".encode()).hexdigest()
+                bindings.bind(dataset_id, local_path, key)
+                return key
+            if project_id:
+                workspace = self._active_workspace_settings(project_id)
+                key = str(workspace.get("binding_key", ""))
+                if workspace.get("dataset_id") == dataset_id and re.fullmatch(r"workspace-[0-9a-f]{64}", key):
+                    bindings.bind(dataset_id, local_path, key)
+                    return key
             bindings.bind(dataset_id, local_path)
+            return None
 
     def unbind_dataset(self, dataset_id: str) -> None:
         """Remove a legacy global dataset binding."""

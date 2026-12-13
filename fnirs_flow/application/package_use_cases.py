@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import uuid
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timezone
@@ -13,14 +12,27 @@ from typing import Any
 
 from fnirs_flow.application.errors import StaleCompiledPlanError
 from fnirs_flow.application.flow_use_cases import assert_compiled_plan_current
-from fnirs_flow.application.models import ExportResult, ProjectRead
+from fnirs_flow.application.models import (
+    ConfirmedExportResult,
+    ExportConfirmation,
+    ExportPreview,
+    ExportPreviewRequest,
+    ExportResult,
+    ProjectRead,
+)
 from fnirs_flow.execution.dag_payload import execution_atoms
+from fnirs_flow.exporters.package_policy import EXPORT_PROFILE, validate_export_profile
 from fnirs_flow.flow.snapshots import ProjectSnapshot as Snapshot
+from fnirs_flow.infrastructure.canonical_json import canonical_json_sha256
 from fnirs_flow.infrastructure.filesystem import remove_macos_metadata_paths
 from fnirs_flow.infrastructure.project_bundle import ProjectBundleError
 from fnirs_flow.infrastructure.project_store import ProjectStore
 
 logger = logging.getLogger(__name__)
+
+
+class ExportReviewChanged(ValueError):
+    """The portable data no longer matches the list the user reviewed."""
 
 
 class PackageUseCases:
@@ -99,13 +111,17 @@ def _read_export_attempts(outdir: Path, project_id: str) -> list[dict[str, Any]]
 
 def _export_formal_run_package(
     store: ProjectStore, project_id: str, run_id: str, snapshot_id: str | None, include_history: bool,
-) -> ExportResult:
+    *, guided_only: bool = False, review: ExportPreviewRequest | None = None,
+) -> ExportResult | ExportPreview:
     from tempfile import TemporaryDirectory
 
     from fnirs_flow.application.run_exports import (
         RunExportError,
+        _completed_recording_ids,
         formal_run_package_dir,
         open_run_export,
+        require_guided_formal_job,
+        require_guided_run_approval,
         validate_formal_run_id,
     )
 
@@ -122,7 +138,9 @@ def _export_formal_run_package(
 
         attempts = _read_export_attempts(committed / "outputs", project_id)
         selected = next((row for row in attempts if row["attempt_id"] == run_id), None)
-        if selected is None or (selected.get("status") in {"queued", "running"} and not selected.get("result")):
+        if guided_only:
+            require_guided_formal_job(selected, project_id, run_id)
+        elif selected is None or (selected.get("status") in {"queued", "running"} and not selected.get("result")):
             # Older job managers could finish a job in the workspace without
             # saving its terminal record. Its outputs still require a proof
             # from a committed archive or original execution revision below.
@@ -137,22 +155,55 @@ def _export_formal_run_package(
         with open_run_export(
             store, project_id, run_id, snapshot_id, selected,
             committed=committed, committed_reason=committed_manifest.get("reason", ""),
+            isolate_legacy=review is not None,
         ) as source:
+            if guided_only:
+                attempt = source[2]
+                require_guided_run_approval(attempt, _completed_recording_ids(attempt["result"]["runs"]))
             destination = formal_run_package_dir(store.get_run_package_dir(project_id), include_history=include_history)
-            return _write_project_package(destination, project_id, "reproducibility_package",
-                                          *source, snapshots, attempts, include_history, run_id=run_id, store=store)
+            result = _write_project_package(destination, project_id, *source, snapshots, attempts, include_history,
+                                            run_id=run_id, store=store, review=review)
+        if isinstance(review, ExportConfirmation) and review.archived_by:
+            if not isinstance(result, ExportResult) or not result.verified or result.run_id != run_id:
+                raise RunExportError("RUN_PACKAGE_INVALID", "The ZIP does not match the selected run.")
+            return _archive_after_export(store, project_id, run_id, review, result, guided_only=guided_only)
+        return result
+
+
+def _archive_after_export(
+    store: ProjectStore, project_id: str, run_id: str, review: ExportConfirmation, result: ExportResult,
+    *, guided_only: bool,
+) -> ConfirmedExportResult:
+    """Preserve the verified download even when the separate archive transaction fails."""
+    from fnirs_flow.application.run_exports import archive_formal_run
+
+    assert review.archived_by
+    receipt = ConfirmedExportResult(**result.model_dump())
+    try:
+        receipt.archive = archive_formal_run(
+            store, project_id, run_id, archived_by=review.archived_by, expected_review_id=review.review_id,
+            guided_only=guided_only,
+        )
+        if receipt.archive is None:
+            raise ValueError("Project no longer available")
+    except Exception:
+        logger.exception("Archiving after ZIP export failed for %s / %s", project_id, run_id)
+        receipt.archive_error = "ZIP ready, but archiving was not confirmed. Check the run and retry from Create ZIP."
+    return receipt
 
 
 def export_project_package(
     store: ProjectStore,
     project_id: str,
-    profile_id: str = "reproducibility_package",
+    profile_id: str = EXPORT_PROFILE,
     *,
     snapshot_id: str | None = None,
     attempt_id: str | None = None,
     run_id: str | None = None,
     include_history: bool = False,
-) -> ExportResult | None:
+    guided_only: bool = False,
+    review: ExportPreviewRequest | None = None,
+) -> ExportResult | ExportPreview | None:
     """Export a compiled project as a .fnirsflow.zip package.
 
     Project exports use the current compilation. A formal run export uses
@@ -161,12 +212,17 @@ def export_project_package(
     if not store.project_exists(project_id):
         return None
 
+    if review is not None and (review.run_id != run_id or snapshot_id or attempt_id or include_history):
+        raise ValueError("The review must select the current plan or one completed run.")
+    if guided_only and (not run_id or snapshot_id is not None or attempt_id is not None or include_history):
+        raise ValueError("Guided Task export accepts only a formal run ID.")
     if run_id is not None and attempt_id is not None and run_id != attempt_id:
         raise ValueError("run_id and attempt_id identify different executions.")
+    validate_export_profile(profile_id)
     if run_id is not None:
-        if profile_id != "reproducibility_package":
-            raise ValueError("Run-specific export requires the reproducibility_package profile.")
-        return _export_formal_run_package(store, project_id, run_id, snapshot_id, include_history)
+        return _export_formal_run_package(
+            store, project_id, run_id, snapshot_id, include_history, guided_only=guided_only, review=review,
+        )
 
     with store.lock_project(project_id, "export_project"):
         if not store.ensure_project_loaded(project_id):
@@ -174,13 +230,13 @@ def export_project_package(
         project = store.get(project_id)
         if project is None:
             return None
-        return _export_workspace_package(store, project, profile_id, snapshot_id, attempt_id, include_history)
+        return _export_workspace_package(store, project, snapshot_id, attempt_id, include_history, review)
 
 
 def _export_workspace_package(
-    store: ProjectStore, project: ProjectRead, profile_id: str, snapshot_id: str | None,
-    attempt_id: str | None, include_history: bool,
-) -> ExportResult | None:
+    store: ProjectStore, project: ProjectRead, snapshot_id: str | None,
+    attempt_id: str | None, include_history: bool, review: ExportPreviewRequest | None,
+) -> ExportResult | ExportPreview | None:
     project_id = project.id
     outdir = store.get_output_dir(project_id)
     snapshots = store.get_project_snapshots(project_id)
@@ -189,7 +245,7 @@ def _export_workspace_package(
     if attempt_id is not None:
         if selected_attempt is None:
             raise ValueError(f"Unknown project execution attempt: {attempt_id}")
-        if selected_attempt.get("result") and profile_id == "reproducibility_package":
+        if selected_attempt.get("result"):
             return _export_formal_run_package(store, project_id, attempt_id, snapshot_id, include_history)
 
     compiled_dir = outdir / "compiled"
@@ -204,11 +260,15 @@ def _export_workspace_package(
             None,
         )
         if selected_snapshot is None:
+            # A compiled plan can predate its first saved snapshot. Preview and
+            # confirmation must identify it identically without saving a revision.
+            identity = canonical_json_sha256([project_id, project.revision, current_flow])
+            compiled_at = (compiled_dir / "plan.json").stat().st_mtime
             selected_snapshot = Snapshot(
-                snapshot_id=f"snap-export-{uuid.uuid4().hex[:12]}",
+                snapshot_id=f"snap-export-{identity[:24]}",
                 flow=current_flow,
                 revision=int(project.revision),
-                created_at=datetime.now(timezone.utc).isoformat(),
+                created_at=datetime.fromtimestamp(compiled_at, timezone.utc).isoformat(),
                 description="Package export snapshot",
             ).model_dump()
     else:
@@ -242,18 +302,19 @@ def _export_workspace_package(
                 f"not {selected_snapshot.get('snapshot_id')}"
             )
 
-    profile_folder = f"{profile_id}-with-history" if include_history else profile_id
+    profile_folder = f"{EXPORT_PROFILE}-with-history" if include_history else EXPORT_PROFILE
     revision_dir = store.get_run_package_dir(project_id) / "project" / f"revision-{project.revision:08d}"
     destination = revision_dir / profile_folder
-    return _write_project_package(destination, project_id, profile_id, compiled_dir, selected_snapshot,
-                                  selected_attempt, snapshots, attempts, include_history)
+    return _write_project_package(destination, project_id, compiled_dir, selected_snapshot,
+                                  selected_attempt, snapshots, attempts, include_history, review=review)
 
 
 def _write_project_package(
-    final_dir: Path, project_id: str, profile_id: str, source: Path, selected_snapshot: dict[str, Any],
+    final_dir: Path, project_id: str, source: Path, selected_snapshot: dict[str, Any],
     selected_attempt: dict[str, Any] | None, snapshots: list[dict[str, Any]], attempts: list[dict[str, Any]],
     include_history: bool, *, run_id: str | None = None, store: ProjectStore | None = None,
-) -> ExportResult:
+    review: ExportPreviewRequest | None = None,
+) -> ExportResult | ExportPreview:
     import shutil
     import tempfile
 
@@ -263,18 +324,38 @@ def _write_project_package(
         verify_formal_run_package,
     )
     from fnirs_flow.exporters.package_exporter import (
-        expected_single_run_content,
+        expected_package_content,
         export_package,
         get_package_contents,
+        package_review_id,
         read_single_run_content,
     )
+
+    reviewed = None
+    if review is not None:
+        reviewed = expected_package_content(source, selected_snapshot, selected_attempt)
+        already_archived = (selected_attempt or {}).get("run_evidence_source") == "external_run_archive"
+        preview = ExportPreview(
+            project_id=project_id, run_id=run_id, snapshot_id=selected_snapshot["snapshot_id"],
+            review_id=package_review_id(project_id, run_id, reviewed),
+            contents=list(reviewed[0]["files"]),
+            archive_action="none" if not run_id else "already_archived" if already_archived else "archive",
+        )
+        if not isinstance(review, ExportConfirmation):
+            return preview
+        if preview.review_id != review.review_id:
+            raise ExportReviewChanged
+        if preview.archive_action == "archive" and not review.archived_by:
+            raise ValueError("Enter an operator signature to archive this run after ZIP creation.")
+        if preview.archive_action != "archive" and review.archived_by:
+            raise ValueError("This export does not require a new archive signature.")
 
     try:
         if run_id and not include_history:
             assert selected_attempt is not None
             equivalent = reuse_published_run_package(
                 final_dir.parent, project_id, run_id,
-                lambda: expected_single_run_content(source, selected_snapshot, selected_attempt),
+                lambda: reviewed or expected_package_content(source, selected_snapshot, selected_attempt),
             )
             if equivalent is not None:
                 return equivalent
@@ -284,12 +365,13 @@ def _write_project_package(
             export_package(
                 source,
                 tmp_pkg,
-                profile_id=profile_id,
                 selected_snapshot=selected_snapshot,
                 selected_attempt=selected_attempt,
                 snapshot_history=snapshots if include_history else (),
                 attempt_history=attempts if include_history else (),
             )
+            if reviewed is not None and read_single_run_content(tmp_pkg) != reviewed:
+                raise ExportReviewChanged
             receipt: ExportResult
             publication: AbstractContextManager[None] = nullcontext()
             if run_id:
@@ -301,7 +383,7 @@ def _write_project_package(
                 publication = store.lock_run_package(project_id)
             else:
                 receipt = ExportResult(
-                    package_path=str(tmp_pkg), size_bytes=tmp_pkg.stat().st_size, profile=profile_id,
+                    package_path=str(tmp_pkg), size_bytes=tmp_pkg.stat().st_size,
                     contents=get_package_contents(tmp_pkg), snapshot_id=selected_snapshot.get("snapshot_id"),
                 )
             with publication:
@@ -321,6 +403,8 @@ def _write_project_package(
                     staged.replace(pkg_path)
                 remove_macos_metadata_paths(final_dir.parent if run_id else final_dir.parent.parent)
         return receipt.model_copy(update={"package_path": str(pkg_path)})
+    except ExportReviewChanged:
+        raise
     except Exception as e:
         logger.error("Package export failed: %s", e)
         raise

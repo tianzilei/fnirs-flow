@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react';
+import { ConfirmButton } from '../components/ConfirmButton';
+import { hasDraftChanges } from '../features/flow/editorIdentity';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { formatApiError, getExampleFlow, listExampleFlows, type ExampleFlowSummary } from '../api/client';
 import { useStore } from '../store';
 import { AIDraftReviewPanel } from '../components/AIDraftReviewPanel';
-import { FlowCanvas } from '../components/FlowCanvas';
+import { FlowCanvas, type FlowCanvasHandle } from '../components/FlowCanvas';
 import { FlowChecklistPanel } from '../components/FlowChecklistPanel';
 import { Sidebar } from '../components/Sidebar';
 import { ValidationPanel } from '../components/ValidationPanel';
@@ -14,6 +16,7 @@ const ignorePreviewChanges = () => {};
 
 export function FlowBuilder() {
   const { id: projectId } = useParams();
+  const canvas = useRef<FlowCanvasHandle>(null);
   const [searchParams, setSearchParams] = useSearchParams();
   const [preview, setPreview] = useState<{ projectId: string; flow: Record<string, unknown> } | null>(null);
   const showAIDraft = searchParams.get('ai') === '1';
@@ -43,6 +46,8 @@ export function FlowBuilder() {
   const previewFlow = showAIDraft && preview?.projectId === project?.id ? preview?.flow : undefined;
   const flow = useStore((s) => s.flow);
   const flowVersion = useStore((s) => s.flowVersion);
+  const flowLoadError = useStore((s) => s.flowLoadError);
+  const selectProject = useStore((s) => s.selectProject);
   const compiledRevision = useStore((s) => s.readiness?.compiled_revision);
   const setFlow = useStore((s) => s.setFlow);
   const flowConflict = useStore((s) => s.flowConflict);
@@ -68,11 +73,25 @@ export function FlowBuilder() {
     };
   }, []);
 
+  const dirty = useStore((s) => hasDraftChanges(s.flow, s.savedFlow));
+  const downloadDraft = () => {
+    const link = document.createElement('a');
+    const url = URL.createObjectURL(new Blob([JSON.stringify(flow, null, 2)], { type: 'application/json' }));
+    link.href = url; link.download = 'flow-draft.json'; link.click(); URL.revokeObjectURL(url);
+  };
+
   const handleLoadExample = async (exampleId: string) => {
-    if (readOnly) return;
+    if (readOnly || project?.id !== projectId) return;
+    const draft = useStore.getState().flow;
     setLoadingExample(exampleId);
     try {
       const nextFlow = await getExampleFlow(exampleId);
+      const current = useStore.getState();
+      if (current.project?.id !== projectId || current.importStatus?.read_only) return;
+      if (current.flow !== draft) {
+        useStore.setState({ error: { message: 'The draft changed. Review it before loading the example again.' } });
+        return;
+      }
       setConfiguringNode(false);
       setFocusedAtomId(null);
       setFocusedChecklistSlotId(null);
@@ -81,7 +100,7 @@ export function FlowBuilder() {
       setFlow(structuredClone(nextFlow));
       useStore.setState({
         error: {
-          message: 'Example flow loaded',
+          kind: 'success', message: 'Example flow loaded',
           detail: `${String(nextFlow.flow_id || exampleId)} is ready to review and save.`,
         },
       });
@@ -100,9 +119,20 @@ export function FlowBuilder() {
     }
   };
 
+  if (flowLoadError && project) {
+    return (
+      <section className="warning" role="alert">
+        <p>Could not load the saved Flow. {flowLoadError}</p>
+        <button type="button" className="ghost-button" onClick={() => void selectProject(project)}>Retry loading Flow</button>
+      </section>
+    );
+  }
+
   return (
     <div className={`canvas-layout ${showAIDraft ? `reviewing-draft${previewFlow ? ' previewing-draft' : ''}` : configuringNode ? 'configuring-node' : ''}`}>
       <Sidebar
+        onAdd={readOnly || previewFlow ? undefined : (atom) => canvas.current?.addTemplate(atom)}
+        initialTemplateId={searchParams.get('template') ?? ''}
         highlightedTemplateIds={activeChecklistStep?.templateIds || []}
         checklistRecommendations={activeChecklistStep?.recommendations || []}
         activeChecklistLabel={activeChecklistStep?.label || ''}
@@ -113,11 +143,7 @@ export function FlowBuilder() {
           <div className="warning" role="alert">
             The saved Flow changed in another editor. Your draft is preserved here.
             <div className="button-group">
-              <button type="button" className="ghost-button compact" onClick={() => {
-                const link = document.createElement('a');
-                const url = URL.createObjectURL(new Blob([JSON.stringify(flow, null, 2)], { type: 'application/json' }));
-                link.href = url; link.download = 'flow-draft.json'; link.click(); URL.revokeObjectURL(url);
-              }}>Download draft</button>
+              <button type="button" className="ghost-button compact" onClick={downloadDraft}>Download draft</button>
               <button type="button" className="ghost-button compact" onClick={() => {
                 if (window.confirm('Replace this draft with the saved Flow? Download your draft first to keep a copy.')) {
                   void reloadFlow();
@@ -135,14 +161,16 @@ export function FlowBuilder() {
           <GuidedPlanBanner key={project.id} projectId={project.id}
             flowVersion={flowVersion} compiledRevision={compiledRevision} />
         )}
-        {previewFlow && <p className="flow-preview-banner" role="status">Candidate preview · read only</p>}
+        {previewFlow && <p className="flow-preview-banner" role="status">Draft preview · read only</p>}
         <FlowCanvas
+          ref={canvas}
           key={previewFlow ? `preview-${String(previewFlow.flow_id)}` : canvasResetVersion}
           flow={previewFlow ?? flow}
           graphLabel={showAIDraft && !previewFlow ? 'Current Flow' : undefined}
           onChange={previewFlow ? ignorePreviewChanges : setFlow}
           readOnly={readOnly || Boolean(previewFlow)}
           focusedAtomId={previewFlow ? null : focusedAtomId}
+          linkedAtomId={previewFlow ? null : searchParams.get('node')}
           activeChecklistStep={previewFlow ? null : activeChecklistStep}
           onInspectingChange={setConfiguringNode}
         />
@@ -153,17 +181,23 @@ export function FlowBuilder() {
           projectId={project.id}
           projectName={project.name}
           currentFlow={flow}
+          flowVersion={flowVersion}
           processedHb={processedHb || dataSet === 'vendor-processed-hb'}
           readOnly={readOnly}
           previewing={Boolean(previewFlow)}
+          getEditorState={() => {
+            const editor = useStore.getState();
+            return editor.project?.id === project.id ? { flow: editor.flow, savedFlow: editor.savedFlow } : null;
+          }}
           onPreview={(draft) => setPreview(draft ? { projectId: project.id, flow: draft } : null)}
           onApplied={(nextFlow, version) => {
             if (useStore.getState().project?.id !== project.id) return;
             setFlow(nextFlow);
             useStore.setState({
               flowVersion: version,
+              savedFlow: useStore.getState().flow,
               flowConflict: false,
-              error: { message: 'AI draft applied', detail: 'Validate the applied Flow before compiling.' },
+              error: { kind: 'success', message: 'AI draft applied', detail: 'Validate the applied Flow before compiling.' },
             });
           }}
           onClose={() => setShowAIDraft(false)}
@@ -183,14 +217,19 @@ export function FlowBuilder() {
                 </div>
                 <div className="example-flow-actions">
                   {examples.map((example) => (
-                    <button
-                      key={example.id}
+                    <ConfirmButton
+                      key={`${projectId}-${example.id}`}
                       className="ghost-button compact"
-                      onClick={() => handleLoadExample(example.id)}
+                      skipConfirmation={!dirty}
+                      question={`Replace the current draft with “${example.label}”?`}
+                      detail="Unsaved changes will be lost. Download a copy first if you need to keep them."
+                      action="Replace draft"
+                      extra={<button type="button" className="ghost-button" onClick={downloadDraft}>Download draft</button>}
+                      onConfirm={() => handleLoadExample(example.id)}
                       disabled={!!loadingExample}
                     >
-                      {loadingExample === example.id ? 'Loading...' : example.label}
-                    </button>
+                      {loadingExample === example.id ? 'Loading…' : `${/^load /i.test(example.label) ? example.label : 'Load ' + example.label}${dirty ? '…' : ''}`}
+                    </ConfirmButton>
                   ))}
                 </div>
               </section>

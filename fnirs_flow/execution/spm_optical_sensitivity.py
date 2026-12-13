@@ -7,7 +7,8 @@ from io import BytesIO
 from pathlib import Path
 
 import numpy as np
-from scipy.io import loadmat
+
+from fnirs_flow.infrastructure.matlab import loadmat
 
 
 def spm_optical_sensitivity(parameters):
@@ -39,12 +40,25 @@ def spm_optical_sensitivity(parameters):
         xyz = np.atleast_2d(np.asarray(green["xyz"], dtype=float).T)
         source_green, detector_green = (np.asarray(green[key], dtype=float) for key in ("s", "d"))
         source_ids, detector_ids = (np.atleast_1d(probe[key]["label"]) for key in ("s", "d"))
-        detector_xyz = np.asarray(probe["d"]["xyzH"], dtype=float).reshape(3, -1).T
-        channel_map = np.asarray(probe["ch_sd"]).reshape(-1, 3)
+        detector_xyz = np.asarray(probe["d"]["xyzH"], dtype=float)
+        if detector_xyz.shape == (3,) and len(detector_ids) == 1:
+            detector_xyz = detector_xyz[:, None]
+        detector_xyz = detector_xyz.T
+        channel_map = np.asarray(probe["ch_sd"])
+        if channel_map.shape == (3,):
+            channel_map = channel_map[None, :]
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError("The SPM files need compatible DCM regions, probe mapping and Green function arrays.") from exc
+    if channel_map.ndim != 2 or channel_map.shape[1] != 3 or detector_xyz.shape != (len(detector_ids), 3):
+        raise ValueError("SPM requires xyzH shaped 3 by detectors and ch_sd shaped channels by 3.")
     if not np.isfinite(radius) or radius <= 0:
         raise ValueError("SPM sensitivity requires a positive distributed source radius (DCM.options.rs).")
+    if "spatial_priors" in parameters:
+        from fnirs_flow.execution.spm_dcm import ordered_dot_priors
+
+        centers = ordered_dot_priors(region_list, parameters["spatial_priors"])
+        region_list = [dict(row, xyz=center) for row, center in zip(region_list, centers, strict=True)]
+        fingerprints["ordered_dot_xyz_mm"] = sha256(centers.astype("<f8").tobytes()).hexdigest()
     source_shape = (len(source_ids), len(xyz), len(wavelengths))
     detector_shape = (len(detector_ids), len(xyz), len(wavelengths))
     if (
@@ -52,7 +66,6 @@ def spm_optical_sensitivity(parameters):
         or not np.isfinite(wavelengths).all() or np.any(wavelengths <= 0)
         or len(np.unique(wavelengths)) != len(wavelengths)
         or xyz.ndim != 2 or xyz.shape[1] != 3 or not len(xyz)
-        or detector_xyz.shape != (len(detector_ids), 3)
         or source_green.squeeze().shape != tuple(size for size in source_shape if size != 1)
         or detector_green.squeeze().shape != tuple(size for size in detector_shape if size != 1)
         or len(np.unique(source_ids)) != len(source_ids) or len(np.unique(detector_ids)) != len(detector_ids)

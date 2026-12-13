@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import csv
-import gzip
 import json
 import platform
 import sys
@@ -13,7 +12,7 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any
 
-from fnirs_flow.infrastructure.filesystem import sha256_file
+from fnirs_flow.infrastructure.filesystem import csv_output, sha256_file
 from fnirs_flow.infrastructure.portability import feature_freeze_identity_sha256
 
 
@@ -25,8 +24,7 @@ def _write(path: Path, rows: Iterable[Mapping[str, Any]], fields: list[str] | No
             if k not in fields:
                 fields.append(k)
     path.parent.mkdir(parents=True, exist_ok=True)
-    opener = gzip.open if path.suffix == ".gz" else open
-    with opener(path, "wt", newline="", encoding="utf-8") as f:
+    with csv_output(path, compressed=path.suffix == ".gz") as f:
         if fields:
             w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
             w.writeheader()

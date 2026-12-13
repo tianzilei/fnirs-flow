@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import gzip
+import io
 import shutil
+from collections.abc import Iterator
+from contextlib import contextmanager
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
+from typing import TextIO
 
 MACOS_METADATA_NAMES = {".DS_Store", ".AppleDouble", ".LSOverride", "__MACOSX"}
 
@@ -62,3 +67,15 @@ def sha256_file(path: Path) -> str:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+@contextmanager
+def csv_output(path: Path, *, compressed: bool) -> Iterator[TextIO]:
+    """Write UTF-8 CSV, omitting volatile timestamp and path fields from gzip headers."""
+    if compressed:
+        with path.open("wb") as raw, gzip.GzipFile(filename="", fileobj=raw, mode="wb", mtime=0) as archive:
+            with io.TextIOWrapper(archive, encoding="utf-8", newline="") as text:
+                yield text
+    else:
+        with path.open("w", encoding="utf-8", newline="") as output:
+            yield output

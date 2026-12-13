@@ -25,6 +25,7 @@ from fnirs_flow.infrastructure.filesystem import (
     remove_macos_metadata_paths,
 )
 from fnirs_flow.infrastructure.portability import (
+    TEXT_EXTENSIONS,
     find_absolute_path_records,
     is_trackable_bundle_path,
     portable_json_value,
@@ -445,11 +446,14 @@ class ProjectBundleManager:
                     if digest.hexdigest() != details.get("sha256"):
                         raise ProjectBundleError(f"Checksum mismatch for {name}")
                     relative = PurePosixPath(name)
-                    if (schema_version == BUNDLE_SCHEMA_VERSION and relative.parts[0] != "legacy"
-                        and relative.suffix.lower() in {
-                        ".cfg", ".csv", ".html", ".json", ".jsonl", ".md", ".r",
-                        ".rst", ".svg", ".toml", ".tsv", ".txt", ".yaml", ".yml",
-                    }):
+                    if (
+                        schema_version == BUNDLE_SCHEMA_VERSION
+                        and relative.parts[0] != "legacy"
+                        and (
+                            relative.suffix.lower() in TEXT_EXTENSIONS
+                            or relative.name == "participant_table.snapshot"
+                        )
+                    ):
                         file_bytes = archive.read(info)
                         findings = find_absolute_path_records(
                             Path(name), content=file_bytes,
@@ -876,8 +880,24 @@ class ProjectBundleManager:
             if keep_previous and bundle.exists() and bundle_was_valid:
                 self._retain_previous(project_id, bundle, previous_manifest)
 
-            # Atomic replace
-            os.replace(temp_path, bundle)
+            # Rename the old workspace out of the way. Moving into an existing
+            # directory would nest staging and expose the old metadata as current.
+            workspace = self.workspace_path(project_id)
+            with tempfile.TemporaryDirectory(dir=self.temp_root, ignore_cleanup_errors=True) as retired:
+                previous = Path(retired) / "previous"
+                if workspace.exists():
+                    workspace.rename(previous)
+                try:
+                    staging_dir.rename(workspace)
+                    try:
+                        os.replace(temp_path, bundle)
+                    except BaseException:
+                        workspace.rename(staging_dir)
+                        raise
+                except BaseException:
+                    if previous.exists():
+                        previous.rename(workspace)
+                    raise
 
             # fsync the parent directory to ensure the replace is durable
             parent_dir = bundle.parent
@@ -891,15 +911,16 @@ class ProjectBundleManager:
                 # Some systems don't support fsync on directories
                 pass
 
-            # Swap staging into workspace
-            workspace = self.workspace_path(project_id)
-            if workspace.exists():
-                shutil.rmtree(workspace, ignore_errors=True)
-            shutil.move(str(staging_dir), str(workspace))
-            remove_macos_metadata_paths(workspace)
-            remove_macos_metadata_paths(self.base_dir)
-
-            self._prune_versions(project_id)
+            # The canonical bundle has already been published. Maintenance cannot roll it back.
+            for directory in (workspace, self.base_dir):
+                try:
+                    remove_macos_metadata_paths(directory)
+                except OSError:
+                    logger.warning("Post-commit metadata cleanup failed for %s", project_id, exc_info=True)
+            try:
+                self._prune_versions(project_id)
+            except OSError:
+                logger.warning("Post-commit version pruning failed for %s", project_id, exc_info=True)
             return manifest
         finally:
             temp_path.unlink(missing_ok=True)

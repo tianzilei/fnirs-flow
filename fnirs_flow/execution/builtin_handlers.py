@@ -22,6 +22,27 @@ def _public_params(params: dict[str, Any], *, exclude: set[str] | None = None) -
     return {key: value for key, value in params.items() if not key.startswith("_") and key not in excluded}
 
 
+def read_recording(adapter: Any, filepath: Any, parameters: dict[str, Any]) -> Any:
+    """Use the bound recording path and enforce the backend's record selection contract."""
+    if parameters.get("hardware_format", "snirf") != "snirf":
+        raise ValueError("Hardware import requires a SNIRF export. Native formats use their own readers.")
+    reader = adapter.read_run
+    recording_index = parameters.get("recording_index")
+    if recording_index is None:
+        return reader(filepath)
+    from inspect import Parameter, signature
+
+    from fnirs_flow.flow.operation_parameters import validate_recording_index
+
+    validate_recording_index(recording_index)
+    supported = signature(reader).parameters
+    if "recording_index" not in supported and not any(
+        parameter.kind == Parameter.VAR_KEYWORD for parameter in supported.values()
+    ):
+        raise ValueError("This backend does not support recording_index")
+    return reader(filepath, recording_index=recording_index)
+
+
 class BuiltinOperationHandler(OperationHandler):
     """Execute one registered built-in operation against its selected adapter."""
 
@@ -40,28 +61,13 @@ class BuiltinOperationHandler(OperationHandler):
         filepath = context.parameters.get("filepath") or context.parameters.get("path") or context.raw
         if filepath is None:
             raise ValueError("read_run requires 'filepath' or 'path'")
-        if context.parameters.get("hardware_format", "snirf") != "snirf":
-            raise ValueError("Hardware import requires a SNIRF export. Native formats use their own readers.")
-        reader = context.adapter.read_run
-        recording_index = context.parameters.get("recording_index")
-        if recording_index is None:
-            return reader(filepath)
-        from inspect import Parameter, signature
-
-        from fnirs_flow.flow.operation_parameters import validate_recording_index
-
-        validate_recording_index(recording_index)
-        supported = signature(reader).parameters
-        if "recording_index" not in supported and not any(
-            parameter.kind == Parameter.VAR_KEYWORD for parameter in supported.values()
-        ):
-            raise ValueError("This backend does not support recording_index")
-        return reader(filepath, recording_index=recording_index)
+        return read_recording(context.adapter, filepath, context.parameters)
 
     @staticmethod
     def _execute_optical_density(context: OperationContext) -> Any:
         from fnirs_flow.acquisition.signals import OpticalSignal, to_mne
-        source = context.parameters.get("_inputs", {}).get("raw_data", context.raw)
+        inputs = context.parameters.get("_inputs", {})
+        source = inputs.get("raw_data", inputs.get("input_data", context.raw))
         if isinstance(source, OpticalSignal):
             if "cedalion" in getattr(context.adapter, "versions", {}):
                 raise ValueError("ACQUISITION_BACKEND_UNSUPPORTED: this optical adapter requires MNE")
@@ -181,7 +187,11 @@ class BuiltinOperationHandler(OperationHandler):
             data = np.asarray(context.raw, dtype=float)
             if data.ndim != 2:
                 raise ValueError("mbll_conversion requires wavelength/channel by observation data")
-            ppf = float(context.parameters.get("ppf", context.parameters.get("pathlength_cm", 6.0)))
+            ppf = np.asarray(context.parameters.get("ppf", context.parameters.get("pathlength_cm", 6.0)), dtype=float)
+            if ppf.ndim:
+                if ppf.shape != (data.shape[0],):
+                    raise ValueError("Expected one pathlength factor per wavelength")
+                ppf = ppf[:, None]
             coeff = np.asarray(context.parameters.get("extinction_coefficients", [1.486, 2.526]), dtype=float)
             if coeff.size != data.shape[0]:
                 coeff = np.resize(coeff, data.shape[0])
@@ -193,12 +203,13 @@ class BuiltinOperationHandler(OperationHandler):
 
     @staticmethod
     def _execute_block_averaging(context: OperationContext) -> Any:
+        events = context.parameters.get("_inputs", {}).get("events", context.parameters.get("events"))
         return context.adapter.block_averaging(
             context.raw,
             baseline_window=context.parameters.get("baseline_window", [-5, 0]),
             response_window=context.parameters.get("response_window", [0, 20]),
             baseline_correction=context.parameters.get("baseline_correction", "mean"),
-            events=context.parameters.get("events"),
+            events=events,
         )
 
     @staticmethod
@@ -274,6 +285,10 @@ class BuiltinOperationHandler(OperationHandler):
     @staticmethod
     def _execute_roi_output(context: OperationContext) -> Any:
         channel_results = context.parameters.get("channel_results")
+        if (contrast_result := context.parameters.get("contrast_result")) is not None:
+            from fnirs_flow.adapters.mne_nirs_analysis import channel_output
+
+            channel_results = channel_output(contrast_result)
         if channel_results is None:
             raise ValueError("roi_output requires 'channel_results' in params. Run channel_output first.")
         return context.adapter.roi_output(

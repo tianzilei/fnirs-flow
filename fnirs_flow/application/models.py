@@ -6,11 +6,14 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, StringConstraints, field_validator
 
+from fnirs_flow.ai.parameter_contract import MAX_CONFIRMATION_ITEM_LENGTH, MAX_CONFIRMATION_ITEMS
+from fnirs_flow.domain.ai_models import AIAcceptedAdvice, AIAdviceProvenance
 from fnirs_flow.domain.ai_models import AIModelConfiguration as AIModelConfiguration
 from fnirs_flow.domain.ai_models import AIProviderCatalog as AIProviderCatalog
 from fnirs_flow.domain.ai_models import AIProviderConfiguration as AIProviderConfiguration
 from fnirs_flow.domain.project_models import ProjectRead as ProjectRead
 from fnirs_flow.domain.project_models import ProjectSnapshot as ProjectSnapshot
+from fnirs_flow.exporters.package_policy import EXPORT_PROFILE
 from fnirs_flow.validation.models import ReadinessResult
 
 
@@ -45,6 +48,7 @@ class ProjectStatus(BaseModel):
 class FlowUpdate(BaseModel):
     flow: dict[str, Any] = Field(..., description="Complete flow dict")
     debounce: bool = Field(False, description="Legacy hint; conditional HTTP saves always persist atomically")
+    update_validation: bool = Field(False, description="Record validation for the Flow in the same save")
 
     @field_validator("flow")
     @classmethod
@@ -62,6 +66,17 @@ class ValidationResult(BaseModel):
     errors: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     risks: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class SavedFlowValidation(BaseModel):
+    flow_version: str
+    result: ValidationResult | None
+
+
+class FlowWriteResult(BaseModel):
+    status: str
+    flow_version: str
+    validation: ValidationResult | None = None
 
 
 class CompileResult(BaseModel):
@@ -109,8 +124,10 @@ class DiscoverResult(BaseModel):
     files: int
     runs: int
     local_root: str
+    dataset_path: str | None = None
     source_url: str = ""
     metadata_tables: int = 0
+    participant_table_paths: list[str] = Field(default_factory=list)
     processed_hb: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -131,16 +148,24 @@ class ParticipantTableImportRequest(BaseModel):
     participant_role_column: str = "participant_role"
     delimiter: str = "auto"
     encoding: str = "utf-8-sig"
+    ai_assistance: AIAcceptedAdvice | None = None
 
 
 class ParticipantTableImportResult(BaseModel):
     table_kind: str
     rows: int
+    table_path: str = ""
+    preview_only: bool = False
     columns: list[dict[str, Any]] = Field(default_factory=list)
     manifest: dict[str, Any] = Field(default_factory=dict)
     column_role_map: dict[str, Any] = Field(default_factory=dict)
     validation_report: dict[str, Any] = Field(default_factory=dict)
     preview_rows: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class DataWorkspaceState(BaseModel):
+    discovery: DiscoverResult | None = None
+    participant_table: ParticipantTableImportResult | None = None
 
 
 class RunExportRecordingEvidence(BaseModel):
@@ -165,7 +190,7 @@ class ExportResult(BaseModel):
     package_path: str
     size_bytes: int
     download_url: str | None = None
-    profile: str = "reproducibility_package"
+    profile: str = EXPORT_PROFILE
     project_id: str | None = None
     run_id: str | None = None
     snapshot_id: str | None = None
@@ -183,11 +208,23 @@ class RunExportLookup(ExportResult):
 
 
 class ExportRequest(BaseModel):
-    profile: str = "reproducibility_package"
+    profile: str = Field(
+        default=EXPORT_PROFILE, json_schema_extra={"deprecated": True},
+        description="Omit this field. Legacy profile names also produce the full reproducibility package.",
+    )
     snapshot_id: str | None = None
     attempt_id: str | None = None
     run_id: str | None = None
     include_history: bool = False
+
+
+OperatorSignature = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200, pattern=r"\S"),
+]
+
+
+class RunArchiveRequest(BaseModel, extra="forbid"):
+    archived_by: OperatorSignature
 
 
 class RunArchiveResult(BaseModel):
@@ -195,6 +232,31 @@ class RunArchiveResult(BaseModel):
     snapshot_id: str
     archive_sha256: str
     archive_path: str
+    archived_by: str | None = None
+    archived_at: str | None = None
+
+
+class ExportPreviewRequest(BaseModel, extra="forbid"):
+    run_id: str | None = Field(default=None, min_length=1, max_length=200)
+
+
+class ExportConfirmation(ExportPreviewRequest):
+    review_id: str = Field(pattern=r"^[a-f0-9]{64}$")
+    archived_by: OperatorSignature | None = None
+
+
+class ExportPreview(BaseModel):
+    project_id: str
+    snapshot_id: str
+    run_id: str | None = None
+    review_id: str
+    contents: list[str]
+    archive_action: Literal["none", "archive", "already_archived"]
+
+
+class ConfirmedExportResult(ExportResult):
+    archive: RunArchiveResult | None = None
+    archive_error: str | None = None
 
 
 class ArtifactSummary(BaseModel):
@@ -236,6 +298,10 @@ class ExecuteResult(BaseModel):
     snapshot_id: str = ""
     commit_id: str = ""
     run_archive_sha256: str | None = None
+    approved_by: str | None = None
+    approved_at: str | None = None
+    archived_by: str | None = None
+    archived_at: str | None = None
     total_runs: int
     successful: int
     failed: int
@@ -371,6 +437,12 @@ class ExampleFlowSummary(BaseModel):
     label: str
 
 
+class ImportedExecution(BaseModel):
+    run_id: str
+    snapshot_id: str
+    record_ids: list[str]
+
+
 class ImportStatus(BaseModel):
     imported: bool
     read_only: bool
@@ -378,6 +450,8 @@ class ImportStatus(BaseModel):
     relinked: bool = False
     data_root: str = ""
     dataset_id: str = ""
+    execution: ImportedExecution | None = None
+    has_results: bool = False
 
 
 class ResultFile(BaseModel):
@@ -394,7 +468,7 @@ class ResultFigure(BaseModel):
 
 
 class ProjectResults(BaseModel):
-    kind: Literal["qc", "channel", "roi", "group"]
+    kind: Literal["qc", "channel", "roi", "group", "methods"]
     file_count: int
     returned_file_count: int = 0
     truncated: bool = False
@@ -431,6 +505,48 @@ class OperationContract(BaseModel):
     blocked_reason: str | None = None
 
 
+class AtomImportRequest(BaseModel, extra="forbid"):
+    filename: str
+    content: str
+    preview: bool = False
+    python_source: bool = False
+    editing_id: str | None = None
+    previous_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+
+
+class AtomSource(BaseModel):
+    filename: str
+    content: str
+    sha256: str
+
+
+class AtomTestRequest(BaseModel, extra="forbid"):
+    content: str = Field(min_length=1, max_length=1_000_000)
+    recording: str | None = None
+
+
+class AtomTestResult(BaseModel):
+    input_summary: str
+    output_summary: str
+    preview: str
+    log: str
+    duration_ms: int
+    sha256: str
+
+
+class AtomImportItem(BaseModel):
+    template_id: str
+    name: str
+    category: str
+    operation: str
+    inputs: list[str]
+    outputs: list[str]
+    default_config: dict[str, Any]
+    implementation: str | None
+    registered_operation: bool
+    python_source_sha256: str | None = None
+
+
 class AtomTemplate(BaseModel):
     id: str
     atom_type: str
@@ -450,12 +566,16 @@ class AtomTemplate(BaseModel):
     reference: str = ""
     tags: list[str] = Field(default_factory=list)
     flow_atom_blueprint: dict[str, Any] = Field(default_factory=dict)
+    webui_managed: bool = False
+    python_source_sha256: str | None = None
     implementation_module: str | None = None
     implementation_callable: str | None = None
     implementation_status: str = "managed"
     capability_manifest: dict[str, Any] | None = None
     operation_contract: OperationContract | None = None
     evidence_conditions: dict[str, Any] = Field(default_factory=dict)
+    legacy_template_ids: list[str] = Field(default_factory=list)
+    variants: list[AtomTemplate] = Field(default_factory=list)
 
 
 class EmptyMarkerSpec(BaseModel):
@@ -585,6 +705,9 @@ class AITaskEventCoverage(BaseModel):
     unreadable_recordings: int
 
 
+AIConfirmationItem = Annotated[str, StringConstraints(min_length=1, max_length=MAX_CONFIRMATION_ITEM_LENGTH)]
+
+
 class GenerateAIDraftRequest(BaseModel):
     scenario: Literal["task", "resting_state", "machine_learning", "real_world", "hyperscanning", "multi_site"]
     study_name: str = Field(default="", max_length=256)
@@ -592,25 +715,26 @@ class GenerateAIDraftRequest(BaseModel):
     conditions: list[str] = Field(default_factory=list, max_length=64)
     research_intent: str = Field(default="", max_length=1600)
     assumptions: list[str] = Field(default_factory=list)
-    user_confirmations: list[str] = Field(default_factory=list)
+    user_confirmations: list[AIConfirmationItem] = Field(default_factory=list, max_length=64)
     ai_settings: AIDraftSettings | None = None
 
 
 class ConfirmAIDraftRequest(BaseModel):
-    draft_id: str = ""
+    draft_id: str = Field(min_length=1)
     confirmed_by: str = Field(default="", max_length=256)
-    confirmed_parameters: list[str] = Field(default_factory=list)
+    confirmed_parameters: list[AIConfirmationItem] = Field(default_factory=list, max_length=MAX_CONFIRMATION_ITEMS)
 
 
 class AIParticipantMappingRequest(AIEndpointTestRequest):
     path: str = Field(min_length=1, max_length=4096)
     grouping_intent: str = Field(min_length=1, max_length=1600)
+    allow_header_sharing: Literal[True]
 
 
 class AIParticipantColumnMap(BaseModel):
     model_config = {"extra": "forbid"}
 
-    id_column: str | None
+    id_column: str = Field(min_length=1)
     group_column: str | None
     label_column: str | None
 
@@ -620,11 +744,13 @@ class AIAssistanceNotes(BaseModel):
 
     explanation: str = Field(max_length=800)
     questions: list[str] = Field(max_length=6)
+    provenance: AIAdviceProvenance | None = None
 
 
 class AIParticipantAdvice(AIAssistanceNotes):
     column_map: AIParticipantColumnMap
     group_candidates: list[str] = Field(default_factory=list, max_length=8)
+    withheld_header_count: int = 0
 
 
 class AIAtomParameterRequest(AIEndpointTestRequest):
@@ -653,6 +779,23 @@ class AIDraftFlow(BaseModel):
 class AIDraftEnvelope(BaseModel):
     status: str
     draft: AIDraftFlow
+
+
+class AIDraftPending(BaseModel):
+    status: Literal["draft_pending"]
+    flow_id: str
+    ai_generation: dict[str, Any]
+    imported_to_flow: Literal[False]
+    message: str
+
+
+class AIDraftConfirmed(BaseModel):
+    status: Literal["draft_confirmed"]
+    flow_id: str
+    confirmed_by: str
+    confirmed_count: int
+    flow: AIDraftFlow
+    flow_version: str
 
 
 class AIDraftValidation(BaseModel):

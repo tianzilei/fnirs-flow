@@ -11,12 +11,12 @@ test('unsupported viewport shows only the width notice and preserves the open fo
   await expect(notice).toBeVisible();
   await expect(notice).toContainText('at least 900 pixels wide');
   await expect(page.getByRole('navigation', { name: 'Main navigation' })).toBeHidden();
-  await expect(page.getByRole('button', { name: '+ New Project' })).toBeHidden();
+  await expect(page.getByRole('button', { name: '+ New project' })).toBeHidden();
 
   await page.setViewportSize({ width: 900, height: 800 });
   await expect(notice).toBeHidden();
   await expect(page.getByRole('heading', { name: 'Projects', exact: true })).toBeVisible();
-  await page.getByRole('button', { name: '+ New Project' }).click();
+  await page.getByRole('button', { name: '+ New project' }).click();
   const name = page.getByRole('textbox', { name: 'Project name' });
   await name.fill('Draft still in progress');
   await page.setViewportSize({ width: 390, height: 844 });
@@ -60,6 +60,12 @@ test('AI settings import JSON by picker and drop, then test a selected provider 
   });
   await page.route('**/ai/draft', (route) => json(route, { detail: 'No pending draft' }, 404));
   let imports = 0;
+  let previews = 0;
+  await page.route('**/api/ai/provider/preview', (route) => {
+    expect(route.request().postDataJSON()).toEqual(settingsDocument);
+    previews += 1;
+    return json(route, catalog);
+  });
   await page.route('**/api/ai/provider', (route) => {
     if (route.request().method() === 'GET') return json(route, imports ? catalog : { providers: [] });
     expect(route.request().postDataJSON()).toEqual(settingsDocument);
@@ -83,7 +89,7 @@ test('AI settings import JSON by picker and drop, then test a selected provider 
   await (await picker).setFiles({
     name: 'providers.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(settingsDocument)),
   });
-  await expect(settings.getByText('Imported providers.json', { exact: true })).toBeVisible();
+  await expect(settings.getByText('Ready to save providers.json', { exact: true })).toBeVisible();
 
   const dropped = await page.evaluateHandle((content) => {
     const transfer = new DataTransfer();
@@ -91,8 +97,9 @@ test('AI settings import JSON by picker and drop, then test a selected provider 
     return transfer;
   }, JSON.stringify(settingsDocument));
   await settings.locator('.ai-provider-dropzone').dispatchEvent('drop', { dataTransfer: dropped });
-  await expect(settings.getByText('Imported dropped-providers.json', { exact: true })).toBeVisible();
-  expect(imports).toBe(2);
+  await expect(settings.getByText('Ready to save dropped-providers.json', { exact: true })).toBeVisible();
+  expect(previews).toBe(2);
+  expect(imports).toBe(0);
 
   const [download] = await Promise.all([
     page.waitForEvent('download'),
@@ -141,6 +148,14 @@ test('AI settings import JSON by picker and drop, then test a selected provider 
   await modelSelect.press('Enter');
   await expect(modelSelect).toHaveText('Long model');
   await expect(settings.getByText(endpoint, { exact: true })).toBeVisible();
+  await expect(settings.getByRole('button', { name: 'Test endpoint', exact: true })).toBeDisabled();
+  await settings.getByRole('button', { name: 'Save settings', exact: true }).click();
+  await expect(settings).toHaveCount(0);
+  await page.getByRole('button', { name: 'AI Settings', exact: true }).click();
+  await expect(modelSelect).toHaveText('Long model');
+  const settingsAccessibility = await new AxeBuilder({ page }).include('.ai-settings-dialog')
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+  expect(settingsAccessibility.violations).toEqual([]);
   await settings.getByRole('button', { name: 'Test endpoint', exact: true }).click();
   await expect(settings.getByRole('alert')).toContainText('Check the server API key.');
   await settings.getByRole('button', { name: 'Test endpoint', exact: true }).click();
@@ -170,7 +185,7 @@ test('AI settings import JSON by picker and drop, then test a selected provider 
   await (await canceledPicker).element().dispatchEvent('cancel', { bubbles: true, cancelable: false });
   await expect(settings).toBeVisible();
   await expect(settings.getByRole('combobox', { name: 'Model', exact: true })).toHaveText('Long model');
-  expect(imports).toBe(2);
+  expect(imports).toBe(1);
   await settings.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(settings).toHaveCount(0);
   const settingsTrigger = page.getByRole('button', { name: 'AI Settings', exact: true });
@@ -230,10 +245,10 @@ test('project details stay beside the list and wrap long paths at the supported 
   await expect(selected).toHaveAttribute('aria-pressed', 'true');
   const details = page.getByRole('region', { name: second.name, exact: true });
   await expect(details.getByText(longPath, { exact: true })).toBeVisible();
-  await expect(details.getByRole('button', { name: 'Open Project' })).toBeVisible();
+  await expect(details.getByRole('button', { name: 'Open project' })).toBeVisible();
 
   const history = details.getByRole('list', { name: 'Project history categories' });
-  const recovery = history.getByRole('button', { name: 'Bundle Recovery', exact: true });
+  const recovery = history.getByRole('button', { name: 'Restore a project revision', exact: true });
   const design = history.getByRole('button', { name: 'Design History', exact: true });
   await expect(recovery).toBeVisible();
   await expect(design).toBeVisible();
@@ -243,7 +258,7 @@ test('project details stay beside the list and wrap long paths at the supported 
   await page.setViewportSize({ width: 900, height: 844 });
   expect((await details.boundingBox())!.x).toBeGreaterThan((await list.boundingBox())!.x);
   expect(await details.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
-  await page.getByRole('button', { name: '+ New Project' }).click();
+  await page.getByRole('button', { name: '+ New project' }).click();
   await expect(page.getByRole('textbox', { name: 'Data folder path' })).toBeEnabled();
   const accessibility = await new AxeBuilder({ page })
     .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
@@ -267,13 +282,13 @@ test('guided status can recover without losing expert access or stealing keyboar
   });
 
   await page.goto('/projects');
-  const expert = page.getByRole('button', { name: 'Open Project', exact: true });
+  const expert = page.getByRole('button', { name: 'Open project', exact: true });
   await expect(expert).toBeEnabled();
   await expect(page.getByRole('alert')).toContainText('You can still open the expert Flow.');
   await expert.click();
   await expect(page).toHaveURL(/\/flow$/);
   await page.getByRole('button', { name: 'Navigate to Projects' }).click();
-  const retry = page.getByRole('button', { name: 'Retry guided status' });
+  const retry = page.getByRole('button', { name: 'Retry guided analysis' });
   await expect(retry).toBeVisible();
   unavailable = false;
   await retry.click();
@@ -290,18 +305,18 @@ test('guided status can recover without losing expert access or stealing keyboar
   await expect(retryTask).toBeDisabled();
   const expertLink = page.getByRole('link', { name: 'Open expert Flow' });
   await expertLink.focus();
-  await expect(page.getByRole('heading', { name: '4. Formal analysis' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '4. Full analysis' })).toBeVisible();
   const find = await page.getByRole('button', { name: 'Find recordings', exact: true }).boundingBox();
   const data = await page.getByRole('link', { name: 'Open Data workspace' }).boundingBox();
   expect(data!.x - (find!.x + find!.width)).toBeGreaterThanOrEqual(7);
   await expect(expertLink).toBeFocused();
-  await expect(page.getByRole('button', { name: 'Run confirmed analysis' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Run full analysis' })).toBeDisabled();
 
   const step = page.getByRole('button', { name: '2. Prepare plan', exact: true });
   await step.press('Enter');
   await expect(page.getByRole('heading', { name: '2. Prepare plan', exact: true })).toBeFocused();
 
-  await expect(page.getByRole('button', { name: 'Validate flow' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Validate Flow' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'AI Settings', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'AI Assist', exact: true }).click();
   await expect(page).toHaveURL(/\/projects\/p1\/flow\?ai=1$/);

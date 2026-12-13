@@ -148,9 +148,11 @@ def read_omm(path: str | Path, *, sidecar_policy="auto", event_time_source="ext"
     if event_time_source == "ext":
         metadata["events"] = metadata.get("protocol_events", [])
     elif event_time_source == "flags":
+        from ._omm.omm_to_nirs_spm import task_flags
+
         metadata["events"] = [
             {"onset": float(time[i]), "duration": 0.0, "protocol_type": "recorded_task_flag"}
-            for i in np.flatnonzero(r["flag"] == 0x140)
+            for i in np.flatnonzero(task_flags(r["flag"]))
         ]
     metadata["event_time_source"] = event_time_source
     # Full header layout is independent of Hb profile restrictions.
@@ -266,7 +268,7 @@ def native_hb(signal: OpticalSignal) -> OpticalSignal:
     a = 4.515436681142 - np.log10(np.maximum(values, 1))
     a[values < 0] = 4.515
     absolute = ((a[:, :, :1] * k[0] + a[:, :, 1:2] * k[1]) + a[:, :, 2:3] * k[2]).astype("f4")
-    starts = list(np.flatnonzero(np.isin(np.asarray(signal.flags), [0xA, 0x2])))
+    starts = [int(i) for i in np.flatnonzero(np.isin(np.asarray(signal.flags), [0xA, 0x2]))]
     if not starts or starts[0] != 0:
         starts = [0] + starts
     relative = absolute.copy()

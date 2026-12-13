@@ -22,6 +22,7 @@ from fnirs_flow.application.models import (
 )
 from fnirs_flow.application.project_flow import get_import_metadata
 from fnirs_flow.application.project_recommendations import read_recommendation_decision
+from fnirs_flow.application.run_outputs import write_processed_receipts
 from fnirs_flow.infrastructure.project_store import ProjectStore
 
 logger = logging.getLogger(__name__)
@@ -147,12 +148,26 @@ def execute_project_runs(
     confirmed_data_root: Path | None = None,
 ) -> ExecuteResult | None:
     """Execute runs for a project using the unified ExecutionService."""
+    from fnirs_flow.application.guided_task import has_guided_task
+    from fnirs_flow.application.run_exports import archive_run_results, copy_compiled_inputs, validate_formal_run_id
+
+    if confirmation is None and has_guided_task(store.get_flow(project_id)):
+        raise ValueError("Guided projects require an approved formal run.")
     if not validate_project_execution(store, project_id):
         return None
 
     outdir = store.get_output_dir(project_id)
     compiled_dir = outdir / "compiled"
     manifest = load_data_manifest(compiled_dir) or {}
+    # WebUI executions own a clean output tree. Never seed it from the
+    # project's latest derivatives, even for two runs of the same Flow.
+    run_results = outdir
+    if attempt_id:
+        validate_formal_run_id(attempt_id)
+        run_results = outdir / "attempts" / attempt_id / "results"
+        run_results.mkdir(parents=True, exist_ok=False)
+        if compiled_dir.is_dir():
+            copy_compiled_inputs(compiled_dir, run_results)
 
     if manifest.get("data_branch") == "vendor_processed_hb":
         from fnirs_flow.execution.processed_hb_pipeline import run_processed_hb
@@ -160,34 +175,27 @@ def execute_project_runs(
         snap = create_snapshot(store, project_id)
         dataset_id = str(manifest.get("dataset_id") or "vendor-processed-hb")
         binding = store.get_dataset_binding(dataset_id, project_id=project_id)
-        result = run_processed_hb(compiled_dir, outdir, data_root=binding)
+        result = run_processed_hb(run_results / "compiled", run_results, data_root=binding, cancel_check=cancel_check)
         run_rows = []
-        processed_root = outdir / "derivatives" / "processed_hb_first_level"
+        processed_root = run_results / "derivatives" / "processed_hb_first_level"
         run_manifest_path = processed_root / "run_manifest.csv"
-        exclusion_path = processed_root / "exclusion_manifest.csv"
         import csv
 
         with run_manifest_path.open(newline="", encoding="utf-8-sig") as stream:
             discovered_runs = list(csv.DictReader(stream))
-        with exclusion_path.open(newline="", encoding="utf-8-sig") as stream:
-            failed_ids = {row["fnirs_record_id"] for row in csv.DictReader(stream) if row.get("status") == "fail"}
         artifacts = [
             ArtifactSummary(
                 artifact_id=name,
                 type="processed_hb_derivative",
                 path=path,
-                relative_path=Path(path).relative_to(outdir).as_posix(),
+                relative_path=Path(path).relative_to(run_results).as_posix(),
                 exists=True,
             )
             for name, path in result["artifacts"].items()
         ]
         for row in discovered_runs:
             record_id = row["fnirs_record_id"]
-            status = (
-                "failed"
-                if record_id in failed_ids
-                else ("completed" if row.get("analysis_included") == "true" else "skipped")
-            )
+            status = result["record_statuses"][record_id]
             run_rows.append(
                 RunSummary(
                     run_id=record_id,
@@ -200,16 +208,20 @@ def execute_project_runs(
         attempt = attempt_id or f"processed-hb-{uuid.uuid4().hex[:12]}"
         response = ExecuteResult(
             attempt_id=attempt,
+            snapshot_id=snap.snapshot_id if snap else "",
             total_runs=len(run_rows),
-            successful=result["successful_record_pairs"],
-            failed=result["exclusions"],
+            successful=result["successful_runs"],
+            failed=result["failed_runs"],
             runs=run_rows,
-            failure_ids=sorted(failed_ids),
+            failure_ids=result["failure_ids"],
         )
+        write_processed_receipts(run_results, response)
+        if attempt_id:
+            archive_run_results(run_results, outdir, response.snapshot_id)
         store.update_state(
             project_id,
             last_attempt_id=attempt,
-            last_execution_status="failed" if result["exclusions"] else "completed",
+            last_execution_status="failed" if result["failed_runs"] or not result["successful_runs"] else "completed",
             snapshot_id=snap.snapshot_id if snap else "",
         )
         return response
@@ -234,11 +246,6 @@ def execute_project_runs(
         guided = bool(attempt_id and guide.get("mode") in {"own", "example"})
         if guided and not snapshot_id:
             raise ValueError("A formal guided run needs a saved snapshot before execution.")
-        run_results = outdir / "attempts" / attempt_id / "results" if guided else outdir
-        if guided:
-            from fnirs_flow.application.run_exports import copy_compiled_inputs
-
-            copy_compiled_inputs(compiled_dir, run_results)
 
         # Create execution request
         manifest = load_data_manifest(outdir / "compiled") or {}
@@ -264,13 +271,13 @@ def execute_project_runs(
             preprocessing_cache_project=outdir,
         )
         execution_result = service.execute(request)
-        if guided:
-            from fnirs_flow.application.run_exports import archive_guided_run
-
-            archive_guided_run(run_results, outdir, snapshot_id, confirmation)
+        if attempt_id:
+            archive_run_results(run_results, outdir, snapshot_id, confirmation)
 
         response = ExecuteResult(
             attempt_id=execution_result.attempt_id,
+            approved_by=confirmation.get("approved_by") if confirmation else None,
+            approved_at=confirmation.get("approved_at") if confirmation else None,
             snapshot_id=snapshot_id,
             commit_id=design_commit_id,
             total_runs=execution_result.total_runs,

@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any, cast
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Header, HTTPException, Response
+from pydantic import ValidationError
 
 from fnirs_flow.api.models import AtomTemplate, EmptyMarkerSpec, FlowChecklist, FlowChecklistSummary
+from fnirs_flow.application.models import AtomImportItem, AtomImportRequest, AtomSource
 from fnirs_flow.dependencies.models import PlanStatus
 from fnirs_flow.dependencies.module_probe import module_exists
 from fnirs_flow.dependencies.resolver import resolve_dependencies
@@ -41,6 +45,7 @@ def _template_parameter_options(template: Any, templates: list[Any]) -> dict[str
         item for item in templates
         if canonical_operation(item.operation or item.atom_type) == operation
         and item.backend_binding == template.backend_binding
+        and (item.origin.value != "imported" or item.template_id == template.template_id)
     ]
     options: dict[str, list[Any]] = {}
     for name, value in default_config.items():
@@ -59,15 +64,24 @@ def _template_parameter_options(template: Any, templates: list[Any]) -> dict[str
 
 
 @router.get("/api/atom-templates", response_model=list[AtomTemplate])
-async def list_atom_templates() -> list[dict[str, Any]]:
-    """List all available MethodAtom templates from the backend registry."""
+async def list_atom_templates(include_legacy: bool = False) -> list[dict[str, Any]]:
+    """List methods for new Flows, or exact template definitions for saved Flows."""
+    from fnirs_flow.application.atom_imports import managed_preset_path
     from fnirs_flow.execution.operations import create_default_registry
-    from fnirs_flow.registry.atom_templates import create_method_atom_library
-    from fnirs_flow.registry.node_templates import attach_common_parameter_options
+    from fnirs_flow.registry.atom_templates import create_method_atom_library, method_atom_catalog
+    from fnirs_flow.registry.node_library import MethodAtomLibrary
+    from fnirs_flow.registry.node_templates import attach_common_parameter_options, parameter_editor_specs
 
     library = create_method_atom_library()
     all_templates = library.all()
     attach_common_parameter_options(all_templates)
+    legacy_ids: dict[str, str] = {}
+    variants: dict[str, tuple[str, ...]] = {}
+    if not include_legacy:
+        catalog, legacy_ids, variants = method_atom_catalog(all_templates)
+        all_templates = [template for template in catalog if template.template_id not in legacy_ids]
+        library = MethodAtomLibrary()
+        library.register_many(all_templates)
     operation_registry = create_default_registry()
     templates: list[dict[str, Any]] = []
     environments: dict[tuple[str, str | None], str] = {}
@@ -125,7 +139,7 @@ async def list_atom_templates() -> list[dict[str, Any]]:
                 "description": getattr(template, "description", ""),
                 "default_config": dict(getattr(template, "default_config", {}) or {}),
                 "parameter_options": _template_parameter_options(template, all_templates),
-                "parameter_specs": dict(getattr(template, "parameter_specs", {}) or {}),
+                "parameter_specs": parameter_editor_specs(template),
                 "default_readiness_status": (
                     readiness_status.value if readiness_status is not None else "not_configured"
                 ),
@@ -144,6 +158,8 @@ async def list_atom_templates() -> list[dict[str, Any]]:
                 "tags": list(template.tags),
                 "evidence_conditions": template.metadata.get("evidence_conditions", {}),
                 "flow_atom_blueprint": blueprint_data,
+                "webui_managed": managed_preset_path(template) is not None,
+                "python_source_sha256": template.metadata.get("python_source_sha256"),
                 "implementation_module": template.implementation_module,
                 "implementation_callable": template.implementation_callable,
                 "implementation_status": template.implementation_status,
@@ -173,7 +189,99 @@ async def list_atom_templates() -> list[dict[str, Any]]:
                 ),
             }
         )
-    return templates
+    if include_legacy:
+        return templates
+    by_id = {template["id"]: template for template in templates}
+    variant_ids = {variant_id for items in variants.values() for variant_id in items}
+    for legacy_id, primary_id in legacy_ids.items():
+        by_id[primary_id].setdefault("legacy_template_ids", []).append(legacy_id)
+    for primary_id, items in variants.items():
+        by_id[primary_id]["variants"] = [by_id[item] for item in items]
+    return [template for template in templates if template["id"] not in variant_ids]
+
+
+@contextmanager
+def _local_atom_errors() -> Iterator[None]:
+    from fnirs_flow.application.atom_imports import AtomConflict
+
+    try:
+        yield
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="WebUI-managed Atom template not found.") from exc
+    except AtomConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValidationError as exc:
+        first = exc.errors(include_input=False)[0]
+        detail = f"{'.'.join(map(str, first['loc']))} — {first['msg']}"
+        raise HTTPException(status_code=422, detail=detail) from exc
+    except (ValueError, TypeError, SyntaxError, RecursionError) as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid Atom declaration. {str(exc)[:300]}") from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail="Could not access the local Atom directory.") from exc
+
+
+@router.post("/api/atom-templates/import", response_model=list[AtomImportItem])
+def import_atom_templates(request: AtomImportRequest) -> list[AtomImportItem]:
+    """Check or register declarations and single-file Python Atoms shared by this server."""
+    from fnirs_flow.application.atom_imports import import_atom_declarations
+
+    with _local_atom_errors():
+        return import_atom_declarations(request)
+
+
+@router.get("/api/atom-templates/local", responses={200: {"headers": {
+    "ETag": {"description": "Template version to send in If-Match", "schema": {"type": "string"}},
+}}})
+def get_local_atom_template(template_id: str, response: Response) -> dict[str, Any]:
+    """Read one WebUI-managed JSON preset without expanding registry defaults."""
+    from fnirs_flow.application.atom_imports import read_preset
+
+    with _local_atom_errors():
+        declaration, version = read_preset(template_id)
+    response.headers["ETag"] = f'"{version}"'
+    response.headers["Cache-Control"] = "no-store"
+    return declaration
+
+
+def _expected_version(if_match: str | None) -> str:
+    if not if_match or len(if_match) < 3 or not (if_match.startswith('"') and if_match.endswith('"')):
+        raise HTTPException(status_code=428, detail="Open the template before making changes.")
+    return if_match[1:-1]
+
+
+@router.put("/api/atom-templates/local", status_code=204)
+def update_local_atom_template(
+    template_id: str, declaration: dict[str, Any], if_match: str | None = Header(default=None),
+) -> Response:
+    """Replace one preset without changing its ID or existing Flow nodes."""
+    from fnirs_flow.application.atom_imports import change_preset
+
+    with _local_atom_errors():
+        change_preset(template_id, _expected_version(if_match), declaration)
+    return Response(status_code=204)
+
+
+@router.delete("/api/atom-templates/local", status_code=204)
+def delete_local_atom_template(template_id: str, if_match: str | None = Header(default=None)) -> Response:
+    """Remove a preset and leave other members of its batch intact."""
+    from fnirs_flow.application.atom_imports import change_preset
+
+    with _local_atom_errors():
+        change_preset(template_id, _expected_version(if_match))
+    return Response(status_code=204)
+
+
+@router.get("/api/atom-templates/export", response_model=AtomSource)
+def export_atom_template(template_id: str) -> AtomSource:
+    """Download the selected template, including managed Python implementations."""
+    from fnirs_flow.application.atom_imports import export_atom_source
+
+    try:
+        return export_atom_source(template_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="Atom not found.") from exc
+    except (ValueError, OSError, SyntaxError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get("/api/atom-registry-status")

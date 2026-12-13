@@ -1,7 +1,7 @@
 # fnirs-flow Public API Contract
 
-Version: 1.3.1
-Updated: 2026-12-07
+Version: 1.3.3
+Updated: 2026-12-13
 
 This document describes the public Flow schema, HTTP API, CLI, and export
 artifacts. Use the [generated OpenAPI document](../../generated/openapi.json)
@@ -90,6 +90,34 @@ The WebUI consumes this metadata to render controls. See the
 [parameter UI contract](method_atom_parameter_ui_contract.md) for defaults,
 options, and legacy behavior.
 
+### Importing a local MethodAtom
+
+`POST /api/atom-templates/import` accepts the file's `filename`, UTF-8 text
+in `content` and optional `preview` boolean. Set `preview` to `true` for a
+read-only check. Submit the same text with `preview` set to `false` to
+validate again and install the batch. Both calls return the list of template
+IDs, names, operations, ports, defaults and implementation references.
+An invalid declaration returns 422. A duplicate ID or conflicting installation
+returns 409. On success, refresh `GET /api/atom-templates` and look for the
+returned IDs in the top-level templates and their `variants`. See the
+[example declaration and entry function](../../webui/src/features/atoms/python-template.py).
+
+Single-file Python implementations can set `python_source` to `true` to
+require a local entry function. The server also recognizes matching functions
+in uploaded Python files. Set `editing_id` and `previous_sha256` together when
+saving a registered implementation. Stale versions return 409. Responses
+include `python_source_sha256` for managed implementations.
+
+`GET /api/atom-templates/export?template_id=...` returns `filename`, `content`
+and `sha256` for the selected Python source or JSON declaration.
+
+`POST /api/projects/{project_id}/atom-templates/test` executes the Python
+`content` with default parameters in a separate local process. An optional
+`recording` must match an entry in that project's `raw-recordings` list.
+Omit it for the synthetic input. Results include input and output summaries,
+a short preview, log, elapsed milliseconds and source digest. This route runs
+code with local file access and is intended only for trusted code.
+
 ## 2. Port Schema Types
 
 These schemas define data type compatibility between connected atoms.
@@ -134,16 +162,55 @@ These schemas define data type compatibility between connected atoms.
 | `definition_id` | `string` | yes |
 | `parameters` | `dict` | no |
 
-## 4. Package Profiles
+## 4. Package export
 
-| Profile ID | Use |
-|---|---|
-| `reproducibility_package` | Compiled inputs, provenance and outputs for rerun or verified formal-run export |
-| `submission_package` | A smaller archive with the Flow, analysis plan, risk register, and validation report when present |
-| `reviewer_package` | Plan, manifests, reports, dependencies, and provenance for review |
+`GET /api/package-profiles` returns one entry, `reproducibility_package`.
+Omit `profile` when posting to `/api/projects/{project_id}/export-package`.
+Send `{}` for the current compiled plan or `{"run_id":"RUN_ID"}` for a
+completed run with its original plan and results.
 
-See the [package profile specification](package_profile_spec.md) for available
-files, import policy, and size limits.
+The general export route accepts the old `submission_package` and
+`reviewer_package` names for compatibility. Both now produce the full
+package and report `reproducibility_package` in the receipt. Unknown names
+return 422. The Guided Task export route continues to accept only `run_id`.
+
+### Methods and references
+
+Use `GET /api/projects/{project_id}/results/methods?run_id=RUN_ID` to read
+a saved run's verified UTF-8 report. The response lists the report in
+`files` with its path, text in `data` and byte count. A partial run can
+provide a report even when ZIP export is unavailable. Older runs may have
+no report.
+
+Omit `run_id` to preview the current compiled plan. A read-only import
+with execution results uses the archived report. A plan preview describes
+the intended analysis and cannot establish which steps ran.
+
+### Reviewed export and local archiving
+
+Use these POST routes under `/api/projects/{project_id}/export-package` for
+the WebUI flow. The Guided Task actions `preview_export` and `confirm_export`
+use the same suffixes under `/api/projects/{project_id}/guided-task/export-package`
+and require an approved formal `run_id` on both requests.
+
+1. Send `{}` for the current compiled plan or `{"run_id":"RUN_ID"}` for a run
+   to `/preview`. It returns `contents`, `snapshot_id`, `run_id`, `review_id`
+   and `archive_action` without publishing a ZIP. Show the file list and scope.
+2. After final review, POST `review_id` and the same selection to `/confirm`.
+   Include a nonblank `archived_by` signature when `archive_action` is `archive`.
+   Omit it for `none` (plan) and `already_archived`. A changed review returns
+   HTTP 409 with `EXPORT_REVIEW_CHANGED`. Fetch and review a fresh preview.
+3. A verified run export can return a new local archive receipt in `archive`.
+   Check `archive_error` independently. If present, retain the ZIP download
+   and repeat the reviewed flow to retry local archiving.
+
+Direct exports remain available separately from explicit archive requests.
+Import extracts and verifies the package locally. The import status includes
+`has_results` and, when recorded, `execution` with the original `run_id`,
+`snapshot_id` and `record_ids`. Relink supplies raw recordings for reruns.
+
+See the [package specification](package_profile_spec.md) for contents,
+old ZIPs, import policy and size limits.
 
 ## 5. Artifact Record
 
@@ -261,7 +328,9 @@ process rebuilds the disposable workspace.
 `POST /api/projects/{project_id}/attempts/{attempt_id}/archive` explicitly
 moves one verified inline formal archive into the local project store's
 `.run_archives` directory. It returns the same run and snapshot IDs, the
-archive path, and its SHA-256. The project retains its job receipt and an
+archive path, its SHA-256, and the original `archived_by` and `archived_at`.
+The request requires a JSON body such as `{"archived_by":"Researcher"}`.
+Legacy archives can have null signature fields. The project retains its job receipt and an
 archive reference. A repeat request verifies and returns the existing
 archive. When transferring a project with archived runs, transfer the
 referenced files under their original SHA-256 filenames. Export by run ID
@@ -283,41 +352,31 @@ estimates.
 
 ### Guided Task GLM actions
 
-Tool-capable clients can discover 17 named actions at
-`GET /api/guided-task/actions`. Each entry contains a function schema and
-its HTTP method, path, and body, path, and query argument bindings. The
-client fills `{project_id}` with the ID of its active project. Preview
-and formal submission still require the approved plan and its scope.
-The named bind action reuses the project data root established at creation.
-A host with a local data root already approved by the operator can supply
-that root when dispatching `create_project`. A host that follows this
-pattern omits `data_root` from the model-facing action schema and rejects
-model-supplied overrides. The HTTP request still carries the approved
-`data_root`.
-Use `GET /api/guided-task/actions?only=confirm_task` to retrieve a single
-action and its binding. The CLI requests the matching entry when it runs a
-named action and can use the complete catalog from earlier servers.
-Hosts that expose one action at a time can use `next_request.action` from
-the previous receipt to select that action. The receipt supplies fields
-such as the current revision, preview ID or formal run ID. The caller
-supplies the required scientific choices, approval or submission key at
-the corresponding step.
+Tool-capable clients can discover 17 model actions at
+`GET /api/guided-task/actions`. Each entry contains its argument schema and
+HTTP binding. The host supplies `{project_id}` for the active project. Use
+`?only=ACTION` to retrieve one entry. The authenticated `?audience=host`
+catalog also includes `create_project`. The host catalog and project creation
+require the `X-FNIRS-Operator-Token` header. The host binds the optional
+`Idempotency-Key` header for `POST /api/guided-task/projects` using the
+metadata in `http.headers`. The creation key is separate from model arguments.
 
-When a trusted host has an explicit operator decision, it can bind that
-approval to the project, reviewed effective plan, preview record and formal
-record set. The model-facing action may omit `approved_by`. The host then
-supplies the approved identity in the existing HTTP request. It rejects
-model overrides and stops when approval is missing, the scope differs, or
-the current plan no longer matches. The server rechecks the plan and scope
-at confirmation, including changes that occur after a host's last read.
+Configure `FNIRS_ALLOWED_PATH_ROOTS` on the server to authorize existing
+absolute data folders. The server checks the resolved directory, including
+symlink targets. `bind_task_data` accepts only the revision and uses the
+project's saved folder.
 
-A host can also omit `plan_id`, `preview_record_id`, and
-`formal_record_ids` from its model-facing confirmation action. Keep the
-effective plan and recording list visible for review. When the model
-invokes confirmation, match the bound operator approval to the active
-project and read the current plan. Send the approved identity and all
-three approved scope fields to `POST /confirmation` only if the current
-plan matches. Reject model-supplied overrides before sending the request.
+The default catalog exposes `confirm_task` and `archive_formal`. Supply the
+operator signature in `approved_by` or `archived_by` respectively. Each accepts
+a nonblank name of up to 200 characters. The server records the name and time
+without authenticating the signer. The plan and recording scope must still
+match at commit time. A new confirmation records `approval_method` as
+`operator_signature` and leaves `operator_verified` false. Previous token-verified
+confirmations remain usable for their original scope. Unsigned legacy approvals
+require renewal. The CLI accepts action JSON via `--input` or a confirmation
+file via `--approval`. Guided projects use the preview
+and formal routes. The generic `POST /execute` returns
+`409 GUIDED_EXECUTION_REQUIRED`. [Operator approval workflow](fnirs_flow_harness.md#bind-operator-approval)
 
 An unbound task identifies `bind_task_data`. A project revision conflict
 identifies the read-only `read_task_state` action so the host can refresh
@@ -335,7 +394,7 @@ current confirmation to recover the approved preview scope.
 The CLI prints the action catalog and successful action responses as compact
 JSON. One `fnirs-flow task actions` call lists the guided actions and their
 argument schemas. Use
-`fnirs-flow task actions --only confirm_task` to retrieve just the schema
+`fnirs-flow task actions --only read_task_plan` to retrieve just the schema
 and HTTP binding for the selected action. Its view defaults describe the
 CLI behavior. A filtered response can also include status wait fields or
 creation recovery capability.
@@ -348,8 +407,12 @@ service reports a contract change.
 
 `fnirs-flow task actions --output FILE` saves the complete listing to a new
 JSON file. It also accepts `--only` to save one action definition. The file
-contains the same JSON as the corresponding terminal listing, including
-the CLI's view defaults. Standard output reports whether guided tasks are
+includes the CLI's view defaults and the full action descriptions. If the
+terminal overview exceeds 8 KiB, it omits action descriptions and redundant
+string types on string enumerations. If necessary it also omits HTTP
+argument mappings, then routes without header requirements. All action
+parameter schemas remain available. Use `--only ACTION` for the full
+entry in the terminal. Standard output reports whether guided tasks are
 enabled, the number of saved definitions, the file path, and the SHA-256
 of the saved bytes. Existing files are rejected before the catalog request.
 
@@ -529,11 +592,19 @@ The following routes are relative to
 | Start | `POST` with `mode` (`own` or `example`) and the project `revision`. |
 | Bind | `POST /bind` with the returned `revision`. The response identifies the bound records, the current revision, and a `next_request` that asks the caller to select a record for preflight. |
 | Preflight | `GET ?record_id=...` reports raw and effective events, exclusions, the short-channel count, and diagnostics. An unbound task returns `TASK_DATA_UNBOUND` with the exact bind request. A preflight without blockers supplies a `next_request` for plan preparation, with the record and revision filled in and the scientific choices left to the caller. |
-| Prepare | `POST /prepare` with `revision`, `record_id`, `positive`, `negative`, and `short_channel` (`apply` or `omit`). When omitting short-channel regression, include `omission_reason`. The response contains the committed revision, effective `plan_id`, `data_sha256`, ordered conditions and contrast weights, and preview and formal record IDs. Each record includes its dataset-relative recording and event table paths. The read-only `read_task_plan` action calls `GET /plan`. Both responses include a `next_request` for confirmation using the prepared plan and scope. The caller supplies `approved_by` after checking the operator's approval. |
-| Confirm | `POST /confirmation` with `plan_id`, `preview_record_id`, `formal_record_ids`, and `approved_by`. The caller attests to a real local operator's approval of this specific plan and scope. The response contains the `confirmation_id` inside `confirmation`. The read-only `read_confirmation` action calls `GET /confirmation`. |
-| Preview | `POST /previews` with the approved `record_id`, `confirmation_id`, and an `idempotency_key`. Poll the returned `status_url`. A completed confirmed preview supplies artifact URLs and the formal submission request. |
+| Prepare | `POST /prepare` with `revision`, `record_id`, `positive`, `negative`, and `short_channel` (`apply` or `omit`). When omitting short-channel regression, include `omission_reason`. The response contains the committed revision, effective `plan_id`, `data_sha256`, ordered conditions and contrast weights, and preview and formal record IDs. Each record includes its dataset-relative recording and event table paths. The read-only `read_task_plan` action calls `GET /plan`. Both responses include a `next_request` for confirmation using the prepared plan and scope. The caller supplies the signature in `approved_by`. |
+| Confirm | `POST /confirmation` with `plan_id`, `preview_record_id`, `formal_record_ids`, and `approved_by`. The response contains the `confirmation_id` inside `confirmation`. The read-only `read_confirmation` action calls `GET /confirmation`. |
+| Preview | `POST /previews` requires the approved `record_id`, `confirmation_id`, and an `idempotency_key` before queueing work. Poll the returned `status_url`. Use `cancel_preview` to cancel that project's approved preview. A completed preview supplies artifact URLs and the formal submission request. |
 | Run | `POST /runs` with the completed `preview_id`, the same `confirmation_id`, and a separate `idempotency_key`. Poll the returned batch `status_url`. |
-| Export | `POST /api/projects/{project_id}/export-package` with the formal `attempt_id` as `run_id`. Check the project, run, snapshot, and `verified`. Read `run_evidence` for the scope and result table checksums. |
+| Export | `POST /export-package` accepts only the approved formal `attempt_id` as `run_id`. `GET /export-package` takes the same ID in the query to recover the saved single-run package. Check the project, run, snapshot, and `verified`. Read `run_evidence` for the scope and result table checksums. |
+
+The `archive_formal` action takes `attempt_id` in the path and only `archived_by`
+in the JSON body. Guided formal status and operator archival use `/attempts/{attempt_id}`
+and `/attempts/{attempt_id}/archive` within the Guided Task prefix. They
+require a formal Guided run owned by that project. Guided export and
+archival also verify the stored approval. Extra Guided export fields such
+as `profile`, `snapshot_id`, `attempt_id`, and `include_history` return 422.
+The expert workspace uses the project-level attempt and package routes.
 
 If the CLI loses the startup response, `start_guided_task` reads the same
 project's guided state within `--timeout`. It returns `startup_state_recovered`
@@ -748,6 +819,13 @@ returns exit code 0 for either receipt. Continue with `read_preview` or
 terminal `partial`, `failed` or `cancelled` status. Check for `completed` and use
 the terminal receipt's next action before advancing. A receipt or status response
 with a mismatched identity is rejected.
+
+For AI-assisted workflows, follow the
+[final export review](fnirs_flow_harness.md#ai-operation-and-final-review).
+The export API and CLI do not prompt for that review. A tool host should
+read the completed result, let the user check the selected contents and
+confirm export, then call `export_formal`. Automatic export at submission
+time skips this opportunity to review the completed run.
 
 To opt in to a single-run package for the successful formal run, use
 `fnirs-flow task start_formal --wait --export-on-complete` or
@@ -999,7 +1077,7 @@ fnirs-flow compile configs/demo_task_glm_real.json --outdir outputs/demo
 fnirs-flow discover bids-nirs-tapping --outdir outputs/demo --data-root /path/to/bids-nirs-dataset
 fnirs-flow dry-run outputs/demo --outdir outputs/demo
 fnirs-flow run outputs/demo --outdir outputs/demo --data-root /path/to/bids-nirs-dataset
-fnirs-flow export outputs/demo --outdir outputs/demo --profile reproducibility_package
+fnirs-flow export outputs/demo --outdir outputs/demo
 fnirs-flow verify-package outputs/demo/demo_package.fnirsflow.zip
 ```
 
@@ -1039,6 +1117,67 @@ case.
 HTTP request bodies are limited to 10 MiB of received bytes, including chunked
 requests; larger bodies return 413. Invalid `Content-Length` values return 400.
 See the [generated OpenAPI contract](../../generated/openapi.json) for exact HTTP shapes.
+
+## AI Assist
+
+| Request | Contract |
+| --- | --- |
+| `GET /api/ai/provider` | Read the server's provider and model catalog. API keys stay on the server. |
+| `POST /api/ai/provider/preview` | Validate a provider JSON document and return its redacted catalog. |
+| `POST /api/ai/provider` | Save the entire validated provider document. Each entry supplies `id`, `endpoint`, `api_key`, and `models`. Models can be ID strings or objects with an `id` and optional generation settings. WebUI applies the file when the operator saves settings. |
+| `POST /api/ai/test-endpoint` | Probe the selected `provider_id` and `model` using a short completion without study data. |
+| `POST /api/ai/draft-flow` | Return a candidate Flow. Provide the `scenario` and optionally `data_format`, `conditions`, `research_intent`, and `ai_settings`. |
+| `POST /api/projects/{project_id}/ai/draft-flow` | Prepare a candidate from the project context and return a pending draft receipt with its `flow_id`. |
+| `POST /api/projects/{project_id}/ai/validate-draft` | Return validation, risks, and readiness for the current candidate. |
+| `POST /api/projects/{project_id}/ai/atom-parameters` | Request advice with provider/model IDs, `template_id`, `current_values`, optional `intent`, and measured `sampling_rate_hz` for cutoff changes. The server checks parameter names, types, units, ranges, and Nyquist limits. |
+| `POST /api/projects/{project_id}/ai/participant-mapping` | Provide provider/model IDs, project-relative `path`, `grouping_intent`, and `allow_header_sharing: true`. The server withholds common identifying headers and sends the remaining header names and instructions. It requires an existing participant ID header. |
+
+Provider connections require public HTTPS addresses. For a trusted local
+provider, set `FNIRS_AI_ALLOW_LOOPBACK=1` on the server to allow literal
+`127.0.0.1` and `::1` over HTTP or HTTPS. The server checks DNS results
+before connecting and declines redirects. AI requests use up to four
+worker slots per process. An occupied pool returns 429. Draft-provider
+calls share a 120-second budget across the original request and one repair.
+
+Template drafts record `generation_source: "template"` and
+`model: "template_based"`. External model drafts and suggestions record
+the server-selected model, prompt ID and hash, and a hash of the model input.
+Accepted MethodAtom suggestions store the reviewed patch with the Atom.
+Participant imports can carry the accepted column mapping in
+`ai_assistance`; the server checks it against the imported mapping.
+Packages include separate Flow generation, parameter, and participant
+mapping provenance in their relink metadata.
+
+### Review and apply a pending AI draft
+
+Read the pending draft from `GET /api/projects/{project_id}/ai/draft`. Send
+`draft_id` (the returned `draft.flow_id`), `confirmed_by`, and the exact
+`requires_user_confirmation` items as `confirmed_parameters` to
+`POST /api/projects/{project_id}/ai/confirm-draft`. A missing or empty draft
+ID, missing or unexpected confirmation items, and fatal validation risks
+return 422. A replaced draft or a changed saved Flow returns
+`409 AI_DRAFT_STALE`. When overlapping generations start from the same
+project revision, the first successful save wins. Other requests return
+`409 AI_DRAFT_STALE` and preserve the newer committed state.
+
+Applying an AI draft records `metadata.ai_generation.confirmed_flow_sha256`.
+The successful receipt contains the applied Flow and its `flow_version`
+from the same transaction. The legacy `not_used_for_execution` field
+records draft origin. Managed review uses the confirmation list, reviewer,
+timestamp and digest to determine whether the saved Flow may compile.
+The WebUI checks for local unsaved edits before applying a candidate.
+Project AI approvals without a digest, and edits to reviewed analysis
+parameters or wiring, require fresh review before compilation. Use
+`POST /api/projects/{project_id}/ai/review-saved-flow` with the current
+Flow ETag as `If-Match` to prepare a candidate from saved parameters.
+
+### Discard a pending AI draft
+
+Send `DELETE /api/projects/{project_id}/ai/draft?draft_id=DRAFT_ID` with the
+`draft.flow_id` returned by the pending draft read. A missing or empty ID
+returns 422. If another draft replaced the one under review, the server
+returns 409 with `AI_DRAFT_STALE` and keeps the new draft. Read the current
+draft and review it before discarding it.
 
 ## 12. Evidence Pagination
 

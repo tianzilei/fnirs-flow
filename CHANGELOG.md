@@ -1,5 +1,51 @@
 # Changelog
 
+## [1.3.3] - 2026-12-13
+
+### Analysis and export
+
+- Export verified methods and references as UTF-8 text. Preview a compiled
+  plan or download the settings and references saved with a specific run.
+- Add 24 [research MethodAtoms](docs/specs/research_atoms.md) and extend two
+  SPM operations. Check array digests, channel order, geometry and input
+  dimensions before using network and optical imaging results.
+- Preserve pathlength factors in Homer3 and AnalyzIR exports. Report
+  excluded features and keep channel identities aligned across recordings.
+- Add versioned JSON presets and local Python Atoms. Review the package
+  contents and confirm the selected run before archiving it.
+
+### Projects and inference
+
+- Freeze all participant rows with the project and use one independent unit per
+  participant for group inference. Check factor levels, pairing and model rank.
+- Apply processed-Hb record filters to previews and reruns. Honor cancellation,
+  isolate published outputs and preserve gaps in masked window integrals.
+- Preserve wavelength-specific pathlength factors and decode OMM task markers
+  consistently across acquisition and export.
+- Protect pending Flow edits, design history and project saves. Refresh stale
+  compilation artifacts and validate required package inputs before relinking.
+- Distinguish skipped runs, record failures and group failures in job status,
+  reports and CLI exits. Recover from stale task plans and failed Flow loads.
+
+### Migration and compatibility
+
+Local project bundles can include the complete participant table. Review
+identifiers and derived results before sharing any archive. The legacy
+`submission_package` and `reviewer_package` names now produce the full
+[reproducibility package](docs/specs/package_profile_spec.md).
+
+Projects that only retain a participant preview need the original table
+re-imported before group analysis. Save a design commit before changing
+branches. Recheck earlier results that relied on repeated runs or incomplete
+participant metadata. Existing results are not recomputed automatically.
+
+### Validation and limitations
+
+The [release notes](https://github.com/tianzilei/fnirs-flow/releases/tag/v1.3.3)
+report results from the [public validation commands](docs/README.md#validation-baseline).
+Optional research backends and reference datasets require separate setup.
+Earlier runs without a saved methods report have no run-specific preview.
+
 ## [1.3.1] - 2026-12-07
 
 ### WebUI usability updates (2026-12-11)

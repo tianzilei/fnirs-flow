@@ -7,11 +7,14 @@ import {
   connectChecklistAtomsWithReport,
   connectAtomRequiredInputsWithReport,
   connectSkipReasonText,
+  connectionProblem,
   createFlowAtomFromTemplate,
+  displayedAtomPorts,
   generateChecklistReport,
   getAtomInputStatuses,
   inferChecklistScenario,
   atomMatchesChecklistStep,
+  nextEdgeId,
   previewEmptyRiskRemoval,
   withChecklistChoice,
 } from '../src/flow/atomFactory.ts';
@@ -320,8 +323,60 @@ test('atom matching accepts legacy operation aliases used by demo flows', () => 
     guidance: '',
   };
 
-  assert.equal(atomMatchesChecklistStep({ operation: 'build_design_matrix' }, studyDesignStep), true);
+  assert.equal(atomMatchesChecklistStep({ operation: 'build_design_matrix' }, studyDesignStep), false);
+  assert.equal(atomMatchesChecklistStep({
+    operation: 'build_design_matrix', input_ports: [{ name: 'data_manifest', schema: 'DataManifest' }],
+  }, studyDesignStep), true);
   assert.equal(atomMatchesChecklistStep({ operation: 'estimate_contrast' }, contrastStep), true);
+});
+
+test('manual and automatic links agree on GLM aliases and the design-matrix ordering rule', () => {
+  const hb = { id: 'hb', category: 'preprocessing', output_ports: [{ name: 'hb_data', schema: 'HaemoglobinData' }] };
+  const design = { id: 'design', category: 'design', operation: 'design_matrix',
+    input_ports: [{ name: 'haemoglobin', schema: 'HaemoglobinData' }] };
+  const glm = { id: 'glm', category: 'analysis', output_ports: [{ name: 'glm_results', schema: 'GLMResults' }] };
+  const contrast = { id: 'contrast', category: 'analysis',
+    input_ports: [{ name: 'glm_result', schema: 'GLMResult', required: false }] };
+  const atoms = [hb, design, glm, contrast];
+  const designLink = { source: hb.id, target: design.id, sourceHandle: 'hb_data', targetHandle: 'haemoglobin' };
+  const contrastLink = { source: glm.id, target: contrast.id, sourceHandle: 'glm_results', targetHandle: 'glm_result' };
+  assert.equal(connectionProblem(designLink, atoms, [], {}), null);
+  assert.equal(connectionProblem(contrastLink, atoms, [], {}), null);
+  assert.match(connectionProblem({ ...contrastLink, sourceHandle: 'missing' }, atoms, [], {}) ?? '', /has no output/);
+  assert.match(connectionProblem(contrastLink, atoms, [{ ...contrastLink, id: 'existing' }], {}) ?? '', /already connected/);
+  const report = connectAtomRequiredInputsWithReport({ flow_atoms: atoms, edges: [] }, design);
+  assert.equal(report.connected_edges[0]?.source_handle, 'hb_data');
+  assert.equal(report.connected_edges[0]?.target_handle, 'haemoglobin');
+  assert.equal(nextEdgeId([{ id: 'edge-glm-contrast-2' }], 'glm', 'contrast'), 'edge-glm-contrast-3');
+});
+
+test('bandpass output follows its signal input and legacy GLM requires two resolved signal sources', () => {
+  const hb = { id: 'hb', output_ports: [{ name: 'hb_data', schema: 'HaemoglobinData' }] };
+  const filter = {
+    id: 'filter',
+    input_ports: [{ name: 'input_data', schema: 'OpticalDensityData | HaemoglobinData' }],
+    output_ports: [{ name: 'output_data', schema: 'same as input' }],
+  };
+  const design = { id: 'design', output_ports: [{ name: 'design_matrix', schema: 'DesignMatrix' }] };
+  const canonical = { id: 'glm', input_ports: [{ name: 'haemoglobin', schema: 'HaemoglobinData' }] };
+  const legacy = { id: 'old-glm', template_id: 'atom_first_level_glm',
+    input_ports: [{ name: 'input_data', schema: 'HaemoglobinData + DesignMatrix' }] };
+  const atoms = [hb, filter, design, canonical, legacy];
+  const inputLink = { id: 'hb-filter', source: 'hb', sourceHandle: 'hb_data', target: 'filter', targetHandle: 'input_data' };
+  const outputLink = { source: 'filter', sourceHandle: 'output_data', target: 'glm', targetHandle: 'haemoglobin' };
+  assert.match(connectionProblem(outputLink, atoms, [], {}) ?? '', /Schema mismatch/);
+  assert.equal(connectionProblem(outputLink, atoms, [inputLink], {}), null);
+  const flow = {
+    flow_atoms: atoms,
+    edges: [inputLink,
+      { ...outputLink, target: 'old-glm', targetHandle: 'input_data' },
+      { source: 'design', sourceHandle: 'design_matrix', target: 'old-glm', targetHandle: 'input_data' },
+    ],
+  };
+  assert.equal(displayedAtomPorts(flow, filter)[1].schema, 'HaemoglobinData');
+  assert.deepEqual(getAtomInputStatuses(flow, legacy).map(({ connected }) => connected), [true, true]);
+  assert.deepEqual(getAtomInputStatuses({ ...flow, edges: flow.edges.slice(0, 2) }, legacy)
+    .map(({ connected }) => connected), [true, false]);
 });
 
 test('createFlowAtomFromTemplate keeps internal defaults out of config', () => {

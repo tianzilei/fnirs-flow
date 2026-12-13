@@ -47,7 +47,7 @@ def test_wait_uses_only_the_accepted_attempt(
     }
     inputs = tmp_path / "submission.json"
     inputs.write_text(json.dumps(body))
-    attempt_path = f"/api/projects/demo/{'guided-task/previews' if preview else 'attempts'}/attempt-real"
+    attempt_path = f"/api/projects/demo/{'guided-task/previews' if preview else 'guided-task/attempts'}/attempt-real"
     view = "full" if save_details else "receipt"
     status_path = f"{attempt_path}?view={view}"
     post_path = f"/api/projects/demo/guided-task/{'previews' if preview else 'runs'}?view={view}"
@@ -221,7 +221,7 @@ def test_submission_output_preserves_original_run_when_details_cannot_be_saved(
 def test_standalone_wait_reports_http_rejection(monkeypatch, tmp_path, capsys, http_status):
     calls = []
     catalog_path = "/api/guided-task/actions?only=read_formal"
-    status_path = "/api/projects/demo/attempts/attempt-real?view=receipt"
+    status_path = "/api/projects/demo/guided-task/attempts/attempt-real?view=receipt"
     inputs = tmp_path / "status.json"
     inputs.write_text(json.dumps({"attempt_id": "attempt-real"}))
 
@@ -267,7 +267,7 @@ def test_standalone_wait_retries_transient_errors_on_the_same_attempt(monkeypatc
     payload = json.dumps({"attempt_id": status["attempt_id"]})
     assert main(["task", action, "--wait", "--project-id", "demo", "--input", payload, "--timeout", "3"]) == 0
     assert json.loads(capsys.readouterr().out) == status
-    route = "/api/projects/demo/attempts/attempt-real?view=receipt"
+    route = "/api/projects/demo/guided-task/attempts/attempt-real?view=receipt"
     assert reads == [(route, 3), (route, 2)]
 
 
@@ -338,7 +338,7 @@ def test_status_wait_negotiates_a_bounded_get_and_keeps_legacy_polling(monkeypat
     catalog = {"enabled": True, "actions": guided_action_catalog(app.openapi(), only=action)}
     if server_support:
         catalog["status_wait_max_seconds"] = 5
-    route = "/api/projects/demo/attempts/attempt-real"
+    route = "/api/projects/demo/guided-task/attempts/attempt-real"
     arguments = tmp_path / "status.json"
     arguments.write_text(json.dumps({"attempt_id": "attempt-real"}))
     now = 0.0

@@ -195,7 +195,7 @@ class TestMneNirsStepsMocked:
         raw.get_data.return_value = np.arange(80, dtype=float).reshape(2, 40)
         design = {
             "design_matrix": np.column_stack(
-                [np.linspace(0, 1, 40), np.linspace(1, 0, 40), np.ones(40)]
+                [np.linspace(0, 1, 40), np.linspace(1, 0, 40) ** 2, np.ones(40)]
             ),
             "conditions": ["Left", "Right"],
             "regressor_names": ["Left", "Right", "constant"],
@@ -205,6 +205,10 @@ class TestMneNirsStepsMocked:
 
         assert result["n_conditions"] == 2
         assert result["n_regressors"] == 3
+
+        design["design_matrix"][:, 1] = design["design_matrix"][:, 0]
+        with pytest.raises(ValueError, match="rank deficient"):
+            first_level_glm(raw, design, noise_model="ols")
 
     def test_named_contrast_is_invariant_to_condition_order(self):
         import numpy as np

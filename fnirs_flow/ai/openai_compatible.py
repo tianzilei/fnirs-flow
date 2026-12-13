@@ -2,16 +2,36 @@
 
 from __future__ import annotations
 
+import http.client
 import json
+import socket
 import ssl
 import urllib.error
 import urllib.request
+from contextlib import ExitStack, suppress
+from contextvars import ContextVar
+from copy import deepcopy
+from ipaddress import ip_address
+from threading import Timer
 from time import monotonic
 from typing import Any
 
 from fnirs_flow.ai.draft_generator import generate_draft_flow
-from fnirs_flow.ai.parameter_contract import parameter_context, validate_parameter_patch
-from fnirs_flow.ai.provider_config import AIProviderConfigError, ProviderEntry, read_provider_file
+from fnirs_flow.ai.parameter_contract import (
+    FILTER_CUTOFFS,
+    parameter_context,
+    populate_parameter_reviews,
+    validate_parameter_patch,
+)
+from fnirs_flow.ai.provenance import input_digest, prompt_identity
+from fnirs_flow.ai.provider_config import (
+    AIProviderConfigError,
+    ProviderEntry,
+    is_enabled_loopback,
+    provider_address_allowed,
+    read_provider_file,
+    validate_provider_host,
+)
 from fnirs_flow.domain.ai_models import AIModelConfiguration
 from fnirs_flow.flow.operation_parameters import resolve_builtin_parameters
 from fnirs_flow.registry.node_library import create_builtin_library
@@ -30,6 +50,72 @@ class AIProviderNotConfigured(AIProviderError):
 class _NoProviderRedirects(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+_connection_window: ContextVar[tuple[float, ExitStack] | None] = ContextVar("AI connection deadline", default=None)
+
+
+def _connect_provider(address, timeout, source_address=None):
+    host, port = address
+    window = _connection_window.get()
+    deadline = window[0] if window else monotonic() + timeout
+    resolved = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    if not resolved or any(
+        not provider_address_allowed(ip_address(sockaddr[0]))
+        and not (is_enabled_loopback(host) and ip_address(sockaddr[0]) == ip_address(host))
+        for _, _, _, _, sockaddr in resolved
+    ):
+        raise OSError("AI provider DNS resolved to a non-public address")
+    error = None
+    for family, kind, protocol, _, sockaddr in resolved:
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError("AI provider connection timed out")
+        with socket.socket(family, kind, protocol) as peer:
+            peer.settimeout(remaining)
+            try:
+                peer.connect(sockaddr)
+                connected = peer.dup()
+                connected.settimeout(remaining)
+                if window:
+                    # A duplicate descriptor can interrupt TLS and a response that never finishes.
+                    watchdog = peer.dup()
+
+                    def stop_transport():
+                        with suppress(OSError):
+                            watchdog.shutdown(socket.SHUT_RDWR)
+
+                    timer = Timer(max(0, deadline - monotonic()), stop_transport)
+                    timer.daemon = True
+                    window[1].callback(watchdog.close)
+                    window[1].callback(timer.cancel)
+                    timer.start()
+                return connected
+            except OSError as exc:
+                error = exc
+    raise OSError("Could not connect to the verified AI provider address") from error
+
+
+class _ProviderHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = _connect_provider
+
+
+class _ProviderHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = _connect_provider
+
+
+class _ProviderHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, request):
+        return self.do_open(_ProviderHTTPConnection, request)
+
+
+class _ProviderHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, request):
+        return self.do_open(_ProviderHTTPSConnection, request, context=self._context)
 
 
 def _json_from_text(text: str) -> dict[str, Any]:
@@ -76,25 +162,6 @@ def _extract_chat_content(body: dict[str, Any]) -> str:
     return ""
 
 
-def _extract_responses_content(body: dict[str, Any]) -> str:
-    if isinstance(body.get("output_text"), str):
-        return str(body["output_text"])
-    output = body.get("output")
-    if not isinstance(output, list):
-        return ""
-    chunks: list[str] = []
-    for item in output:
-        if not isinstance(item, dict):
-            continue
-        content = item.get("content")
-        if not isinstance(content, list):
-            continue
-        for part in content:
-            if isinstance(part, dict) and isinstance(part.get("text"), str):
-                chunks.append(part["text"])
-    return "\n".join(chunks)
-
-
 def _provider_config(settings: dict[str, Any]) -> tuple[ProviderEntry, AIModelConfiguration]:
     provider_id = str(settings.get("provider_id") or "").strip()
     model_id = str(settings.get("model") or "").strip()
@@ -119,6 +186,10 @@ def _request_chat_completion(
     payload: dict[str, Any],
     timeout: int,
 ) -> dict[str, Any]:
+    from urllib.parse import urlsplit
+
+    parsed = urlsplit(endpoint)
+    validate_provider_host(parsed.scheme, parsed.hostname or "")
     request = urllib.request.Request(
         endpoint,
         data=json.dumps(payload).encode("utf-8"),
@@ -129,11 +200,20 @@ def _request_chat_completion(
         },
     )
     opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
         _NoProviderRedirects(),
-        urllib.request.HTTPSHandler(context=ssl.create_default_context()),
+        _ProviderHTTPHandler(),
+        _ProviderHTTPSHandler(context=ssl.create_default_context()),
     )
-    with opener.open(request, timeout=timeout) as response:
-        body = json.loads(response.read())
+    with ExitStack() as transport:
+        token = _connection_window.set((monotonic() + timeout, transport))
+        transport.callback(_connection_window.reset, token)
+        response = transport.enter_context(opener.open(request, timeout=timeout))
+        limit = 2 * 1024 * 1024
+        data = response.read(limit + 1)
+        if len(data) > limit:
+            raise AIProviderError("The AI provider response exceeded the size limit")
+        body = json.loads(data)
     if not isinstance(body, dict):
         raise AIProviderError("Provider response was not a JSON object")
     return body
@@ -174,7 +254,7 @@ def test_openai_compatible_endpoint(settings: dict[str, Any]) -> dict[str, Any]:
         raise AIProviderError(
             "Could not connect to the AI endpoint. Check the server network and endpoint URL."
         ) from exc
-    except (OSError, ValueError) as exc:
+    except (http.client.HTTPException, OSError, ValueError) as exc:
         raise AIProviderError("The AI endpoint did not return a readable chat completion") from exc
 
     choices = body.get("choices")
@@ -201,8 +281,10 @@ def _request_provider_json(
     except urllib.error.HTTPError as exc:
         exc.close()
         raise AIProviderError(f"Provider returned HTTP {exc.code}") from exc
-    except (OSError, ValueError) as exc:
-        raise AIProviderError(f"Provider request failed: {type(exc).__name__}: {exc}") from exc
+    except (http.client.HTTPException, OSError, ValueError) as exc:
+        raise AIProviderError(
+            "Could not read the AI provider response. Check the server network and endpoint."
+        ) from exc
 
     content = _extract_chat_content(body)
     parsed = _json_from_text(content)
@@ -219,13 +301,14 @@ event codes, conditions, contrasts, sampling rates, or citations. Conditions are
 by the researcher or saved design. When they are absent, leave them pending. Preserve the meaning
 of frozen vendor-processed Hb inputs. Task design and GLM HRF and drift choices must agree.
 Use assumptions and review_items (arrays of short strings) to indicate assumptions, unsupported
-requests, and scientific choices the researcher should check. Return empty overrides when the
+requests, and scientific choices the researcher should check. The server records parameter changes
+for review. Return empty overrides when the
 template already fits or more study information is needed. Do not output a FlowGraph or code."""
 
 
 def _flow_overrides(
     flow: dict[str, Any], fields: dict[str, dict[str, Any]], suggestion: dict[str, Any],
-) -> list[str]:
+) -> None:
     overrides = suggestion.get("overrides")
     if not isinstance(overrides, dict) or set(overrides) - fields.keys():
         raise ValueError("Return overrides only for the provided Atom IDs.")
@@ -247,9 +330,18 @@ def _flow_overrides(
         glm = resolve_builtin_parameters("first_level_glm", proposed["n_first_level_glm"])
         if any(design.get(key) != glm.get(key) for key in ("hrf_model", "drift_model", "drift_order")):
             raise ValueError("Task design and GLM HRF and drift choices must agree.")
-    for node in flow["flow_atoms"]:
-        node["config"] = proposed[node["id"]]
-    return warnings
+    # Keep both the graph and its review items unchanged if the provider must repair the response.
+    candidate = {
+        **flow,
+        "flow_atoms": [{**node, "config": proposed[node["id"]]} for node in flow["flow_atoms"]],
+        "metadata": deepcopy(flow["metadata"]),
+    }
+    generation = candidate["metadata"]["ai_generation"]
+    generation["assumptions"].extend(_string_list(suggestion.get("assumptions")))
+    generation["requires_user_confirmation"].extend([*_string_list(suggestion.get("review_items")), *warnings])
+    previous_configs = {node["id"]: node["config"] for node in flow["flow_atoms"]}
+    populate_parameter_reviews(candidate, previous_configs=previous_configs)
+    flow.update(candidate)
 
 
 def generate_openai_compatible_flow(
@@ -270,7 +362,7 @@ def generate_openai_compatible_flow(
     flow = generate_draft_flow(
         scenario, study_name=study_name, data_format=data_format, conditions=conditions,
         model_conditions=model_conditions,
-        model_name=model, assumptions=assumptions, user_confirmations=user_confirmations,
+        assumptions=assumptions, user_confirmations=user_confirmations,
     )
     library = create_builtin_library()
     attach_common_parameter_options(library.all())
@@ -280,8 +372,12 @@ def generate_openai_compatible_flow(
             if node["category"] in {"acquisition", "data_import"}:
                 continue
             template = library.get(node["template_id"])
-            if template and (editable := parameter_context(template, node["config"])):
-                fields[node["id"]] = editable
+            if template:
+                values = node["config"]
+                if node["operation"] == "filtering":
+                    values = {key: value for key, value in values.items() if key not in FILTER_CUTOFFS}
+                if editable := parameter_context(template, values):
+                    fields[node["id"]] = editable
     context = {
         "scenario": scenario, "data_format": data_format, "conditions": conditions,
         "model_conditions": model_conditions or conditions,
@@ -293,10 +389,14 @@ def generate_openai_compatible_flow(
         {"role": "system", "content": FLOW_PROMPT},
         {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
     ]
+    deadline = monotonic() + 120
     for attempt in range(2):
+        remaining = deadline - monotonic()
+        if remaining < 1:
+            raise AIProviderError("The AI draft provider deadline expired.")
         body, content = _request_provider_json(
             endpoint=provider.endpoint, api_key=provider.api_key.get_secret_value(),
-            timeout=options.timeout_seconds, payload={
+            timeout=min(options.timeout_seconds, int(remaining)), payload={
                 "model": model, "messages": messages,
                 "temperature": options.temperature if attempt == 0 else 0,
                 "max_tokens": options.max_tokens,
@@ -304,7 +404,7 @@ def generate_openai_compatible_flow(
         )
         suggestion = _json_from_text(content)
         try:
-            warnings = _flow_overrides(flow, fields, suggestion)
+            _flow_overrides(flow, fields, suggestion)
             break
         except ValueError as exc:
             if attempt:
@@ -312,13 +412,19 @@ def generate_openai_compatible_flow(
             messages = [*messages, {"role": "user", "content": f"Repair your response: {exc}"}]
 
     report = validate_flow(flow)
-    if report.errors:
+    if report.errors or any(risk.severity == "fatal" and risk.code != "AI_CONFIRMATION_REQUIRED"
+                            for risk in report.risks):
         raise AIProviderError("The proposed draft failed Flow validation. " + ". ".join(report.errors[:4]))
     generation = flow["metadata"]["ai_generation"]
-    generation["assumptions"].extend(_string_list(suggestion.get("assumptions")))
-    generation["requires_user_confirmation"] = list(dict.fromkeys([
-        *generation["requires_user_confirmation"], *_string_list(suggestion.get("review_items")), *warnings,
-    ]))
+    generation.update(
+        generated_by="generative_ai", generation_source="external_model", model=model,
+        input_sha256=input_digest(context), **prompt_identity("flow-parameter-overrides-v1", FLOW_PROMPT),
+    )
+    reported_usage = body.get("usage")
+    usage = {} if not isinstance(reported_usage, dict) else {
+        key: count for key, count in reported_usage.items()
+        if key in {"prompt_tokens", "completion_tokens", "total_tokens"} and type(count) is int and count >= 0
+    }
     return {
         "flow": flow,
         "settings": {
@@ -334,86 +440,6 @@ def generate_openai_compatible_flow(
             "endpoint": provider.endpoint,
             "provider_status": "connected",
             "generation_source": "template_with_model_overrides",
-        },
-        "usage": body.get("usage") if isinstance(body.get("usage"), dict) else {},
-    }
-
-
-def generate_openai_compatible_draft_guidance(
-    *,
-    scenario: str,
-    study_name: str,
-    data_format: str,
-    conditions: list[str],
-    settings: dict[str, Any],
-) -> dict[str, Any]:
-    """Call a server-configured OpenAI-compatible chat completions endpoint.
-
-    The model only provides review guidance and metadata. The executable
-    FlowGraph continues to be built from vetted local templates.
-    """
-    provider, options = _provider_config(settings)
-    api_key = provider.api_key.get_secret_value()
-    model = options.id
-
-    prompt = {
-        "task": "Generate cautious fNIRS analysis draft guidance.",
-        "scenario": scenario,
-        "study_name": study_name,
-        "data_format": data_format,
-        "conditions": conditions,
-        "requirements": [
-            "Return JSON only.",
-            "Do not create executable code.",
-            "Focus on assumptions and human confirmation items for a FlowGraph draft.",
-            "Keep confirmations specific to high-impact fNIRS analysis choices.",
-        ],
-        "schema": {
-            "assumptions": ["short assumption string"],
-            "user_confirmations": ["specific human review item"],
-            "draft_note": "one short sentence",
-        },
-    }
-    payload = {
-        "model": model,
-        "messages": [
-            {
-                "role": "system",
-                "content": (
-                    "You are assisting with reproducible fNIRS workflow drafting. "
-                    "Return compact JSON only and do not include secrets."
-                ),
-            },
-            {"role": "user", "content": json.dumps(prompt, ensure_ascii=False)},
-        ],
-        "temperature": options.temperature,
-        "max_tokens": options.max_tokens,
-    }
-    body, _ = _request_provider_json(
-        endpoint=provider.endpoint, api_key=api_key, payload=payload, timeout=options.timeout_seconds,
-    )
-    content = _extract_chat_content(body)
-    parsed = _json_from_text(content)
-    assumptions = _string_list(parsed.get("assumptions"))
-    confirmations = _string_list(parsed.get("user_confirmations"))
-    draft_note = str(parsed.get("draft_note", "")).strip()[:500]
-    usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
-
-    return {
-        "assumptions": assumptions,
-        "user_confirmations": confirmations,
-        "draft_note": draft_note,
-        "settings": {
-            "mode": "openai-compatible",
-            "provider_id": provider.id,
-            "provider": provider.name or provider.id,
-            "base_url": provider.endpoint.removesuffix("/chat/completions"),
-            "model": model,
-            "temperature": options.temperature,
-            "max_tokens": options.max_tokens,
-            "timeout_seconds": options.timeout_seconds,
-            "api_key_present": True,
-            "endpoint": provider.endpoint,
         },
         "usage": usage,
     }

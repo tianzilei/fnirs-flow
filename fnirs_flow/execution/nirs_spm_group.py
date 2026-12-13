@@ -8,10 +8,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
-from scipy.io import loadmat, savemat
+from scipy.io import savemat
 from scipy.stats import f, t
 
 from fnirs_flow.execution.spm_batch import run_spm_script, trusted_spm_root
+from fnirs_flow.infrastructure.matlab import loadmat
 
 _ORIGINAL = {
     "nirs_spm_group.m": "fb2bb35805894c366d11fc704555fdb1391fbb0ff0f62d7fb793f142b434cf47",

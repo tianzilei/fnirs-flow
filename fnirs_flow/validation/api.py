@@ -6,7 +6,13 @@ from pydantic import ValidationError
 
 from fnirs_flow.flow.checklists import validate_checklist_coverage
 from fnirs_flow.flow.empty_markers import normalize_empty_markers
-from fnirs_flow.flow.operation_parameters import resolve_builtin_parameters
+from fnirs_flow.flow.migrations.legacy_glm import resolve_legacy_glm_ports
+from fnirs_flow.flow.operation_parameters import (
+    high_impact_parameter_names,
+    resolve_builtin_parameters,
+    resolve_operation,
+)
+from fnirs_flow.flow.port_schemas import resolve_passthrough_schemas
 from fnirs_flow.flow.schemas import validate_flow_dict
 from fnirs_flow.flow.serialization import load_canonical_flow
 from fnirs_flow.registry.validators import validate_scenario_constraints
@@ -55,9 +61,12 @@ def validate_flow(flow_dict: dict, scenario_id: str | None = None) -> Validation
         report.readiness = report.derive_readiness()
         return report
 
+    saved_flow = flow
+    flow, legacy_errors = resolve_legacy_glm_ports(resolve_passthrough_schemas(saved_flow))
+    report.errors.extend(legacy_errors)
     for atom in flow.flow_atoms:
         try:
-            resolve_builtin_parameters(str(atom.operation or atom.config.get("operation", atom.atom_type)), atom.config)
+            resolve_builtin_parameters(resolve_operation(atom.operation, atom.config, atom.atom_type), atom.config)
         except ValueError as exc:
             report.errors.append(f"Atom {atom.id}: {exc}")
 
@@ -102,7 +111,10 @@ def validate_flow(flow_dict: dict, scenario_id: str | None = None) -> Validation
     ai_generation = flow.metadata.ai_generation
     if ai_generation is not None:
         pending = ai_generation.pending_confirmations
-        if pending:
+        managed_approval = (
+            ai_generation.base_flow_version is not None or ai_generation.confirmed_flow_sha256 is not None
+        )
+        if pending or (managed_approval and not ai_generation.confirmed_flow_sha256 and not ai_generation.confirmed_at):
             report.risks.append(
                 RiskItem(
                     risk_id="ai-user-confirmation-required",
@@ -110,14 +122,18 @@ def validate_flow(flow_dict: dict, scenario_id: str | None = None) -> Validation
                     severity="fatal",
                     domain="reproducibility",
                     affected_object=f"flow:{flow.flow_id}",
-                    message=("AI-generated flow has unconfirmed high-impact parameters: " + "; ".join(pending)),
+                    message=(
+                        "AI-generated flow has unconfirmed high-impact parameters: " + "; ".join(pending)
+                        if pending else "The AI-generated flow is awaiting human review."
+                    ),
                     suggested_action=(
-                        "Review every item and record exact matches in "
-                        "metadata.ai_generation.confirmed_parameters with confirmed_by/confirmed_at"
+                        "Review the draft in AI Assist and apply it with the exact confirmation list."
+                        if managed_approval else
+                        "Record the reviewed items, reviewer, and timestamp in metadata.ai_generation."
                     ),
                 )
             )
-        elif ai_generation.requires_user_confirmation and (
+        elif (managed_approval or ai_generation.requires_user_confirmation) and (
             not ai_generation.confirmed_by or not ai_generation.confirmed_at
         ):
             report.risks.append(
@@ -131,6 +147,34 @@ def validate_flow(flow_dict: dict, scenario_id: str | None = None) -> Validation
                     suggested_action="Record the human reviewer and confirmation timestamp",
                 )
             )
+        elif managed_approval:
+            try:
+                digest = saved_flow.ai_confirmation_digest()
+            except ValueError:
+                digest = None
+            reviewed_parameters = ai_generation.parameter_review_items
+            missing_parameter_review = not reviewed_parameters and any(
+                high_impact_parameter_names(resolve_operation(atom.operation, atom.config, atom.atom_type))
+                for atom in flow.flow_atoms
+            )
+            if (
+                digest is None
+                or ai_generation.confirmed_flow_sha256 != digest
+                or set(ai_generation.confirmed_parameters) != set(ai_generation.requires_user_confirmation)
+                or missing_parameter_review
+                or not set(reviewed_parameters or []).issubset(ai_generation.confirmed_parameters)
+            ):
+                report.risks.append(
+                    RiskItem(
+                        risk_id="ai-user-confirmation-stale",
+                        code="AI_CONFIRMATION_STALE",
+                        severity="fatal",
+                        domain="reproducibility",
+                        affected_object=f"flow:{flow.flow_id}",
+                        message="The saved Flow does not match a recorded AI draft approval.",
+                        suggested_action="Review the current parameters in AI Assist and apply a reviewed draft.",
+                    )
+                )
 
     report.readiness = report.derive_readiness()
     return report
