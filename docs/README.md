@@ -65,9 +65,9 @@ kept outside this code-oriented release tree.
 The public repository does not ship hosted CI/CD workflows. Maintainers run
 the local commands below before publishing release artifacts.
 
-The [v1.3.3 release notes](https://github.com/tianzilei/fnirs-flow/releases/tag/v1.3.3)
-cover the tagged version. See the [unreleased changes](../CHANGELOG.md#unreleased)
-for the current source tree and guidance on rerunning older analyses.
+The [v1.3.4 release notes](https://github.com/tianzilei/fnirs-flow/releases/tag/v1.3.4)
+report validation results and skipped tests. See the [changelog](../CHANGELOG.md)
+for guidance on rerunning older analyses.
 
 Reproduce the validation from a source checkout with the development extras
 installed. The available optional backends and reference data determine skips.
@@ -82,7 +82,7 @@ npm --prefix webui run test:unit
 npm --prefix webui run build
 npm --prefix webui exec -- playwright install chromium firefox webkit
 npm --prefix webui run test:e2e
-python tools/release/check_release_version.py
+python tools/release/check_release_version.py --tag v1.3.4
 python -m build
 python tools/release/check_package_contents.py
 ```

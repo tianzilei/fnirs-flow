@@ -30,12 +30,11 @@ that environment. Mixed Cedalion and MNE-NIRS Flows require separate
 environments, and edges that cross backends require portable values such as
 files or numeric arrays.
 
-Latest tagged release **v1.3.3** | Python 3.10+
+**v1.3.4** | Python 3.10+
 
-The source tree includes [unreleased changes](CHANGELOG.md#unreleased).
-For the exact release, check out the corresponding tag before installing.
-
-See the [changelog](CHANGELOG.md) for release changes and migration notes.
+Download the [release files](https://github.com/tianzilei/fnirs-flow/releases/tag/v1.3.4)
+or check out the `v1.3.4` tag to install from source. See the
+[changelog](CHANGELOG.md) for migration notes and guidance on rerunning analyses.
 
 ---
 

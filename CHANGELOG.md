@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [1.3.4] - 2026-12-25
 
 ### Recordings and analysis
 
@@ -30,9 +30,10 @@ Recheck earlier analyses that combined several recordings in one folder.
 Rerun affected models to regenerate results. Keep inferred timings separate
 from measured triggers. Only moment order zero supports optical density.
 
-The [validation commands](docs/README.md#validation-baseline) exercise the
-public source tree. The recording tests include synthetic multi-block SNIRF
-with shuffled moments and missing SCI values in paired channel summaries.
+The [release notes](https://github.com/tianzilei/fnirs-flow/releases/tag/v1.3.4)
+report the results of the [public validation commands](docs/README.md#validation-baseline).
+The tests cover synthetic multi-block SNIRF with shuffled moments and
+paired channel summaries with missing SCI values.
 Optional backends and reference recordings require separate setup.
 
 ## [1.3.3] - 2026-12-13

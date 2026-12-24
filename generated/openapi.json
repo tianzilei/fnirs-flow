@@ -3,7 +3,7 @@
   "info": {
     "title": "fnirs-flow API",
     "description": "fNIRS analysis Flow orchestration framework",
-    "version": "1.3.3"
+    "version": "1.3.4"
   },
   "paths": {
     "/api/atom-templates": {
