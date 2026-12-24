@@ -48,10 +48,13 @@ def test_generic_naming_gate_accepts_domain_neutral_text(tmp_path):
     module.validate_generic_public_naming([module.CopyItem(source, tmp_path / "target.md")])
 
 
-def test_generic_naming_gate_reports_specific_text_line(tmp_path):
+@pytest.mark.parametrize("prohibited", [
+    "acu" + "puncture", "DS" + "006545", "kernel_" + "testdataset",
+    "NEUROSTORE_" + "2026_12", "NeuroStore " + "2026-12",
+])
+def test_generic_naming_gate_reports_specific_text_line(tmp_path, prohibited):
     module = _load_sync_module()
     source = tmp_path / "README.md"
-    prohibited = "acu" + "puncture"
     source.write_text(f"Generic line.\nSpecific {prohibited} workflow.\n", encoding="utf-8")
 
     with pytest.raises(SystemExit, match=r"README\.md:2"):
@@ -117,6 +120,16 @@ def test_public_ci_tools_are_in_copy_plan(tmp_path):
     assert "tests/test_processed_hb_cli.py" not in copied
     assert "tests/test_release_contracts.py" not in copied
     assert "docs/specs/research_atoms.md" in copied
+    assert "docs/specs/native_recordings_and_hb.md" in copied
+    assert "docs/specs/nimare_roi.md" in copied
+    assert "fnirs_flow/analysis/hb_stimulus.py" in copied
+    assert "tests/test_hb_stimulus_optimization.py" in copied
+    assert "tests/integration/test_hb_stimulus_benchmark.py" not in copied
+    assert "tests/integration/test_kernel_reference_equivalence.py" not in copied
+    assert "tests/test_kernel_and_stratified_qc.py" in copied
+    assert "tests/integration/test_roi_reference_equivalence.py" not in copied
+    assert "tests/test_meta_decoding.py" in copied
+    assert "scripts/benchmark_hb_stimulus.py" not in copied
     assert "fnirs_flow/execution/research_files.py" in copied
     assert "tests/test_research_regressions.py" in copied
     assert "tests/test_calibration_holdout_validation.py" not in copied
@@ -228,3 +241,45 @@ def test_mixed_line_endings_match_public_git_manifest(tmp_path):
     entry = module.build_manifest(source_root, target_root, plan)["files"][0]
     assert entry["bytes"] == len(content)
     assert entry["sha256"] == hashlib.sha256(content).hexdigest()
+
+
+def test_public_catalog_keeps_review_bindings_and_rejects_stale_sources(tmp_path):
+    import csv
+    import io
+    import shutil
+
+    from fnirs_flow.infrastructure.evidence_review import resolved_reviews, review_digest
+
+    module = _load_sync_module()
+    library = tmp_path / "fnirs_flow/registry/methodatom_lib"
+    library.mkdir(parents=True)
+    source = library / "sources.csv"
+    links = library / "atom_evidence_links.csv"
+    for path in (source, links):
+        shutil.copyfile(module.repo_root() / path.relative_to(tmp_path), path)
+    original = source.read_bytes()
+    projected = module._public_bibliography(tmp_path)
+    files = [module.CopyItem(p, tmp_path / p.name, projected.get(p)) for p in (source, links)]
+    module.validate_generic_public_naming(files)
+    module.copy_items(files, dry_run=False)
+    assert source.read_bytes() == original
+    for entry in module.build_manifest(tmp_path, tmp_path, files)["files"]:
+        assert entry["sha256"] == hashlib.sha256((tmp_path / entry["path"]).read_bytes()).hexdigest()
+    sources = {s["source_id"]: s for s in csv.DictReader(io.StringIO(files[0].content().decode("utf-8-sig")))}
+    rows = list(csv.DictReader(io.StringIO(files[1].content().decode("utf-8-sig"))))
+    reviewed = next(r for r in rows if r["link_id"] == "EVLINK_REVIEW_B_1")
+    citation = sources[reviewed["source_id"]]
+    assert citation["pmcid"] in citation["title"] and citation["doi"] in citation["title"]
+    assert reviewed["review_sha256"] == review_digest(reviewed, citation)
+    assert len(resolved_reviews(rows, sources)) == 755
+    # The public tree already contains the projected title. An edited title
+    # must never allow the release script to re-sign a stale review.
+    data = list(csv.DictReader(io.StringIO(original.decode("utf-8-sig"))))
+    item = next(s for s in data if s["source_id"] == reviewed["source_id"])
+    item["title"] = "Changed " + "acu" + "puncture"
+    with source.open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(data[0]))
+        writer.writeheader()
+        writer.writerows(data)
+    with pytest.raises(SystemExit, match="unverified bibliographic title"):
+        module._public_bibliography(tmp_path)

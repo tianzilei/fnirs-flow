@@ -141,6 +141,14 @@ def _publish_scientific_file(directory: Path, content: bytes, digest: str, docum
 def _scientific_json_value(value: Any) -> Any:
     from fnirs_flow.execution.backend_worker_router import WorkerValue
 
+    if type(value).__module__.startswith(("cedalion.dot.", "cedalion.models.glm.", "cedalion.dataclasses.geometry")):
+        from enum import Enum
+
+        from fnirs_flow.adapters.cedalion_contracts import scientific_view
+
+        if isinstance(value, Enum):
+            return value.name
+        return _scientific_json_value(scientific_view(value))
     if isinstance(value, WorkerValue):
         if value.preview is None:
             raise ValueError(f"Backend worker value {value.type_name} has no scientific artifact representation")

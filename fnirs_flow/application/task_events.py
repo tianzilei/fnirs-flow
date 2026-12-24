@@ -5,9 +5,10 @@ from pathlib import Path
 
 from fnirs_flow.application.data_use_cases import load_data_manifest
 from fnirs_flow.application.models import AITaskEventCoverage, AITaskEventLabel
-from fnirs_flow.data.bids_events import parse_bids_events_tsv
 from fnirs_flow.data.discovery import inspect_local_bids_nirs
+from fnirs_flow.data.native import NATIVE_ROLES
 from fnirs_flow.data.registry import DatasetEntry
+from fnirs_flow.execution.task_inputs import parse_task_events
 from fnirs_flow.infrastructure.project_store import ProjectStore
 
 
@@ -22,7 +23,8 @@ def read_task_event_coverage(store: ProjectStore, project_id: str) -> AITaskEven
     root = Path(folder).expanduser().resolve()
     entry = DatasetEntry(dataset_id=dataset_id, name="Project data", source_kind="local_bids_nirs")
     data = inspect_local_bids_nirs(entry, local_root_override=root, include_participant_metadata=False)
-    recordings = [run for run in data.subject_session_runs if run.source_file_role == "raw_snirf"]
+    recordings = [run for run in data.subject_session_runs
+                  if run.source_file_role in {"raw_snirf", *NATIVE_ROLES.values()}]
     label_counts: Counter[str] = Counter()
     unreadable = 0
     for run in recordings:
@@ -32,8 +34,8 @@ def read_task_event_coverage(store: ProjectStore, project_id: str) -> AITaskEven
             continue
         try:
             # Only the label mapping is needed. No SNIRF signal is opened.
-            _, labels = parse_bids_events_tsv(str(table), 1.0, strict=True)
-        except (OSError, UnicodeError, ValueError, OverflowError):
+            _, labels = parse_task_events(str(table), 1.0, strict=True)
+        except (OSError, UnicodeError, ValueError, OverflowError, RuntimeError):
             unreadable += 1
         else:
             label_counts.update(labels.keys())

@@ -93,7 +93,11 @@ class ProjectQuarantineError(ValueError):
 
 
 class ProjectDataNotReadyError(ValueError):
-    """Raised when no usable dataset run is available for execution."""
+    """A recording or a configured project input is missing."""
+
+    def __init__(self, message: str, *, project_input: bool = False) -> None:
+        super().__init__(message)
+        self.project_input = project_input
 
 
 __all__ = [

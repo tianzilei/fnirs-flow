@@ -119,6 +119,10 @@ def test_export_omits_machine_local_command_from_a_legacy_feature_freeze(tmp_pat
     derivatives.mkdir(parents=True)
     frozen_input = tmp_path / "fixture.json"
     frozen_input.write_text("{}", encoding="utf-8")
+    import gzip
+
+    for artifact in ("channel_window_features.csv.gz", "channel_window_qc.csv.gz"):
+        (derivatives / artifact).write_bytes(gzip.compress(b"channel_id\nch001\n"))
     source = freeze_processed_hb_feature_artifacts(
         derivatives,
         config_path=frozen_input,

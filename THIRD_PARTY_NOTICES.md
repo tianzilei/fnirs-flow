@@ -31,6 +31,13 @@ the `cedalion` extra and remains under its upstream license. Python packages
 are installed separately. The prebuilt WebUI contains bundled frontend runtime
 dependencies governed by the licenses recorded in `webui/package-lock.json`.
 
+The optional `nimare` extra installs [NiMARE 0.22.1](https://github.com/neurostuff/NiMARE/tree/0.22.1)
+(MIT, copyright 2018 NiMARE developers) with its Parquet dependencies
+and [Nilearn](https://github.com/nilearn/nilearn) >=0.12,<0.14
+(BSD-3-Clause, copyright The Nilearn developers). The installed distributions
+include their license texts. Reference studysets and annotations must be
+obtained separately under the terms of their respective providers.
+
 The 2026-10-20 source sync pins Cedalion 26.5.1 to upstream commit
 `c463978a799e843dfde0631500336948cbdd63ee`. Its MNE 1.9.x dependency requires an
 environment separate from the current MNE >=1.12.1,<1.13 profile. NumPy requirements

@@ -25,6 +25,10 @@ _REPORTS = {"methods_report_generation", "methods_report", "reporting_checklist"
             "project_report", "data_export", "package_export"}
 _QC = {"bad_channel_detection", "sci_check", "cv_check", "snr_check"}
 _SETTINGS = {
+    "studyset_import": "release space_policy study_policy feature_group",
+    "text_term_annotation": "text_column weighting min_df max_df",
+    "roi_analysis_selection": "roi_mode template_id channel_id x_mm y_mm z_mm radius_mm",
+    "roi_term_decoding": "frequency_threshold min_studies inference prior correction",
     "read_run": "recording_index hardware_format",
     "optical_density": "nonpositive_policy",
     "compute_qc": "sci_threshold threshold sd_distance_min sd_distance_max min_sci_pass_rate preset",
@@ -42,6 +46,9 @@ _SETTINGS = {
     "sci_check": "l_freq h_freq threshold",
     "bad_channel_detection": "sci_threshold cv_threshold snr_threshold",
     "short_channel_pca_design": "short_channel_threshold n_components",
+    "hb_stimulus_inference": ("durations hrf_model polarity min_score min_fraction min_separation_s baseline_s "
+                              "support_mode neighborhood_size support_mode_used score_mode min_projection_sd "
+                              "short_regression max_short_distance_mm n_short_regressed"),
     "cardiac_coupling_report": "band_low_hz band_high_hz window_seconds step_seconds",
     "group_design_matrix": "design_type factors covariates within_subject_factors",
     "group_level_glm": "covariance permutation_count random_seed",
@@ -151,6 +158,17 @@ def _step(node: dict[str, Any], atom: AtomExecutionResult | None = None) -> Meth
     evidence = node.get("evidence_refs")
     refs = [node.get("reference"), *(evidence if isinstance(evidence, list) else []),
             *(atom.evidence_refs if atom else [])]
+    if op == "hb_stimulus_inference":
+        from fnirs_flow.reporting.method_references import REFERENCES
+
+        if settings.get("score_mode") == "cbsi":
+            refs.append(REFERENCES["cbsi"].doi)
+        else:
+            settings.pop("min_projection_sd", None)
+        if settings.get("short_regression") == "nearest":
+            refs.append(REFERENCES["short"].doi)
+        else:
+            settings.pop("max_short_distance_mm", None)
     scope = node.get("execution_scope", "run")
     backend = provenance.get("backend_id") or node.get("backend_id") or ("core" if scope == "group" else "unspecified")
     if op == "beer_lambert_law" and backend != "cedalion":
@@ -301,6 +319,8 @@ def write_execution_methods(
              for name, q in quality.items()]
     notes.extend(f"{label} ({count} occurrence{'s' if count != 1 else ''})." for label, count in issues.items())
     recordings = "recording" if len(runs) == 1 else "recordings"
+    if any(step.operation in {"studyset_import", "text_term_annotation"} for step in variants.values()):
+        recordings = "run" if len(runs) == 1 else "runs"
     software = f"fnirs-flow {fnirs_flow.__version__}"
     if not runs:
         summary = f"{software} ran without individual recordings."

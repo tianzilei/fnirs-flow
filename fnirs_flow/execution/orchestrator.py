@@ -85,7 +85,7 @@ class ExecutionOrchestrator:
         This is the main entry point that CLI, API, and WebUI all call.
         """
         project_dir = Path(request.project_dir)
-        self.service._active_project_dir = project_dir.resolve()
+        self.service._active_project_dir = Path(request.input_project_dir or project_dir).resolve()
         compiled_dir = project_dir / "compiled"
         required = ("plan.json", "execution_dag.json")
         if not all((compiled_dir / name).is_file() for name in required) and all(

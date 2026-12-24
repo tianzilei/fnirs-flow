@@ -173,8 +173,11 @@ button {
 }
 
 .brand-mark {
-  background: #1d4ed8;
-  color: white;
+  border: 0;
+}
+
+.brand-mark img {
+  filter: brightness(0) invert(1);
 }
 
 .rail-toggle {
@@ -193,6 +196,7 @@ button {
   scroll-padding-block: 4px;
 }
 
+.brand-mark:hover,
 .rail-toggle:hover,
 .rail-nav button:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.11);

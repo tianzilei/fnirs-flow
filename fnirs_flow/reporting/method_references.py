@@ -13,6 +13,14 @@ class Reference(NamedTuple):
 
 
 REFERENCES = {
+    "nimare": Reference(
+        "Salo et al., 2023", "NiMARE: Neuroimaging Meta-Analysis Research Environment. Aperture Neuro.",
+        "10.52294/001c.87681",
+    ),
+    "neurosynth": Reference(
+        "Yarkoni et al., 2011", "Large-scale automated synthesis of human functional neuroimaging data. "
+        "Nature Methods, 8, 665–670.", "10.1038/nmeth.1635",
+    ),
     "mne_nirs": Reference(
         "Gramfort et al., 2013", "MEG and EEG data analysis with MNE-Python. Frontiers in Neuroscience, 7, 267.",
         "10.3389/fnins.2013.00267",
@@ -42,6 +50,16 @@ REFERENCES = {
     "mbll": Reference(
         "Kocsis et al., 2006", "The modified Beer-Lambert law revisited. Physics in Medicine & Biology, "
         "51, N91–N98.", "10.1088/0031-9155/51/5/N02",
+    ),
+    "aide": Reference(
+        "Pinti et al., 2017", "A novel GLM-based method for the Automatic IDentification of functional Events "
+        "(AIDE) in fNIRS data recorded in naturalistic environments. NeuroImage, 155, 291–304.",
+        "10.1016/j.neuroimage.2017.05.001",
+    ),
+    "cbsi": Reference(
+        "Cui et al., 2010", "Functional near infrared spectroscopy (NIRS) signal improvement based on negative "
+        "correlation between oxygenated and deoxygenated hemoglobin dynamics. NeuroImage, 49, 3039–3046.",
+        "10.1016/j.neuroimage.2009.11.050",
     ),
     "short": Reference(
         "Gagnon et al., 2012", "Short separation channel location impacts the performance of short channel "

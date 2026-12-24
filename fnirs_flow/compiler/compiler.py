@@ -39,6 +39,7 @@ from fnirs_flow.flow.port_schemas import resolve_passthrough_schemas
 from fnirs_flow.flow.serialization import load_canonical_flow
 from fnirs_flow.infrastructure.canonical_json import canonical_json_sha256
 from fnirs_flow.infrastructure.filesystem import remove_macos_metadata_paths
+from fnirs_flow.registry.dependency_profiles import research_profile
 from fnirs_flow.validation.api import validate_flow
 
 GROUP_SCOPE_OPERATIONS = {
@@ -328,7 +329,9 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
             if operation_errors:
                 raise ValueError("Invalid operation contract: " + "; ".join(operation_errors))
 
-            parameters = resolve_builtin_parameters(operation, node.config)
+            parameters = resolve_builtin_parameters(operation, node.config, backend_id=backend_id)
+            if backend_id in (None, "mne_nirs"):
+                dependency_profile_id = research_profile(operation, parameters) or dependency_profile_id
             parameter_sources = {
                 key: "flow_config" if key in node.config else "operation_default" for key in parameters
             }

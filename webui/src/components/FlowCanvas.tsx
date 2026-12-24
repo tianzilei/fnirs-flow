@@ -387,6 +387,8 @@ export const FlowCanvas = forwardRef<FlowCanvasHandle, FlowCanvasProps>(function
   const handledFocus = useRef<string | null>(null);
   const requestedAtomId = focusedAtomId ?? linkedAtomId ?? null;
   const focusInOverview = Boolean(graphLabel && linkedAtomId && !focusedAtomId);
+  // Update refs alongside each state write. Mirroring a previous render in a
+  // later effect can undo a pending selection when React Flow measures nodes.
   const nodesRef = useRef<Node[]>([]);
   const edgesRef = useRef<Edge[]>([]);
   const nodeCount = nodes.length;
@@ -435,14 +437,6 @@ export const FlowCanvas = forwardRef<FlowCanvasHandle, FlowCanvasProps>(function
       .then(setAtomTemplates)
       .catch(() => setAtomTemplates([]));
   }, []);
-
-  useEffect(() => {
-    nodesRef.current = nodes;
-  }, [nodes]);
-
-  useEffect(() => {
-    edgesRef.current = edges;
-  }, [edges]);
 
   const flowAtoms = useMemo(
     () => getFlowAtoms(flow),

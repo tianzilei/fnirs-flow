@@ -37,8 +37,22 @@ CEDALION_METHOD_ATOM_BINDINGS: Final[dict[str, str]] = {
 VERIFIED_CEDALION_METHOD_ATOMS: Final[frozenset[str]] = frozenset(
     {
         "ATOM_channel_distance_computation",
+        "ATOM_dot_forward_model",
+        "ATOM_dot_head_model",
+        "ATOM_dot_image_recon",
+        "ATOM_dot_tissue_properties",
+        "ATOM_epoch_feature_extraction",
         "ATOM_extinction_coefficients",
+        "ATOM_glm_basis_functions",
+        "ATOM_glm_design_matrix",
+        "ATOM_glm_fit_with_uncertainty",
+        "ATOM_ica_signal_decomposition",
+        "ATOM_multimodal_signal_decomposition",
+        "ATOM_photogrammetry_coregistration",
         "ATOM_psp_quality_metric",
+        "ATOM_spoc_decomposition",
+        "ATOM_synthetic_artifact_generation",
+        "ATOM_synthetic_hrf_generation",
     }
 )
 

@@ -81,6 +81,31 @@ def _contrast(p: dict[str, Any]) -> str:
 
 def _describe(step: MethodStep) -> tuple[str, str]:
     op, p = step.operation, step.settings
+    if op == "hb_stimulus_inference" and p.get("score_mode") == "cbsi":
+        text = ""
+        if p.get("short_regression") == "nearest":
+            text = "Each long pair was adjusted using its nearest short pair. "
+        text += ("Exploratory onsets were ranked by HRF template correlation of a CBSI contrast. "
+                 "Each pair had to show opposite HbO and HbR response directions")
+        if p.get("min_projection_sd", 1.5):
+            text += " and meet a within-pair projection amplitude threshold"
+        return text, "aide"
+    if op == "hb_stimulus_inference" and p.get("short_regression") == "nearest":
+        return ("The nearest short pair was regressed before ranking exploratory onsets by "
+                "paired HbO and HbR template correlations"), ""
+    if op == "studyset_import":
+        return "Local reference coordinates were screened in their native spaces before MNI conversion", "nimare"
+    if op == "text_term_annotation":
+        mode = "TF-IDF weights" if p.get("weighting") == "tfidf" else "counts"
+        return f"Unigram and bigram {mode} were calculated using the NiMARE stop list", "nimare"
+    if op == "roi_analysis_selection":
+        return "Studies with at least one reported focus in the ROI were compared with the eligible remainder", ""
+    if op == "roi_term_decoding":
+        if p.get("tested_terms"):
+            return ("Term prevalence was compared using Neurosynth decoding with separate corrections for each "
+                    "direction within one ROI. Sparse terms were reported descriptively"), "neurosynth"
+        return "Term prevalence in the ROI and background groups was summarized descriptively", ""
+
     if op == "read_run":
         rate = f" at {value_text(p['sampling_rate_hz'])} Hz" if "sampling_rate_hz" in p else ""
         return f"The fNIRS signals were sampled{rate}" if rate else "The fNIRS recordings were loaded", ""
@@ -187,6 +212,7 @@ def _describe(step: MethodStep) -> tuple[str, str]:
         "dcm_fnirs": "An fNIRS dynamic causal model was inverted with SPM",
         "cv_check": "Signal quality was assessed using the coefficient of variation",
         "snr_check": "Signal quality was assessed using the signal-to-noise ratio",
+        "hb_stimulus_inference": "Exploratory onset candidates were ranked using paired HbO/HbR template correlations",
         "cardiac_coupling_report": "Optode coupling was assessed in sliding windows over the cardiac band",
         "channel_output": "Contrast estimates were tabulated by channel",
         "roi_output": "Channel estimates were averaged within the specified regions of interest",
@@ -250,6 +276,8 @@ def render_methods(
             coverage += f", {step.cached} cached"
         title = {"group": "Group analysis", "analysis": "Statistical analysis",
                  "output": "Results by channel and region"}.get(scope, "Signal processing and quality control")
+        if step.operation in {"studyset_import", "text_term_annotation", "roi_analysis_selection", "roi_term_decoding"}:
+            title = "Reference literature and ROI characterization"
         sentence = text + refs.cite(key, step.references) + "." + _additional_details(step)
         sections.setdefault(title, []).append(sentence)
         label = step.atom_id if step.atom_id == step.operation else f"{step.atom_id} ({step.operation})"
@@ -263,8 +291,8 @@ def render_methods(
     for heading, sentences in sections.items():
         body.extend([heading, " ".join(sentences)])
     if steps:
-        body.extend(["Step parameters", "Coverage counts recordings, including completed steps in partial runs. "
-                     "Row numbers refer to recording order in execution_summary.json. "
+        body.extend(["Step parameters", "Coverage counts runs, including completed steps in partial runs. "
+                     "Row numbers refer to run order in execution_summary.json. "
                      "Runtime settings take precedence over compiled values.", *details])
     else:
         body.append("No completed analysis steps were recorded.")

@@ -3,7 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Any
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+import numpy as np
+
+if TYPE_CHECKING:
+    import xarray as xr
 
 from fnirs_flow.flow.operation_parameters import validate_recording_index
 
@@ -367,6 +373,14 @@ def get_tissue_properties(segmentation_masks: Any, wavelengths: list[float]) -> 
     try:
         from cedalion.dot.tissue_properties import get_tissue_properties as cedalion_get
 
+        if not len(wavelengths) or not np.isfinite(wavelengths).all() or np.min(wavelengths) <= 0:
+            raise ValueError("Tissue properties require positive wavelengths in nm")
+        labels = segmentation_masks.segmentation_type.values
+        ids = [np.unique(mask.values[mask.values > 0]).item() for mask in segmentation_masks.transpose(
+            "segmentation_type", ...
+        )]
+        if len(set(labels)) != len(labels) or sorted(ids) != list(range(1, len(labels) + 1)):
+            raise ValueError("Use distinct tissue labels numbered from 1, reserving 0 for background")
         return cedalion_get(segmentation_masks, wavelengths)
     except ImportError:
         raise ImportError("Cedalion is required. Install with: pip install cedalion") from None
@@ -394,14 +408,23 @@ def run_forward_model(head_model: Any, geo3d: Any, measurement_list: Any,
         from cedalion.dot.forward_model import ForwardModel
         if method.upper() not in {"MCX", "NIRFASTER"}:
             raise ValueError("Forward method must be MCX or NIRFASTer")
+        if type(n_photons) is not int or n_photons <= 0:
+            raise ValueError("n_photons must be a positive integer")
+        if measurement_list.empty or measurement_list.duplicated(["channel", "wavelength"]).any():
+            raise ValueError("Expected a unique measurement per channel and wavelength")
+        if measurement_list.groupby("channel")[["source", "detector"]].nunique().gt(1).any().any():
+            raise ValueError("Channel labels must identify unique optode pairs")
         fm = ForwardModel(head_model, geo3d, measurement_list, log_file=kwargs.pop("log_file", None))
         if method.upper() == "MCX":
+            import sys
+
+            kwargs.setdefault("cuda", sys.platform != "darwin")
             fm.compute_fluence_mcx(fluence_path, nphoton=n_photons, **kwargs)
         else:
             fm.compute_fluence_nirfaster(fluence_path, **kwargs)
         return fm
-    except ImportError:
-        raise ImportError("Cedalion is required. Install with: pip install cedalion") from None
+    except ImportError as exc:
+        raise ImportError(f"Missing Cedalion or {method} simulation dependency: {exc}") from exc
     except Exception as e:
         raise RuntimeError(f"Failed to run forward model: {e}") from e
 
@@ -427,6 +450,11 @@ def reconstruct_image(sensitivity: Any, od_data: Any, method: str = "Tikhonov",
             raise ValueError("Reconstruction method must be Tikhonov or SBF_gaussians")
         if method == "SBF_gaussians" and kwargs.get("spatial_basis_functions") is None:
             raise ValueError("SBF_gaussians requires an explicit spatial_basis_functions object")
+        if not np.isfinite([alpha_meas, alpha_spatial]).all() or min(alpha_meas, alpha_spatial) < 0:
+            raise ValueError("Regularization must be finite and nonnegative")
+        for axis in ("channel", "wavelength"):
+            if not np.array_equal(sensitivity[axis].values, od_data[axis].values):
+                raise ValueError(f"Sensitivity and optical density must have identical {axis} coordinates")
         recon = ImageRecon(sensitivity, alpha_meas=alpha_meas, alpha_spatial=alpha_spatial, **kwargs)
         return recon.reconstruct(od_data)
     except ImportError:
@@ -437,7 +465,7 @@ def reconstruct_image(sensitivity: Any, od_data: Any, method: str = "Tikhonov",
 
 def spoc_decomposition(fnirs_data: Any, target_signal: Any, n_components: int = 5,
                        method: str = "spoc", **kwargs) -> Any:
-    """Perform SpOC (Spatial Patterns of Covariance) decomposition.
+    """Perform SPoC (Source Power Comodulation) decomposition.
 
     Args:
         fnirs_data: fNIRS time series data
@@ -454,8 +482,21 @@ def spoc_decomposition(fnirs_data: Any, target_signal: Any, n_components: int = 
 
         if method.lower() != "spoc":
             raise ValueError("SpOC wrapper supports method='spoc'; use the multimodal wrapper for CCA")
-        spoc = SPoC(n_comp=n_components, **kwargs)
-        return spoc.fit(_numeric_timeseries(fnirs_data), _numeric_timeseries(target_signal))
+        x, z = _numeric_timeseries(fnirs_data).transpose("channel", "time"), _numeric_timeseries(target_signal)
+        if type(n_components) is not int or not 1 <= n_components <= x.sizes["channel"]:
+            raise ValueError("Invalid number of SPoC components")
+        if z.dims != ("time",) or z.size * 2 > x.sizes["time"] or not np.isfinite(z).all() or not z.std():
+            raise ValueError("SPoC requires a varying target and at least two samples per epoch")
+        if not kwargs.pop("return_components", False):
+            return SPoC(n_comp=n_components, **kwargs).fit(x, z)
+        # 26.5.1's bounded eigensolver includes one extra eigenpair. Select
+        # explicitly from the full solution so n_components == n_channels works.
+        model = SPoC(n_comp=None, **kwargs)
+        scores = model.fit(x, z)[:n_components]
+        weights = model.W.isel(component=slice(n_components))
+        components = model.transform(x, get_bandpower=False).isel(component=slice(n_components))
+        return {"scores": scores, "spatial_filters": weights, "temporal_components": components,
+                "covariance_patterns": np.cov(x.values) @ weights.values}
     except ImportError:
         raise ImportError("Cedalion is required. Install with: pip install cedalion") from None
     except Exception as e:
@@ -485,7 +526,9 @@ def ica_decomposition(fnirs_data: Any, method: str = "EBM", n_components: int | 
         matrix = _decomposition_matrix(fnirs_data)
         if n_components is not None and n_components != matrix.shape[0]:
             raise ValueError("Cedalion ICA operates on all input channels; reduce dimensions explicitly first")
-        return ICAClass(matrix, **kwargs)
+        if matrix.shape[0] < 2 or np.linalg.matrix_rank(matrix - matrix.mean(axis=1, keepdims=True)) < len(matrix):
+            raise ValueError("ICA requires independent, nonconstant channels")
+        return ICAClass(matrix.copy(), **kwargs)
     except ImportError:
         raise ImportError("Cedalion is required. Install with: pip install cedalion") from None
     except Exception as e:
@@ -521,8 +564,32 @@ def multimodal_decomposition(fnirs_data: Any, auxiliary_data: Any, method: str =
             return arc(_decomposition_matrix(fnirs_data), _decomposition_matrix(auxiliary_data), **kwargs)
         else:
             raise ValueError("Unknown multimodal method; choose MSPoC, tCCA, ARC_EBM or ARC_ERBM")
-        decomp = DecompClass(N_components=n_components, **kwargs)
-        return decomp.fit(_numeric_timeseries(fnirs_data), _numeric_timeseries(auxiliary_data))
+        x, y = _numeric_timeseries(fnirs_data), _numeric_timeseries(auxiliary_data)
+        if method.upper() == "TCCA" and not np.array_equal(x.time.values, y.time.values):
+            raise ValueError("tCCA requires identical time coordinates")
+        shifts = np.asarray(kwargs.pop("time_shifts", [0] if method.upper() == "TCCA" else [0, 1]), dtype=float)
+        if shifts.ndim != 1 or not shifts.size or not np.isfinite(shifts).all() or np.any(shifts < 0):
+            raise ValueError("time_shifts must be finite nonnegative times")
+        limit = min(x.sizes["channel"], y.sizes["channel"])
+        if method.upper() == "MSPOC":
+            limit -= 1  # Cedalion deflates at most min(nx, ny)-1 components.
+            if not np.any(shifts > 0) or limit < 1:
+                raise ValueError("MSPoC requires multiple features and a nonzero time shift")
+        if n_components is None:
+            n_components = limit
+        if type(n_components) is not int or not 1 <= n_components <= limit:
+            raise ValueError("Requested component count exceeds the available paired features")
+        decomp = DecompClass(N_components=n_components, time_shifts=shifts, **kwargs)
+        decomp.fit(x, y)
+        a, b = decomp.transform(x, y)
+        if not np.array_equal(a.time.values, b.time.values) or a.shape != b.shape or a.shape[1] != n_components:
+            raise ValueError("Cedalion returned misaligned components")
+        correlations = [np.corrcoef(u, v)[0, 1] for u, v in zip(a.values.T, b.values.T, strict=True)]
+        if not np.isfinite(correlations).all():
+            raise ValueError("Undefined multimodal correlation")
+        return {"shared_components": [a, b], "modality_weights": [decomp.Wx, decomp.Wy],
+                "optimal_shift": decomp.optimal_shift,
+                "time_weights": getattr(decomp, "Wt", None), "canonical_correlations": correlations}
     except ImportError:
         raise ImportError("Cedalion is required. Install with: pip install cedalion") from None
     except Exception as e:
@@ -547,6 +614,12 @@ def generate_synthetic_hrf(brain_surface: Any, seed_vertices: list[int],
     try:
         from cedalion import units
         from cedalion.sim.synthetic_hrf import build_spatial_activation
+        if not seed_vertices or any(not 0 <= i < brain_surface.nvertices for i in seed_vertices):
+            raise ValueError("Invalid seed vertex")
+        if not np.isfinite([intensity_uM, spatial_scale_cm]).all() or spatial_scale_cm <= 0:
+            raise ValueError("HRF requires finite intensity and a positive spatial scale")
+        if not (1 * brain_surface.units).check("[length]"):
+            raise ValueError("Transform the brain surface to physical length units before HRF generation")
         activation = build_spatial_activation(
             brain_surface, seed_vertices,
             spatial_scale=spatial_scale_cm * units.cm,
@@ -638,7 +711,12 @@ def extract_epoch_features(epochs: Any, feature_types: list[str] | None = None,
         from cedalion.mlutils.features import epoch_features
         if feature_types is None:
             feature_types = ["slope", "mean", "max", "min", "auc"]
-        return epoch_features(epochs, feature_types, reltime_slices)
+        windows = {name: value if isinstance(value, slice) else slice(*value)
+                   for name, value in (reltime_slices or {}).items()}
+        for feature, window in windows.items():
+            if feature not in feature_types or epochs.sel(reltime=window).sizes["reltime"] < 2:
+                raise ValueError(f"Invalid epoch window for {feature}")
+        return epoch_features(epochs, feature_types, windows)
     except ImportError:
         raise ImportError("Cedalion is required. Install with: pip install cedalion") from None
     except Exception as e:
@@ -703,6 +781,10 @@ def create_glm_basis_function(basis_type: str = "gamma", **kwargs) -> Any:
     try:
         from cedalion import units
         from cedalion.models.glm.basis_functions import DiracDelta, Gamma, GaussianKernels
+        if any(not np.isfinite(v) or v <= 0 for k, v in kwargs.items() if k in {
+            "sigma_s", "t_delta_s", "t_std_s"
+        }):
+            raise ValueError("Basis widths must be finite and positive")
         parameters = {
             key[:-2] if key.endswith("_s") else key: value * units.s if key.endswith("_s") else value
             for key, value in kwargs.items()
@@ -739,6 +821,8 @@ def create_glm_design_matrix(stimulus_df: Any, basis_functions: Any,
     try:
         from cedalion.models.glm.design_matrix import drift_regressors, hrf_regressors
 
+        if stimulus_df.empty or (drift_order is not None and (type(drift_order) is not int or drift_order < 0)):
+            raise ValueError("Provide events and a nonnegative drift order")
         matrix = hrf_regressors(timeseries, stimulus_df, basis_functions, **kwargs)
         if drift_order is not None:
             matrix = matrix & drift_regressors(timeseries, drift_order)
@@ -777,12 +861,14 @@ def fit_glm(design_matrix: Any, data: Any, method: str = "OLS",
         raise RuntimeError(f"Failed to fit GLM: {e}") from e
 
 
-def photogrammetry_coregistration(scan_file: str, head_model: Any,
+def photogrammetry_coregistration(scan_file: str | Path | xr.DataArray, head_model: Any,
                                   method: str = "colored_sticker", **kwargs) -> Any:
     """Perform photogrammetric optode co-registration.
 
     Args:
-        scan_file: Path to 3D scan file
+        scan_file: Mesh path for colored stickers. Manual registration accepts
+            a Cedalion labelled point cloud or a digitized text file containing
+            one "label: x y z" per line (millimetres unless scan_unit is set).
         head_model: Head model for registration
         method: Registration method ("colored_sticker" or "fiducial_manual")
         **kwargs: Additional parameters
@@ -792,29 +878,66 @@ def photogrammetry_coregistration(scan_file: str, head_model: Any,
     """
     try:
         import trimesh
+        import xarray as xr
         from cedalion import units
         from cedalion.dataclasses import PointType, TrimeshSurface
         from cedalion.geometry.photogrammetry.processors import ColoredStickerProcessor
+        from cedalion.geometry.registration import register_trans_rot_isoscale
 
-        if method != "colored_sticker":
-            raise ValueError("Photogrammetry wrapper supports colored_sticker only")
-        scan_crs = kwargs.pop("scan_crs", None)
-        scan_unit = kwargs.pop("scan_unit", None)
-        label_mapping = kwargs.pop("label_mapping", None)
-        if not scan_crs or scan_unit != "mm" or not label_mapping:
-            raise ValueError("Photogrammetry requires scan_crs, scan_unit='mm' and an explicit sticker label_mapping")
-        surface = TrimeshSurface(trimesh.load(scan_file, force="mesh"), crs=scan_crs, units=units.mm)
-        processor = ColoredStickerProcessor(**kwargs)
-        points, _normals = processor.process(surface)
-        labels = [label_mapping.get(str(label), str(label)) for label in points.label.values]
-        if len(set(labels)) != len(labels):
-            raise ValueError("Photogrammetry label_mapping must produce unique point labels")
-        landmarks = {"Nz", "Iz", "LPA", "RPA", "Cz"}
-        points = points.assign_coords(
-            label=labels,
-            type=("label", [PointType.LANDMARK if label in landmarks else PointType.UNKNOWN for label in labels]),
-        )
-        return head_model.align_and_snap_to_scalp(points)
+        if method == "fiducial_manual":
+            if isinstance(scan_file, (str, Path)):
+                from cedalion.io import read_digpts
+
+                try:
+                    points = read_digpts(str(scan_file), units=kwargs.pop("scan_unit", "mm"))
+                except (ValueError, UnicodeError) as exc:
+                    raise ValueError("Manual registration requires digitized points (label: x y z)") from exc
+                points = points.rename({"pos": kwargs.pop("scan_crs", "digitized")})
+                labels = list(points.label.values)
+                types = [PointType.LANDMARK if k in head_model.landmarks.label else
+                         PointType.SOURCE if k.startswith("S") else
+                         PointType.DETECTOR if k.startswith("D") else PointType.UNKNOWN for k in labels]
+                points = points.assign_coords(type=("label", types))
+            elif isinstance(scan_file, xr.DataArray):
+                points = scan_file
+            else:
+                raise ValueError("Manual registration requires a digitized points path or labelled point cloud")
+            if (points.ndim != 2 or points.dims[0] != "label" or "label" not in points.coords
+                    or points.shape[1] != 3 or points.pint.units is None
+                    or not np.isfinite(points.pint.to("mm").pint.dequantify().values).all()):
+                raise ValueError("Expected finite labelled 3-D coordinates with length units")
+        elif method == "colored_sticker":
+            if not isinstance(scan_file, (str, Path)):
+                raise ValueError("Colored sticker registration requires a mesh path")
+            scan_crs = kwargs.pop("scan_crs", None)
+            scan_unit = kwargs.pop("scan_unit", None)
+            mapping = kwargs.pop("label_mapping", {})
+            fiducials = kwargs.pop("fiducials_mm", {})
+            if not scan_crs or scan_unit != "mm" or not (mapping or fiducials):
+                raise ValueError("Specify scan_crs, scan_unit='mm' and labeled fiducials")
+            mesh = trimesh.load(scan_file, force="mesh")
+            surface = TrimeshSurface(mesh, crs=scan_crs, units=units.mm)
+            points, _ = ColoredStickerProcessor(**kwargs).process(surface)
+            if set(mapping) - set(points.label.values):
+                raise ValueError("Unknown sticker in label_mapping")
+            labels = [mapping.get(str(k), str(k)) for k in points.label.values] + list(fiducials)
+            values = np.vstack([points.pint.to("mm").pint.dequantify().values, *fiducials.values()])
+            types = [PointType.LANDMARK if k in head_model.landmarks.label else
+                     PointType.SOURCE if k.startswith("S") else
+                     PointType.DETECTOR if k.startswith("D") else PointType.UNKNOWN for k in labels]
+            points = xr.DataArray(values, dims=["label", scan_crs],
+                                  coords={"label": labels, "type": ("label", types)}).pint.quantify("mm")
+        else:
+            raise ValueError("Unknown photogrammetry method")
+        labels = list(points.label.values)
+        common = sorted(set(labels) & set(head_model.landmarks.label.values))
+        if len(set(labels)) != len(labels) or len(common) < 3 or len(labels) == len(common):
+            raise ValueError("Expected distinct optodes and at least three common landmarks")
+        transform = register_trans_rot_isoscale(head_model.landmarks, points)
+        aligned = points.points.apply_transform(transform)
+        snapped = head_model.scalp.snap(aligned.sel(label=[k for k in labels if k not in common]))
+        return {"optode_positions": snapped, "alignment_transform": transform,
+                "fiducial_points": aligned.sel(label=common)}
     except ImportError:
         raise ImportError("Cedalion is required. Install with: pip install cedalion") from None
     except Exception as e:

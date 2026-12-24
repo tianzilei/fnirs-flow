@@ -33,9 +33,17 @@ def resolve_runs(compiled_dir: Path, request: ExecutionRequest) -> list[RunConte
     manifest_path = compiled_dir / "data_manifest.json"
     if not manifest_path.exists():
         manifest_path = compiled_dir.parent / "data_manifest.json"
-    if not manifest_path.exists():
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else None
+    from fnirs_flow.execution.project_inputs import project_run
+
+    if (compiled_dir / "execution_dag.json").is_file():
+        project = Path(request.input_project_dir or request.project_dir)
+        if kind := project_run(load_dag(compiled_dir), project, manifest):
+            if any((request.participant_labels, request.session_labels, request.task_labels, request.run_labels)):
+                raise ValueError("Recording filters cannot select a standalone project run.")
+            return [RunContext(run_id=kind, source_file_role="project_inputs")]
+    if manifest is None or manifest.get("data_branch") == "standalone":
         raise FileNotFoundError(f"data_manifest.json not found in {compiled_dir}")
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     root_value = request.data_root or manifest.get("local_root", "")
     data_root = Path(root_value).resolve() if root_value else None
     runs: list[RunContext] = []

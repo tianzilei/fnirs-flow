@@ -162,11 +162,15 @@ class MneNirsAdapter:
         suffix: str,
         data: dict[str, Any],
         fmt: str = "json",
+        *,
+        instance: str = "",
     ) -> Path | None:
         """Write an artifact file to outdir. Returns path if written."""
         if not self._outdir:
             return None
         prefix = self._entity_prefix()
+        if instance:
+            prefix += f"_node-{instance}"
         filename = f"{prefix}_desc-{suffix}.{fmt}"
         path = self._outdir / filename
         import json as _json
@@ -175,7 +179,7 @@ class MneNirsAdapter:
         resolved_path = path.resolve()
         self._artifacts.register(
             ArtifactRecord(
-                artifact_id=f"{step_id}-{suffix}-{self._entity_id()}",
+                artifact_id=f"{step_id}-{suffix}-{self._entity_id()}" + (f"-{instance}" if instance else ""),
                 subject=self._subject,
                 session=self._session,
                 task=self._task,
@@ -229,7 +233,7 @@ class MneNirsAdapter:
             )
 
     def read_run(self, filepath: str | Path) -> Any:
-        """Read a SNIRF run file."""
+        """Read a supported intensity or processed recording."""
         raw = cached_signal(self._versions, lambda: read_raw_snirf(filepath))
         source_name = Path(filepath).name
         self._provenance.log(
@@ -247,6 +251,8 @@ class MneNirsAdapter:
             "ch_names": raw.ch_names[:20],
             "duration_s": float(raw.times[-1]) if len(raw.times) > 0 else 0,
         }
+        if hasattr(raw, "_fnirs_flow_native"):
+            summary["native"] = raw._fnirs_flow_native
         self._write_artifact_file("read_run", "import_summary", summary)
         return raw
 
@@ -300,6 +306,7 @@ class MneNirsAdapter:
             if sci_values.size
             else 0.0,
             "n_channels": len(sci_values),
+            "channel_names": list(getattr(raw, "ch_names", [])),
             "n_bad_channels": int(bad_channel_mask.sum()),
             "n_invalid_sci": int((~np.isfinite(sci_values)).sum()),
             "n_short_channels": int(short_chs.sum()) if hasattr(short_chs, "sum") else 0,
@@ -588,6 +595,7 @@ class MneNirsAdapter:
             "snr_mean": float(np.mean(finite_snr)) if finite_snr.size else 0.0,
             "snr_min": float(np.min(finite_snr)) if finite_snr.size else 0.0,
             "n_channels": len(sci_values),
+            "channel_names": list(getattr(raw, "ch_names", [])),
             "n_short_channels": int(short_chs.sum()) if hasattr(short_chs, "sum") else 0,
             "sd_distance_mean": float(np.mean(finite_distances)) if finite_distances.size else 0.0,
             "n_bad_channels": int(bad_mask.sum()),
@@ -637,6 +645,7 @@ class MneNirsAdapter:
         passed = np.isfinite(values) & (values >= threshold)
         parameters = {"l_freq": l_freq, "h_freq": h_freq, "threshold": threshold}
         result = {
+            "channel_names": list(raw.ch_names),
             "sci_values": [float(value) if np.isfinite(value) else None for value in values],
             "pass_mask": passed.tolist(),
             "pass_rate": float(passed.mean()) if passed.size else 0.0,
@@ -888,6 +897,26 @@ class MneNirsAdapter:
         )
         return path
 
+    def hb_stimulus_inference(
+        self, raw: Any, *, atom_id: str | None = None, **parameters: Any,
+    ) -> dict[str, Any]:
+        from fnirs_flow.adapters.hb_stimulus import infer_recording
+
+        if set(raw.get_channel_types()) != {"hbo", "hbr"}:
+            raise ValueError("Connect paired haemoglobin to Hb Stimulus Inference.")
+        result = infer_recording(raw, **parameters)
+        result["parameters"] = parameters
+        self._provenance.log(step_id="hb_stimulus_inference", parameters=parameters)
+        # A graph may compare several candidate models for one recording.
+        # Never put user-provided node names directly into filesystem paths.
+        if atom_id:
+            instance = hashlib.sha256(atom_id.encode()).hexdigest()[:20]
+        else:
+            self._artifact_sequence += 1
+            instance = str(self._artifact_sequence)
+        self._write_artifact_file("hb_stimulus_inference", "hb_stimulus_candidates", result, instance=instance)
+        return result
+
     def cardiac_coupling_report(self, raw: Any, **parameters: Any) -> dict[str, Any]:
         from fnirs_flow.adapters.mne_nirs_quality import cardiac_coupling_report
 
@@ -977,23 +1006,16 @@ class MneNirsAdapter:
                 {"step": "first_level_glm", **exc.details},
             )
             raise
+        model = {
+            "hrf_model": result["hrf_model"],
+            "requested_hrf_model": result["requested_hrf_model"],
+            "noise_model": result["noise_model"],
+        }
         self._provenance.log(
             step_id="first_level_glm",
-            parameters={
-                "hrf_model": hrf_model,
-                "noise_model": result["noise_model"],
-                "nonfinite_policy": nonfinite_policy,
-            },
+            parameters={**model, "nonfinite_policy": nonfinite_policy},
         )
-        self._emit_artifact(
-            "GLMResult",
-            raw,
-            "first_level_glm",
-            {
-                "hrf_model": hrf_model,
-                "noise_model": result["noise_model"],
-            },
-        )
+        self._emit_artifact("GLMResult", raw, "first_level_glm", model)
         # Write GLM summary
         summary = {
             "step": "first_level_glm",
@@ -1004,7 +1026,7 @@ class MneNirsAdapter:
             "n_regressors": result.get("n_regressors", 0),
             "regressor_names": result.get("regressor_names", []),
             "df": result.get("df", 0),
-            "noise_model": result.get("noise_model", noise_model),
+            **model,
             **{key: result[key] for key in ("ar1_rho", "ar1_iterations", "covariance_method") if key in result},
             "data_quality_status": result.get("data_quality", {}).get("status", "passed"),
             "data_quality": result.get("data_quality", {}),

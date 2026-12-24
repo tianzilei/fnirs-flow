@@ -63,6 +63,8 @@ def _stats(op: str, raw: Any, p: dict[str, Any]) -> dict[str, Any]:
         y = finite_vector(p["y"], name="y") if p.get("y") is not None else None
         if (y is None and op != "wilcoxon_signed_rank") or (y is not None and x.shape != y.shape):
             raise ValueError(f"{op} requires matched, equal-length x and y observations.")
+        if op == "point_biserial_correlation" and np.unique(x).size != 2:
+            raise ValueError("Point-biserial correlation requires exactly two distinct values in x.")
         if op == "linear_regression":
             model = stats.linregress(x, y)
             result = {key: float(getattr(model, key)) for key in ("slope", "intercept", "rvalue", "pvalue", "stderr")}

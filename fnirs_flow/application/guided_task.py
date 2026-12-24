@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import csv
 from collections import Counter, OrderedDict
 from hashlib import sha256
 from pathlib import Path
@@ -22,16 +21,17 @@ from fnirs_flow.application.guided_writes import (
 )
 from fnirs_flow.application.models import ExecutionPreviewReceipt
 from fnirs_flow.application.project_flow import get_import_metadata
+from fnirs_flow.data.native import NATIVE_ROLES, native_files
 from fnirs_flow.domain.project_flow import GUIDED_TASK_KEY as _GUIDE
 from fnirs_flow.domain.project_flow import guided_task_metadata
 from fnirs_flow.execution.engine import RunContext
 from fnirs_flow.execution.models import ExecutionRequest
 from fnirs_flow.execution.plan_loader import resolve_runs
 from fnirs_flow.execution.task_inputs import (
-    TaskEventsError,
     TaskSignalError,
     TaskSignalStageError,
     inspect_mne_task_inputs,
+    task_event_rows,
 )
 from fnirs_flow.flow.atoms import FlowAtom
 from fnirs_flow.flow.models import FlowEdge, FlowGraph
@@ -233,7 +233,8 @@ def resolve_guided_records(
     if not manifest.get("subject_session_runs"):
         return root, []
     runs = resolve_runs(compiled, ExecutionRequest(project_dir=str(outdir), data_root=str(root)))
-    return root, [run for run in runs if run.relative_path.endswith("_nirs.snirf")]
+    return root, [run for run in runs if run.relative_path.endswith("_nirs.snirf")
+                  or Path(run.relative_path).suffix.lower() in NATIVE_ROLES]
 
 
 def _record_input(value: str, root: Path) -> Path | None:
@@ -262,7 +263,7 @@ def selected_guided_record(
 
 def guided_input_seal(raw: Path, events: Path) -> str:
     digest = sha256()
-    for path in (raw, events):
+    for path in (*native_files(raw), events):
         digest.update(str(path).encode())
         digest.update(b"\0")
         digest.update(sha256_file(path).encode())
@@ -275,7 +276,7 @@ def _inspect_record(
     raw_path, events_path = guided_record_inputs(record, root)
     if raw_path is None:
         state.diagnostics.append(
-            TaskDiagnostic(code="SIGNAL_MISSING", message="Relink or rediscover this SNIRF recording.")
+            TaskDiagnostic(code="SIGNAL_MISSING", message="Relink or rediscover this recording.")
         )
         return
     if events_path is None:
@@ -308,17 +309,16 @@ def _inspect_record(
     except TaskSignalStageError as exc:
         state.diagnostics.append(TaskDiagnostic(code="SIGNAL_STAGE_MISMATCH", message=str(exc)))
     except TaskSignalError as exc:
-        state.diagnostics.append(TaskDiagnostic(code="SIGNAL_UNREADABLE", message=f"Review the SNIRF recording. {exc}"))
-    except TaskEventsError as exc:
+        state.diagnostics.append(TaskDiagnostic(code="SIGNAL_UNREADABLE", message=f"Review the recording. {exc}"))
+    except (ValueError, OSError, RuntimeError) as exc:
         state.diagnostics.append(TaskDiagnostic(code="EVENTS_INVALID", message=f"Check the BIDS event table. {exc}"))
 
 
 def raw_event_counts(events_path: Path) -> dict[str, int]:
-    with events_path.open(encoding="utf-8-sig", newline="") as stream:
-        return dict(Counter(
-            condition for row in csv.DictReader(stream, delimiter="\t")
-            if (condition := str(row.get("trial_type") or "").strip())
-        ))
+    return dict(Counter(
+        condition for row in task_event_rows(str(events_path))
+        if (condition := str(row.get("trial_type") or "").strip())
+    ))
 
 
 def guided_start_request(project_id: str, revision: int) -> dict[str, Any]:
@@ -453,7 +453,7 @@ def _binding_input_seal(root: Path, records: list[RunContext]) -> str | None:
             if raw is None or events is None:
                 return None
             inputs.append((raw, events))
-        paths = [path for pair in inputs for path in pair]
+        paths = [path for raw, events in inputs for path in (*native_files(raw), events)]
         before = [_preflight_file_state(path) for path in paths]
         if sum(size for size, *_ in before) > _BINDING_REPLAY_MAX_INPUT_BYTES:
             return None
@@ -483,6 +483,9 @@ def _binding_signals_are_self_contained(root: Path, records: list[RunContext]) -
         for record in records:
             raw, _ = guided_record_inputs(record, root)
             if raw is None:
+                return False
+            if raw.suffix.lower() in NATIVE_ROLES:
+                # Do not reuse a cached preflight for multi-file native inputs.
                 return False
             with h5py.File(raw, "r") as signal:
                 def indirect_link(_name, info):

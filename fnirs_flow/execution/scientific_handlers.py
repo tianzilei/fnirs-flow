@@ -7,17 +7,14 @@ from typing import Any
 
 from fnirs_flow.execution.operation_contracts import CallableOperationHandler, OperationContext, OperationSpec
 
-UNVERIFIED_SCIENTIFIC_OPERATIONS = {
-    "kernel_reader": "A native Kernel Flow decoder is required, together with a matching original recording. "
-                     "Convert the recording to SNIRF and use the SNIRF reader for the export.",
-}
+UNVERIFIED_SCIENTIFIC_OPERATIONS: dict[str, str] = {}
 
 # Each implementation may serve multiple operation IDs with the same observation contract.
 _HANDLER_GROUPS: dict[str, dict[str, tuple[str, ...]]] = {
     "scientific_signal_handlers": {
         "bids_import": ("bids_import",),
         "import_recording": ("data_import", "hardware_import"),
-        "read_native_recording": ("nirx_reader", "hitachi_reader", "iss_reader", "techen_reader"),
+        "read_native_recording": ("kernel_reader", "nirx_reader", "hitachi_reader", "iss_reader", "techen_reader"),
         "extract_events": ("event_extraction",),
         "bandpass": ("bandpass_filter", "hpf_lpf_filter"),
         "detrend_or_spectrum": ("detrending", "alff_falff"),
@@ -35,6 +32,7 @@ _HANDLER_GROUPS: dict[str, dict[str, tuple[str, ...]]] = {
         "dpf": ("dpf_calculation",),
         "convert_mbll": ("mbll_conversion",),
         "register_mni": ("mni_registration",),
+        "stratified_channel_qc": ("stratified_channel_qc_audit",),
         "spectral_peak": ("peak_spectral_power",),
         "precolor": ("precoloring",),
         "detect_artifacts": ("artifact_detection",),

@@ -1,0 +1,1082 @@
+{
+  "schema_version": "0.1.0",
+  "flow_id": "nimare_roi_example",
+  "name": "NiMARE literature associations for a cortical ROI",
+  "description": "Offline example using the NiMARE Laird studyset. Illustrative parameters only.",
+  "flow_atoms": [
+    {
+      "id": "database",
+      "atom_type": "studyset_import",
+      "template_id": "atom_studyset_import",
+      "operation": "studyset_import",
+      "description": "Audit local NIMADS JSON or NeuroStore Parquet before coordinate conversion. No network access.",
+      "reference": "https://nimare.readthedocs.io/en/stable/generated/nimare.studyset.Studyset.html",
+      "tags": [
+        "nimare",
+        "meta-analysis",
+        "functional decoding",
+        "ROI"
+      ],
+      "template_snapshot": {
+        "template_id": "atom_studyset_import",
+        "name": "Import NiMARE Studyset",
+        "category": "data",
+        "atom_type": "studyset_import",
+        "operation": "studyset_import",
+        "description": "Audit local NIMADS JSON or NeuroStore Parquet before coordinate conversion. No network access.",
+        "default_config": {
+          "studyset_path": "",
+          "release": "",
+          "space_policy": "exclude",
+          "study_policy": "unique_only",
+          "feature_group": ""
+        },
+        "parameter_options": {
+          "space_policy": [
+            "exclude",
+            "error"
+          ],
+          "study_policy": [
+            "unique_only",
+            "first_by_id"
+          ]
+        },
+        "parameter_specs": {
+          "studyset_path": {
+            "description": "Project-relative NIMADS JSON file or Parquet release folder.",
+            "type": "text",
+            "control": "path"
+          },
+          "release": {
+            "description": "Identify the local reference release. Its content hash is recorded.",
+            "type": "text",
+            "control": "text"
+          },
+          "space_policy": {
+            "description": "Reject or exclude whole analyses with unsupported coordinates.",
+            "type": "text",
+            "control": "select"
+          },
+          "study_policy": {
+            "description": "Keep single-analysis studies or first eligible full ID per study.",
+            "type": "text",
+            "control": "select"
+          },
+          "feature_group": {
+            "description": "Optional prefix for existing numeric term columns, e.g. Neurosynth_TFIDF.",
+            "type": "text",
+            "control": "text"
+          }
+        },
+        "default_readiness_status": "needs_attention",
+        "metadata": {},
+        "ports": [
+          {
+            "name": "studyset",
+            "direction": "out",
+            "schema": "StudysetRef",
+            "required": true,
+            "contract": {
+              "allowed_statuses": [],
+              "blocked_statuses": [],
+              "required_config_keys": [],
+              "required_metadata_keys": []
+            }
+          },
+          {
+            "name": "texts",
+            "direction": "out",
+            "schema": "StudyTextTable",
+            "required": true,
+            "contract": {
+              "allowed_statuses": [],
+              "blocked_statuses": [],
+              "required_config_keys": [],
+              "required_metadata_keys": []
+            }
+          },
+          {
+            "name": "features",
+            "direction": "out",
+            "schema": "TermMatrixRef",
+            "required": false,
+            "contract": {
+              "allowed_statuses": [],
+              "blocked_statuses": [],
+              "required_config_keys": [],
+              "required_metadata_keys": []
+            }
+          },
+          {
+            "name": "audit",
+            "direction": "out",
+            "schema": "StudysetAudit",
+            "required": true,
+            "contract": {
+              "allowed_statuses": [],
+              "blocked_statuses": [],
+              "required_config_keys": [],
+              "required_metadata_keys": []
+            }
+          }
+        ],
+        "origin": "builtin",
+        "evidence_refs": [
+          "https://nimare.readthedocs.io/en/stable/generated/nimare.studyset.Studyset.html"
+        ],
+        "reference": "https://nimare.readthedocs.io/en/stable/generated/nimare.studyset.Studyset.html",
+        "tags": [
+          "nimare",
+          "meta-analysis",
+          "functional decoding",
+          "ROI"
+        ],
+        "dependency_profile_id": "nimare-0.22.1",
+        "required_capabilities": [],
+        "dependency_optional": false,
+        "implementation_module": "fnirs_flow.execution.meta_handlers",
+        "implementation_callable": "studyset_import",
+        "implementation_status": "implemented",
+        "capability_manifest": {
+          "allowed_operations": [
+            "studyset_import"
+          ],
+          "file_access": [],
+          "network": false,
+          "shell": false,
+          "dependencies": []
+        }
+      },
+      "evidence_refs": [
+        "https://nimare.readthedocs.io/en/stable/generated/nimare.studyset.Studyset.html"
+      ],
+      "category": "data",
+      "origin": "builtin",
+      "position": {
+        "x": 30.0,
+        "y": 180.0
+      },
+      "config": {
+        "studyset_path": "neurosynth_laird_studyset.json",
+        "release": "NiMARE 0.22.1 Laird example",
+        "space_policy": "exclude",
+        "study_policy": "unique_only",
+        "feature_group": ""
+      },
+      "ports": [
+        {
+          "name": "studyset",
+          "direction": "out",
+          "schema": "StudysetRef",
+          "required": true,
+          "contract": {
+            "allowed_statuses": [],
+            "blocked_statuses": [],
+            "required_config_keys": [],
+            "required_metadata_keys": []
+          }
+        },
+        {
+          "name": "texts",
+          "direction": "out",
+          "schema": "StudyTextTable",
+          "required": true,
+          "contract": {
+            "allowed_statuses": [],
+            "blocked_statuses": [],
+            "required_config_keys": [],
+            "required_metadata_keys": []
+          }
+        },
+        {
+          "name": "features",
+          "direction": "out",
+          "schema": "TermMatrixRef",
+          "required": false,
+          "contract": {
+            "allowed_statuses": [],
+            "blocked_statuses": [],
+            "required_config_keys": [],
+            "required_metadata_keys": []
+          }
+        },
+        {
+          "name": "audit",
+          "direction": "out",
+          "schema": "StudysetAudit",
+          "required": true,
+          "contract": {
+            "allowed_statuses": [],
+            "blocked_statuses": [],
+            "required_config_keys": [],
+            "required_metadata_keys": []
+          }
+        }
+      ],
+      "adapter_bindings": [],
+      "dependency_profile_id": "nimare-0.22.1",
+      "required_capabilities": [],
+      "dependency_optional": false,
+      "execution_scope": "run",
+      "references": [],
+      "execution_trust_level": "builtin_managed",
+      "capability_manifest": {
+        "allowed_operations": [
+          "studyset_import"
+        ],
+        "file_access": [],
+        "network": false,
+        "shell": false,
+        "dependencies": []
+      },
+      "readiness_status": "ready",
+      "execution_status": "not_run",
+      "security_status": "trusted",
+      "state_contract": {
+        "ingress": {
+          "allowed_statuses": [],
+          "blocked_statuses": [],
+          "required_config_keys": [],
+          "required_metadata_keys": []
+        },
+        "egress": {
+          "allowed_statuses": [],
+          "blocked_statuses": [],
+          "required_config_keys": [],
+          "required_metadata_keys": []
+        }
+      },
+      "metadata": {
+        "template_id": "atom_studyset_import",
+        "evidence_refs": [
+          "https://nimare.readthedocs.io/en/stable/generated/nimare.studyset.Studyset.html"
+        ]
+      }
+    },
+    {
+      "id": "terms",
+      "atom_type": "text_term_annotation",
+      "template_id": "atom_text_term_annotation",
+      "operation": "text_term_annotation",
+      "description": "Build study-keyed unigram and bigram counts or TF-IDF with the NiMARE stop list.",
+      "reference": "https://nimare.readthedocs.io/en/stable/generated/nimare.annotate.text.generate_counts.html",
+      "tags": [
+        "nimare",
+        "meta-analysis",
+        "functional decoding",
+        "ROI"
+      ],
+      "template_snapshot": {
+        "template_id": "atom_text_term_annotation",
+        "name": "Annotate Research Text",
+        "category": "analysis",
+        "atom_type": "text_term_annotation",
+        "operation": "text_term_annotation",
+        "description": "Build study-keyed unigram and bigram counts or TF-IDF with the NiMARE stop list.",
+        "default_config": {
+          "text_path": "",
+          "text_column": "abstract",
+          "weighting": "tfidf",
+          "min_df": null,
+          "max_df": null
+        },
+        "parameter_options": {
+          "text_column": [
+            "abstract",
+            "title",
+            "description"
+          ],
+          "weighting": [
+            "tfidf",
+            "count"
+          ]
+        },
+        "parameter_specs": {
+          "text_path": {
+            "description": "Standalone UTF-8 CSV/TSV instead of the texts input. Use id or source_id.",
+            "type": "text",
+            "control": "path"
+          },
+          "text_column": {
+            "description": "Text field. Missing text is excluded and reported.",
+            "type": "text",
+            "control": "select"
+          },
+          "weighting": {
+            "description": "Term weighting.",
+            "type": "text",
+            "control": "select"
+          },
+          "min_df": {
+            "description": "Minimum positive integer document count.",
+            "type": "number",
+            "control": "number"
+          },
+          "max_df": {
+            "description": "Maximum document fraction in (0, 1].",
+            "type": "number",
+            "control": "number"
+          }
+        },
+        "default_readiness_status": "needs_attention",
+        "metadata": {},
+        "ports": [
+          {
+            "name": "texts",
+            "direction": "in",
+            "schema": "StudyTextTable",
+            "required": false,
+            "contract": {
+              "allowed_statuses": [],
+              "blocked_statuses": [],
+              "required_config_keys": [],
+              "required_metadata_keys": []
+            }
+          },
+          {
+            "name": "features",
+            "direction": "out",
+            "schema": "TermMatrixRef",
+            "required": true,
+            "contract": {
+              "allowed_statuses": [],
+              "blocked_statuses": [],
+              "required_config_keys": [],
+              "required_metadata_keys": []
+            }
+          },
+          {
+            "name": "audit",
+            "direction": "out",
+            "schema": "TextCoverage",
+            "required": true,
+            "contract": {
+              "allowed_statuses": [],
+              "blocked_statuses": [],
+              "required_config_keys": [],
+              "required_metadata_keys": []
+            }
+          }
+        ],
+        "origin": "builtin",
+        "evidence_refs": [
+          "https://nimare.readthedocs.io/en/stable/generated/nimare.annotate.text.generate_counts.html"
+        ],
+        "reference": "https://nimare.readthedocs.io/en/stable/generated/nimare.annotate.text.generate_counts.html",
+        "tags": [
+          "nimare",
+          "meta-analysis",
+          "functional decoding",
+          "ROI"
+        ],
+        "dependency_profile_id": "nimare-0.22.1",
+        "required_capabilities": [],
+        "dependency_optional": false,
+        "implementation_module": "fnirs_flow.execution.meta_handlers",
+        "implementation_callable": "text_term_annotation",
+        "implementation_status": "implemented",
+        "capability_manifest": {
+          "allowed_operations": [
+            "text_term_annotation"
+          ],
+          "file_access": [],
+          "network": false,
+          "shell": false,
+          "dependencies": []
+        }
+      },
+      "evidence_refs": [
+        "https://nimare.readthedocs.io/en/stable/generated/nimare.annotate.text.generate_counts.html"
+      ],
+      "category": "analysis",
+      "origin": "builtin",
+      "position": {
+        "x": 390.0,
+        "y": 50.0
+      },
+      "config": {
+        "text_path": "",
+        "text_column": "abstract",
+        "weighting": "tfidf",
+        "min_df": 3,
+        "max_df": 0.7
+      },
+      "ports": [
+        {
+          "name": "texts",
+          "direction": "in",
+          "schema": "StudyTextTable",
+          "required": false,
+          "contract": {
+            "allowed_statuses": [],
+            "blocked_statuses": [],
+            "required_config_keys": [],
+            "required_metadata_keys": []
+          }
+        },
+        {
+          "name": "features",
+          "direction": "out",
+          "schema": "TermMatrixRef",
+          "required": true,
+          "contract": {
+            "allowed_statuses": [],
+            "blocked_statuses": [],
+            "required_config_keys": [],
+            "required_metadata_keys": []
+          }
+        },
+        {
+          "name": "audit",
+          "direction": "out",
+          "schema": "TextCoverage",
+          "required": true,
+          "contract": {
+            "allowed_statuses": [],
+            "blocked_statuses": [],
+            "required_config_keys": [],
+            "required_metadata_keys": []
+          }
+        }
+      ],
+      "adapter_bindings": [],
+      "dependency_profile_id": "nimare-0.22.1",
+      "required_capabilities": [],
+      "dependency_optional": false,
+      "execution_scope": "run",
+      "references": [],
+      "execution_trust_level": "builtin_managed",
+      "capability_manifest": {
+        "allowed_operations": [
+          "text_term_annotation"
+        ],
+        "file_access": [],
+        "network": false,
+        "shell": false,
+        "dependencies": []
+      },
+      "readiness_status": "ready",
+      "execution_status": "not_run",
+      "security_status": "trusted",
+      "state_contract": {
+        "ingress": {
+          "allowed_statuses": [],
+          "blocked_statuses": [],
+          "required_config_keys": [],
+          "required_metadata_keys": []
+        },
+        "egress": {
+          "allowed_statuses": [],
+          "blocked_statuses": [],
+          "required_config_keys": [],
+          "required_metadata_keys": []
+        }
+      },
+      "metadata": {
+        "template_id": "atom_text_term_annotation",
+        "evidence_refs": [
+          "https://nimare.readthedocs.io/en/stable/generated/nimare.annotate.text.generate_counts.html"
+        ]
+      }
+    },
+    {
+      "id": "roi",
+      "atom_type": "roi_analysis_selection",
+      "template_id": "atom_roi_analysis_selection",
+      "operation": "roi_analysis_selection",
+      "description": "Partition the eligible studyset by a cortical channel, explicit MNI sphere or binary MNI mask.",
+      "reference": "https://nimare.readthedocs.io/en/stable/decoding.html",
+      "tags": [
+        "nimare",
+        "meta-analysis",
+        "functional decoding",
+        "ROI"
+      ],
+      "template_snapshot": {
+        "template_id": "atom_roi_analysis_selection",
+        "name": "Select Reference Analyses by Cortical ROI",
+        "category": "analysis",
+        "atom_type": "roi_analysis_selection",
+        "operation": "roi_analysis_selection",
+        "description": "Partition the eligible studyset by a cortical channel, explicit MNI sphere or binary MNI mask.",
+        "default_config": {
+          "roi_mode": "channel",
+          "roi_name": "",
+          "template_id": "",
+          "channel_id": null,
+          "x_mm": null,
+          "y_mm": null,
+          "z_mm": null,
+          "radius_mm": null,
+          "mask_path": ""
+        },
+        "parameter_options": {
+          "roi_mode": [
+            "channel",
+            "sphere",
+            "mask"
+          ],
+          "template_id": [
+            "mni152_2mm",
+            "NIRS-SPM_v4_r1_NFRI_17"
+          ]
+        },
+        "parameter_specs": {
+          "roi_mode": {
+            "description": "Channel requires a verified SpatialRegistrationResult.",
+            "type": "text",
+            "control": "select"
+          },
+          "roi_name": {
+            "description": "ROI definition and independent source or exploratory rationale.",
+            "type": "text",
+            "control": "text"
+          },
+          "template_id": {
+            "description": "Exact coordinate template. NFRI 17 is an approximate MNI localization.",
+            "type": "text",
+            "control": "select"
+          },
+          "channel_id": {
+            "description": "Original positive integer channel ID, for channel mode only.",
+            "type": "number",
+            "control": "number"
+          },
+          "x_mm": {
+            "description": "Cortical MNI x in mm, for sphere mode only.",
+            "type": "number",
+            "control": "number"
+          },
+          "y_mm": {
+            "description": "Cortical MNI y in mm, for sphere mode only.",
+            "type": "number",
+            "control": "number"
+          },
+          "z_mm": {
+            "description": "Cortical MNI z in mm, for sphere mode only.",
+            "type": "number",
+            "control": "number"
+          },
+          "radius_mm": {
+            "description": "Positive query radius for point or channel. This is not optical sensitivity.",
+            "type": "number",
+            "control": "number"
+          },
+          "mask_path": {
+            "description": "Project-relative binary NIfTI mask in the declared MNI space.",
+            "type": "text",
+            "control": "path"
+          }
+        },
+        "default_readiness_status": "needs_attention",
+        "metadata": {},
+        "ports": [
+          {
+            "name": "studyset",
+            "direction": "in",
+            "schema": "StudysetRef",
+            "required": true,
+            "contract": {
+              "allowed_statuses": [],
+              "blocked_statuses": [],
+              "required_config_keys": [],
+              "required_metadata_keys": []
+            }
+          },
+          {
+            "name": "registration",
+            "direction": "in",
+            "schema": "SpatialRegistrationResult",
+            "required": false,
+            "contract": {
+              "allowed_statuses": [],
+              "blocked_statuses": [],
+              "required_config_keys": [],
+              "required_metadata_keys": []
+            }
+          },
+          {
+            "name": "selection",
+            "direction": "out",
+            "schema": "AnalysisSelection",
+            "required": true,
+            "contract": {
+              "allowed_statuses": [],
+              "blocked_statuses": [],
+              "required_config_keys": [],
+              "required_metadata_keys": []
+            }
+          }
+        ],
+        "origin": "builtin",
+        "evidence_refs": [
+          "https://nimare.readthedocs.io/en/stable/decoding.html"
+        ],
+        "reference": "https://nimare.readthedocs.io/en/stable/decoding.html",
+        "tags": [
+          "nimare",
+          "meta-analysis",
+          "functional decoding",
+          "ROI"
+        ],
+        "dependency_profile_id": "nimare-0.22.1",
+        "required_capabilities": [],
+        "dependency_optional": false,
+        "implementation_module": "fnirs_flow.execution.meta_handlers",
+        "implementation_callable": "roi_analysis_selection",
+        "implementation_status": "implemented",
+        "capability_manifest": {
+          "allowed_operations": [
+            "roi_analysis_selection"
+          ],
+          "file_access": [],
+          "network": false,
+          "shell": false,
+          "dependencies": []
+        }
+      },
+      "evidence_refs": [
+        "https://nimare.readthedocs.io/en/stable/decoding.html"
+      ],
+      "category": "analysis",
+      "origin": "builtin",
+      "position": {
+        "x": 390.0,
+        "y": 350.0
+      },
+      "config": {
+        "roi_mode": "sphere",
+        "roi_name": "Illustrative cortical search sphere",
+        "template_id": "mni152_2mm",
+        "channel_id": null,
+        "x_mm": -44,
+        "y_mm": 8,
+        "z_mm": 34,
+        "radius_mm": 10,
+        "mask_path": ""
+      },
+      "ports": [
+        {
+          "name": "studyset",
+          "direction": "in",
+          "schema": "StudysetRef",
+          "required": true,
+          "contract": {
+            "allowed_statuses": [],
+            "blocked_statuses": [],
+            "required_config_keys": [],
+            "required_metadata_keys": []
+          }
+        },
+        {
+          "name": "registration",
+          "direction": "in",
+          "schema": "SpatialRegistrationResult",
+          "required": false,
+          "contract": {
+            "allowed_statuses": [],
+            "blocked_statuses": [],
+            "required_config_keys": [],
+            "required_metadata_keys": []
+          }
+        },
+        {
+          "name": "selection",
+          "direction": "out",
+          "schema": "AnalysisSelection",
+          "required": true,
+          "contract": {
+            "allowed_statuses": [],
+            "blocked_statuses": [],
+            "required_config_keys": [],
+            "required_metadata_keys": []
+          }
+        }
+      ],
+      "adapter_bindings": [],
+      "dependency_profile_id": "nimare-0.22.1",
+      "required_capabilities": [],
+      "dependency_optional": false,
+      "execution_scope": "run",
+      "references": [],
+      "execution_trust_level": "builtin_managed",
+      "capability_manifest": {
+        "allowed_operations": [
+          "roi_analysis_selection"
+        ],
+        "file_access": [],
+        "network": false,
+        "shell": false,
+        "dependencies": []
+      },
+      "readiness_status": "ready",
+      "execution_status": "not_run",
+      "security_status": "trusted",
+      "state_contract": {
+        "ingress": {
+          "allowed_statuses": [],
+          "blocked_statuses": [],
+          "required_config_keys": [],
+          "required_metadata_keys": []
+        },
+        "egress": {
+          "allowed_statuses": [],
+          "blocked_statuses": [],
+          "required_config_keys": [],
+          "required_metadata_keys": []
+        }
+      },
+      "metadata": {
+        "template_id": "atom_roi_analysis_selection",
+        "evidence_refs": [
+          "https://nimare.readthedocs.io/en/stable/decoding.html"
+        ]
+      }
+    },
+    {
+      "id": "decode",
+      "atom_type": "roi_term_decoding",
+      "template_id": "atom_roi_term_decoding",
+      "operation": "roi_term_decoding",
+      "description": "Compare term prevalence in hit and background studies. Optional NiMARE tests apply to one ROI.",
+      "reference": "https://nimare.readthedocs.io/en/stable/generated/nimare.decode.discrete.NeurosynthDecoder.html",
+      "tags": [
+        "nimare",
+        "meta-analysis",
+        "functional decoding",
+        "ROI"
+      ],
+      "template_snapshot": {
+        "template_id": "atom_roi_term_decoding",
+        "name": "Decode ROI Literature Associations",
+        "category": "analysis",
+        "atom_type": "roi_term_decoding",
+        "operation": "roi_term_decoding",
+        "description": "Compare term prevalence in hit and background studies. Optional NiMARE tests apply to one ROI.",
+        "default_config": {
+          "frequency_threshold": null,
+          "min_studies": null,
+          "inference": "descriptive",
+          "prior": null,
+          "correction": ""
+        },
+        "parameter_options": {
+          "inference": [
+            "descriptive",
+            "neurosynth"
+          ],
+          "correction": [
+            "bh",
+            "by",
+            "bonferroni"
+          ]
+        },
+        "parameter_specs": {
+          "frequency_threshold": {
+            "description": "Positive inclusive feature cutoff in the selected weighting.",
+            "type": "number",
+            "control": "number"
+          },
+          "min_studies": {
+            "description": "Minimum positive integer number of studies carrying the term.",
+            "type": "number",
+            "control": "number"
+          },
+          "inference": {
+            "description": "Inference requires independent studies and adequate cell counts.",
+            "type": "text",
+            "control": "select"
+          },
+          "prior": {
+            "description": "Explicit term prior in (0, 1) for Neurosynth inference.",
+            "type": "number",
+            "control": "number"
+          },
+          "correction": {
+            "description": "Multiple-testing correction per direction for this ROI.",
+            "type": "text",
+            "control": "select"
+          }
+        },
+        "default_readiness_status": "needs_attention",
+        "metadata": {},
+        "ports": [
+          {
+            "name": "studyset",
+            "direction": "in",
+            "schema": "StudysetRef",
+            "required": true,
+            "contract": {
+              "allowed_statuses": [],
+              "blocked_statuses": [],
+              "required_config_keys": [],
+              "required_metadata_keys": []
+            }
+          },
+          {
+            "name": "selection",
+            "direction": "in",
+            "schema": "AnalysisSelection",
+            "required": true,
+            "contract": {
+              "allowed_statuses": [],
+              "blocked_statuses": [],
+              "required_config_keys": [],
+              "required_metadata_keys": []
+            }
+          },
+          {
+            "name": "features",
+            "direction": "in",
+            "schema": "TermMatrixRef",
+            "required": true,
+            "contract": {
+              "allowed_statuses": [],
+              "blocked_statuses": [],
+              "required_config_keys": [],
+              "required_metadata_keys": []
+            }
+          },
+          {
+            "name": "results",
+            "direction": "out",
+            "schema": "TermDecodingTable",
+            "required": true,
+            "contract": {
+              "allowed_statuses": [],
+              "blocked_statuses": [],
+              "required_config_keys": [],
+              "required_metadata_keys": []
+            }
+          },
+          {
+            "name": "audit",
+            "direction": "out",
+            "schema": "DecodingAudit",
+            "required": true,
+            "contract": {
+              "allowed_statuses": [],
+              "blocked_statuses": [],
+              "required_config_keys": [],
+              "required_metadata_keys": []
+            }
+          }
+        ],
+        "origin": "builtin",
+        "evidence_refs": [
+          "https://nimare.readthedocs.io/en/stable/generated/nimare.decode.discrete.NeurosynthDecoder.html"
+        ],
+        "reference": "https://nimare.readthedocs.io/en/stable/generated/nimare.decode.discrete.NeurosynthDecoder.html",
+        "tags": [
+          "nimare",
+          "meta-analysis",
+          "functional decoding",
+          "ROI"
+        ],
+        "dependency_profile_id": "nimare-0.22.1",
+        "required_capabilities": [],
+        "dependency_optional": false,
+        "implementation_module": "fnirs_flow.execution.meta_handlers",
+        "implementation_callable": "roi_term_decoding",
+        "implementation_status": "implemented",
+        "capability_manifest": {
+          "allowed_operations": [
+            "roi_term_decoding"
+          ],
+          "file_access": [],
+          "network": false,
+          "shell": false,
+          "dependencies": []
+        }
+      },
+      "evidence_refs": [
+        "https://nimare.readthedocs.io/en/stable/generated/nimare.decode.discrete.NeurosynthDecoder.html"
+      ],
+      "category": "analysis",
+      "origin": "builtin",
+      "position": {
+        "x": 750.0,
+        "y": 180.0
+      },
+      "config": {
+        "frequency_threshold": 0.001,
+        "min_studies": 4,
+        "inference": "descriptive",
+        "prior": null,
+        "correction": ""
+      },
+      "ports": [
+        {
+          "name": "studyset",
+          "direction": "in",
+          "schema": "StudysetRef",
+          "required": true,
+          "contract": {
+            "allowed_statuses": [],
+            "blocked_statuses": [],
+            "required_config_keys": [],
+            "required_metadata_keys": []
+          }
+        },
+        {
+          "name": "selection",
+          "direction": "in",
+          "schema": "AnalysisSelection",
+          "required": true,
+          "contract": {
+            "allowed_statuses": [],
+            "blocked_statuses": [],
+            "required_config_keys": [],
+            "required_metadata_keys": []
+          }
+        },
+        {
+          "name": "features",
+          "direction": "in",
+          "schema": "TermMatrixRef",
+          "required": true,
+          "contract": {
+            "allowed_statuses": [],
+            "blocked_statuses": [],
+            "required_config_keys": [],
+            "required_metadata_keys": []
+          }
+        },
+        {
+          "name": "results",
+          "direction": "out",
+          "schema": "TermDecodingTable",
+          "required": true,
+          "contract": {
+            "allowed_statuses": [],
+            "blocked_statuses": [],
+            "required_config_keys": [],
+            "required_metadata_keys": []
+          }
+        },
+        {
+          "name": "audit",
+          "direction": "out",
+          "schema": "DecodingAudit",
+          "required": true,
+          "contract": {
+            "allowed_statuses": [],
+            "blocked_statuses": [],
+            "required_config_keys": [],
+            "required_metadata_keys": []
+          }
+        }
+      ],
+      "adapter_bindings": [],
+      "dependency_profile_id": "nimare-0.22.1",
+      "required_capabilities": [],
+      "dependency_optional": false,
+      "execution_scope": "run",
+      "references": [],
+      "execution_trust_level": "builtin_managed",
+      "capability_manifest": {
+        "allowed_operations": [
+          "roi_term_decoding"
+        ],
+        "file_access": [],
+        "network": false,
+        "shell": false,
+        "dependencies": []
+      },
+      "readiness_status": "ready",
+      "execution_status": "not_run",
+      "security_status": "trusted",
+      "state_contract": {
+        "ingress": {
+          "allowed_statuses": [],
+          "blocked_statuses": [],
+          "required_config_keys": [],
+          "required_metadata_keys": []
+        },
+        "egress": {
+          "allowed_statuses": [],
+          "blocked_statuses": [],
+          "required_config_keys": [],
+          "required_metadata_keys": []
+        }
+      },
+      "metadata": {
+        "template_id": "atom_roi_term_decoding",
+        "evidence_refs": [
+          "https://nimare.readthedocs.io/en/stable/generated/nimare.decode.discrete.NeurosynthDecoder.html"
+        ]
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "e0",
+      "source": "database",
+      "target": "terms",
+      "source_handle": "texts",
+      "target_handle": "texts",
+      "metadata": {},
+      "schema_version": "0.1.0"
+    },
+    {
+      "id": "e1",
+      "source": "database",
+      "target": "roi",
+      "source_handle": "studyset",
+      "target_handle": "studyset",
+      "metadata": {},
+      "schema_version": "0.1.0"
+    },
+    {
+      "id": "e2",
+      "source": "database",
+      "target": "decode",
+      "source_handle": "studyset",
+      "target_handle": "studyset",
+      "metadata": {},
+      "schema_version": "0.1.0"
+    },
+    {
+      "id": "e3",
+      "source": "roi",
+      "target": "decode",
+      "source_handle": "selection",
+      "target_handle": "selection",
+      "metadata": {},
+      "schema_version": "0.1.0"
+    },
+    {
+      "id": "e4",
+      "source": "terms",
+      "target": "decode",
+      "source_handle": "features",
+      "target_handle": "features",
+      "metadata": {},
+      "schema_version": "0.1.0"
+    }
+  ],
+  "adapter_registry": [],
+  "metadata": {
+    "created_at": "",
+    "modified_at": "",
+    "author": "",
+    "tags": [],
+    "order_policy": {
+      "allow_order_violations": false,
+      "allow_empty_edges": false
+    },
+    "checklist": {}
+  },
+  "study_design": {},
+  "data_semantics": {
+    "branch": "raw_intensity_or_snirf",
+    "signal_level": "raw_intensity_or_snirf",
+    "absolute_unit_verified": false
+  },
+  "solver": {
+    "requested": "ols",
+    "fallback_policy": "forbid",
+    "confirmatory": false
+  },
+  "processed_hb": {}
+}

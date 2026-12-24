@@ -103,7 +103,7 @@ def _allocate_clusters(groups: dict[str, list[int]], k: int) -> dict[str, int]:
 
 
 def _nearest_medoids(distances: np.ndarray, medoids: list[int]) -> np.ndarray:
-    labels = distances[:, medoids].argmin(axis=1)
+    labels: np.ndarray = distances[:, medoids].argmin(axis=1)
     # Each representative belongs to its own cluster, including identical-channel ties.
     labels[medoids] = np.arange(len(medoids))
     return labels

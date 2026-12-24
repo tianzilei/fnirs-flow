@@ -5,7 +5,13 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+from hashlib import sha256
 from pathlib import Path
+
+HISTORICAL_SOLVERS = {
+    "503e4342abbe44a54385193f4f623fc9306abeadfdce1c8ffe6ad6092ba73a8f": 6481,
+    "76c95e0573bb8890ed33b52e278257c59166cef77cc438c5e23d21e75c73d8c6": 6569,
+}
 
 
 def trusted_spm_root(configured, project: Path) -> Path:
@@ -16,6 +22,26 @@ def trusted_spm_root(configured, project: Path) -> Path:
     if configured and (not isinstance(configured, str) or (project / Path(configured).expanduser()).resolve() != root):
         raise ValueError("The Flow's spm_path must match the FNIRS_SPM_ROOT configured by the execution host.")
     return root
+
+
+def dcm_runtime_configured(*, prepared: bool) -> bool:
+    """Check the execution host without launching MATLAB or Octave."""
+    installed = os.environ.get("FNIRS_SPM_ROOT")
+    if not installed:
+        return False
+    root = Path(installed).expanduser()
+    if not (root / "spm.m").is_file() or not (root / "toolbox" / "dcm_fnirs").is_dir():
+        return False
+    if prepared:
+        solver = Path(os.environ.get("FNIRS_SPM_DCM_SOLVER") or root / "spm_nlsi_GN.m").expanduser()
+        try:
+            if not solver.is_file() or sha256(solver.read_bytes()).hexdigest() not in HISTORICAL_SOLVERS:
+                return False
+        except OSError:
+            return False
+    configured = os.environ.get("FNIRS_MATLAB") or os.environ.get("FNIRS_OCTAVE")
+    commands = (configured,) if configured else ("matlab", "octave-cli", "octave")
+    return any(shutil.which(command) is not None for command in commands)
 
 
 def run_spm_script(directory: Path, script: str, variables: dict[str, str], *, seconds: int) -> str:

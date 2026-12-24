@@ -24,6 +24,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+nimare = [
+    "nimare[parquet]==0.22.1",
+    "nilearn>=0.12,<0.14",
+]
 api = [
     "fastapi>=0.100,<1.0",
     "uvicorn>=0.23,<1.0",
@@ -144,6 +148,7 @@ allow-direct-references = true
 packages = ["fnirs_flow"]
 
 [tool.hatch.build.targets.wheel.force-include]
+"configs/nimare/roi_decoding.json" = "fnirs_flow/resources/example_flows/roi_decoding.json"
 "configs/demo_task_glm_real.json" = "fnirs_flow/resources/example_flows/demo_task_glm_real.json"
 "configs/demo_task_flow.json" = "fnirs_flow/resources/example_flows/demo_task_flow.json"
 "configs/demo_resting_state_flow.json" = "fnirs_flow/resources/example_flows/demo_resting_state_flow.json"
@@ -153,6 +158,7 @@ packages = ["fnirs_flow"]
 include = [
     "/fnirs_flow",
     "/tests/package_blackbox.py",
+    "/configs/nimare/roi_decoding.json",
     "/configs/demo_task_glm_real.json",
     "/configs/demo_task_flow.json",
     "/configs/demo_resting_state_flow.json",
@@ -179,6 +185,9 @@ module = [
     "mne_nirs.*",
     "mtrenirs.*",
     "networkx.*",
+    "nibabel.*",
+    "nimare.*",
+    "pyarrow.*",
     "pandas.*",
     "pywt.*",
     "scipy.*",

@@ -40,10 +40,7 @@ def test_methodatom_execution_routes_agree_with_registered_handlers():
                                                require_handler=True)
         elif handler is None:
             missing.append((template.template_id, operation, backend))
-    # Advanced Cedalion/DOT atoms intentionally remain unverified until
-    # representative segmentation/mesh inputs are available. Their adapter
-    # method binding is checked separately by the Cedalion contract suite.
-    assert all(backend == "cedalion" for _, _, backend in missing)
+    assert not missing
 
 
 def test_scientific_registry_resolves_each_declared_domain_handler():

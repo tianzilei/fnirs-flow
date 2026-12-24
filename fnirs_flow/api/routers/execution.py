@@ -82,8 +82,10 @@ async def execute_endpoint(project_id: str) -> Any:
         raise api_error(409, "QUARANTINED_ATOMS", str(exc), "execute", recoverable=True,
                         suggested_action="Review and explicitly trust quarantined atoms") from exc
     except ProjectDataNotReadyError as exc:
+        action = ("Check the configured project inputs" if exc.project_input
+                  else "Discover or relink at least one existing data run")
         raise api_error(409, "DATA_NOT_READY", str(exc), "execute", recoverable=True,
-                        suggested_action="Discover or relink at least one existing data run") from exc
+                        suggested_action=action) from exc
     except ImportError as exc:
         raise api_error(503, "BACKEND_UNAVAILABLE", str(exc), "execute", recoverable=True,
                         suggested_action="Install or repair the required backend") from exc

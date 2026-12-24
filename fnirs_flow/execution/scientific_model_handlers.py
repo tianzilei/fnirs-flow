@@ -11,6 +11,7 @@ from fnirs_flow.execution.scientific_inference import (
     positive_count,
 )
 from fnirs_flow.execution.scientific_inputs import ScientificInputs, _array
+from fnirs_flow.flow.model_parameters import validate_model_parameters
 
 
 def adapt_domain(call: ScientificInputs) -> Any:
@@ -148,16 +149,34 @@ def fit_glm(call: ScientificInputs) -> Any:
     y = finite_vector(p.get("y", raw), name="GLM response")
     if X.ndim != 2 or not X.shape[1] or X.shape[0] != len(y) or not np.isfinite(X).all():
         raise ValueError(f"{op} requires an aligned, finite X matrix.")
+    validate_model_parameters(op, p)
     site_levels = None
     drift_order = None
-    if op == "site_covariate_glm":
+    if op == "site_covariate_glm" and p.get("site_as_covariate", True):
         from fnirs_flow.execution.scientific_ml import checked_groups
 
         site = checked_groups(p.get("site"), len(y))
         site_levels = np.unique(site)
         if site_levels.size < 2:
             raise ValueError("A site-covariate GLM requires two or more sites.")
-        X = np.column_stack([X, site[:, None] == site_levels[None, 1:]])
+        reference = p.get("reference_site", "auto")
+        if reference != "auto":
+            matches = np.flatnonzero(site_levels.astype(str) == str(reference))
+            if len(matches) != 1:
+                raise ValueError("reference_site must identify an observed site")
+            site_levels = np.r_[site_levels[matches], np.delete(site_levels, matches)]
+        coding = p.get("coding", "dummy")
+        # Rows are site levels, with the chosen reference first. Helmert
+        # contrasts compare each new level to all preceding levels.
+        contrasts = np.eye(len(site_levels))[:, 1:]
+        if coding == "effect":
+            contrasts[0, :] = -1
+        elif coding == "helmert":
+            for j in range(1, len(site_levels)):
+                contrasts[:j, j - 1] = -1
+                contrasts[j, j - 1] = j
+        indices = np.argmax(site[:, None] == site_levels[None, :], axis=1)
+        X = np.column_stack([X, contrasts[indices]])
     elif op == "glm_with_drift":
         drift_order = positive_count(p.get("drift_order"), name="drift_order")
         if X.shape[1] + drift_order + 1 >= len(y):
@@ -177,9 +196,18 @@ def fit_glm(call: ScientificInputs) -> Any:
         groups = checked_groups(p.get("groups"), len(y))
         if np.unique(groups).size < 3 or np.unique(groups).size == len(y):
             raise ValueError("A random intercept requires replicated observations and at least three groups.")
-        model = sm.MixedLM(y, X, groups=groups).fit()
+        random_columns = []
+        if p.get("random_intercept", True):
+            random_columns.append(np.ones(len(y)))
+        if p.get("random_slope", False):
+            varying = np.flatnonzero(np.ptp(X, axis=0) > 0)
+            if len(varying) != 1:
+                raise ValueError("random_slope requires exactly one varying predictor")
+            random_columns.append(X[:, varying[0]])
+        random_design = np.column_stack(random_columns)
+        model = sm.MixedLM(y, X, groups=groups, exog_re=random_design).fit(reml=p.get("reml", True))
         if not model.converged:
-            raise ValueError("The specified random-intercept model did not converge.")
+            raise ValueError("The specified mixed model did not converge.")
     else:
         model = sm.OLS(y, X).fit()
     residuals = getattr(model, "resid", y - model.predict(X))
@@ -189,7 +217,18 @@ def fit_glm(call: ScientificInputs) -> Any:
         "residuals": np.asarray(residuals).tolist(),
     }
     if site_levels is not None:
-        result.update(site_reference=site_levels[0].item(), site_indicator_levels=site_levels[1:].tolist())
+        result.update(
+            site_reference=site_levels[0].item(), site_indicator_levels=site_levels[1:].tolist(),
+            coding=coding, site_contrasts=contrasts.tolist(),
+        )
+    if op == "site_covariate_glm":
+        result["site_as_covariate"] = site_levels is not None
+    if op == "linear_mixed_effects_glm":
+        result.update(
+            reml=bool(model.reml), random_intercept=p.get("random_intercept", True),
+            random_slope=p.get("random_slope", False), covariance_structure="unstructured",
+            random_effects_covariance=np.asarray(model.cov_re).tolist(),
+        )
     if drift_order is not None:
         result["drift_order"] = drift_order
     return result

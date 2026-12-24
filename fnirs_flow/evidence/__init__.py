@@ -1,5 +1,7 @@
 """Post-v1.3 evidence governance and immutable storage boundary."""
 
+from fnirs_flow.infrastructure.evidence_review import resolved_reviews, review_issue
+
 from .automated_gates import AutomatedGateResult, ReleaseMetrics, evaluate_automated_gates
 from .consensus import AdmissionOutcome, ConsensusDecision, decide_consensus
 from .contracts import (
@@ -33,6 +35,8 @@ def migrate_legacy_csv(*args, **kwargs):
     return migrate(*args, **kwargs)
 
 __all__ = [
+    "resolved_reviews",
+    "review_issue",
     "EVIDENCE_ADMISSION_RULES_VERSION",
     "EVIDENCE_SCHEMA_VERSION",
     "EvidenceAdmissionReasonCode",

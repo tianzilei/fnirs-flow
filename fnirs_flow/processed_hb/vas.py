@@ -14,6 +14,7 @@ from typing import Any
 
 import numpy as np
 
+from fnirs_flow.analysis.group_identity import checked_groups
 from fnirs_flow.infrastructure.filesystem import csv_output
 
 from .ml import _apply_transform, nested_grouped_regression, validate_information_boundary
@@ -243,20 +244,28 @@ def run_continuous_vas_models(
     from information available at t; missing history is represented by value
     plus mask and recursive chains never restart after interruption.
     """
-    subjects = np.asarray(subject_ids).astype(str)
     windows = list(map(str, window_ids))
     y = np.asarray(vas, dtype=float)
     mask = np.asarray(target_mask, dtype=bool)
     static = np.asarray(static_features, dtype=float)
     physiology = np.asarray(physiology_features, dtype=float)
-    if y.ndim != 2 or y.shape != mask.shape or len(subjects) != len(y):
+    if y.ndim != 2 or y.shape != mask.shape:
         raise ValueError("VAS_SHAPE_INVALID")
+    subjects = checked_groups(subject_ids, len(y)).astype(str)
     if y.shape[1] != len(windows) or static.ndim != 2 or len(static) != len(y):
         raise ValueError("VAS_FEATURE_SHAPE_INVALID")
     if physiology.ndim == 2:
         physiology = np.repeat(physiology[:, None, :], len(windows), axis=1)
     if physiology.ndim != 3 or physiology.shape[:2] != y.shape:
         raise ValueError("PHYSIOLOGY_FEATURE_SHAPE_INVALID")
+    if len(set(windows)) != len(windows) or any(not w or w != w.strip() for w in windows):
+        raise ValueError("WINDOW_ID_INVALID_OR_DUPLICATE")
+    for label, schema, width in (
+        ("static", static_feature_schema, static.shape[1]),
+        ("physiology", physiology_feature_schema, physiology.shape[2]),
+    ):
+        if not isinstance(schema, Sequence) or isinstance(schema, (str, bytes)) or len(schema) != width:
+            raise ValueError(f"{label}_feature_schema must declare exactly {width} columns in matrix order")
     mask = mask & np.isfinite(y)
     records = np.asarray(record_ids if record_ids is not None else [f"row-{i}" for i in range(len(y))]).astype(str)
     if len(records) != len(y) or len(set(records)) != len(records):
@@ -293,16 +302,13 @@ def run_continuous_vas_models(
         raise ValueError("MINIMUM_GAIN_MAE_INVALID")
     if gain_alpha is not None and not 0 < float(gain_alpha) < 1:
         raise ValueError("GAIN_ALPHA_INVALID")
-    mask_sources = set(map(str, (evaluation_mask_schema or {}).get("sources", [])))
-    forbidden_mask_sources = mask_sources & {
-        "target_signal",
-        "target_qc",
-        "prediction_error",
-        "future_signal",
-        "future_qc",
-    }
-    if not mask_sources or forbidden_mask_sources:
+    sources = evaluation_mask_schema.get("sources") if isinstance(evaluation_mask_schema, Mapping) else None
+    allowed_sources = {"frozen_population", "frozen_target_availability"}
+    if not isinstance(sources, (tuple, list)) or not sources or any(
+        not isinstance(source, str) or source not in allowed_sources for source in sources
+    ):
         raise ValueError("EVALUATION_MASK_INFORMATION_BOUNDARY_INVALID")
+    mask_sources = set(sources)
     duplicate_audit = _duplicate_record_audit(subjects, records, static, physiology)
     if duplicate_audit["cross_subject_duplicate_count"]:
         raise ValueError("CROSS_SUBJECT_EXACT_FEATURE_DUPLICATE")

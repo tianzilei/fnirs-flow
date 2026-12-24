@@ -66,7 +66,10 @@ def validate_flow(flow_dict: dict, scenario_id: str | None = None) -> Validation
     report.errors.extend(legacy_errors)
     for atom in flow.flow_atoms:
         try:
-            resolve_builtin_parameters(resolve_operation(atom.operation, atom.config, atom.atom_type), atom.config)
+            resolve_builtin_parameters(
+                resolve_operation(atom.operation, atom.config, atom.atom_type), atom.config,
+                backend_id=atom.backend_binding.backend_id if atom.backend_binding else None,
+            )
         except ValueError as exc:
             report.errors.append(f"Atom {atom.id}: {exc}")
 

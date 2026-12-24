@@ -655,7 +655,13 @@ class TestOperationRegistry:
         registry = create_default_registry()
         assert registry.get("channel_distance_computation").handler_factory_for("cedalion") is not None
         assert registry.get("extinction_coefficients").handler_factory_for("cedalion") is not None
-        assert registry.get("head_model_construction").handler_factory_for("cedalion") is None
+        from fnirs_flow.adapters.cedalion_bindings import VERIFIED_CEDALION_METHOD_ATOMS
+        from fnirs_flow.registry.atom_templates import ALL_METHOD_ATOM_TEMPLATES
+
+        for template in ALL_METHOD_ATOM_TEMPLATES:
+            if template.metadata.get("source_atom_id") in VERIFIED_CEDALION_METHOD_ATOMS:
+                spec = registry.get(template.operation)
+                assert spec.handler_factory_for("cedalion") is not None, template.template_id
 
     def test_shared_operations_register_explicit_template_contract_variants(self):
         from fnirs_flow.execution.operations import create_default_registry

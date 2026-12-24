@@ -1,6 +1,6 @@
 # Documentation Index
 
-> Last updated: 2026-12-13
+> Last updated: 2026-12-25
 
 This page indexes the public documentation shipped with the release tree.
 Private research notes, literature worktables, generated outputs, caches, and
@@ -15,8 +15,10 @@ platform metadata are excluded from the public release.
 | [Public release](../PUBLIC_RELEASE.md) and [manifest](../PUBLIC_RELEASE_MANIFEST.json) | Release scope and file hashes |
 | [Public sync specification](../PUBLIC_SYNC_SPEC.md) | Whitelist and publication checks |
 | [Public API and CLI](specs/fnirs_flow_public_api.md) | HTTP contracts, CLI examples, evidence lineage, and MNE AR(1) |
+| [Native recordings and Hb timing](specs/native_recordings_and_hb.md) | MATLAB and NIRx input, QC exclusions, exploratory candidates and nested models |
 | [Task GLM acceptance](specs/mvp_task_glm_acceptance_checklist.md) | Scientific checks, guided and expert WebUI usability, and verified export |
 | [MethodAtom parameters](specs/method_atom_parameter_ui_contract.md) | Registry metadata and WebUI controls |
+| [Literature-based ROI decoding](specs/nimare_roi.md) | Import local studysets, annotate text and compare ROI hits with background studies |
 | [Research MethodAtoms](specs/research_atoms.md) | Higher-order networks, DOT imaging, reference maps and experimental models |
 | [Package contents](specs/package_profile_spec.md) | Export, inspection, relinking, and rerun |
 | [Vendor-processed Hb](specs/vendor_processed_hb_analysis.md) | Frozen inputs, first-level models, and derivatives |
@@ -35,6 +37,8 @@ platform metadata are excluded from the public release.
 - Saved methods reports with execution settings, references and TXT download
 - Research MethodAtoms for network analysis and optical imaging
 - MNE first-level OLS and opt-in Prais–Winsten AR(1)
+- MATLAB and NIRx input, Kernel Flow Moments, paired channel QC and Hb timing
+- Standalone matrix analyses, nested random intercepts and optional NiMARE decoding
 - Verified evidence lineage with offset pagination
 - Optical acquisition, SNIRF export, geometry, spatial registration, and anatomical labeling
 - Homer3 and AnalyzIR import/export adapters
@@ -62,8 +66,8 @@ The public repository does not ship hosted CI/CD workflows. Maintainers run
 the local commands below before publishing release artifacts.
 
 The [v1.3.3 release notes](https://github.com/tianzilei/fnirs-flow/releases/tag/v1.3.3)
-record the checks, test counts and skips for this release. See the
-[changelog](../CHANGELOG.md) for migration instructions.
+cover the tagged version. See the [unreleased changes](../CHANGELOG.md#unreleased)
+for the current source tree and guidance on rerunning older analyses.
 
 Reproduce the validation from a source checkout with the development extras
 installed. The available optional backends and reference data determine skips.
@@ -78,7 +82,7 @@ npm --prefix webui run test:unit
 npm --prefix webui run build
 npm --prefix webui exec -- playwright install chromium firefox webkit
 npm --prefix webui run test:e2e
-python tools/release/check_release_version.py --tag v1.3.3
+python tools/release/check_release_version.py
 python -m build
 python tools/release/check_package_contents.py
 ```

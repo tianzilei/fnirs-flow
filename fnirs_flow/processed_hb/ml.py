@@ -15,6 +15,8 @@ from typing import Any
 
 import numpy as np
 
+from fnirs_flow.analysis.group_identity import checked_groups
+
 
 @dataclass(frozen=True)
 class FoldRecord:
@@ -26,15 +28,6 @@ class FoldRecord:
     selected_alpha: float
     transform: dict[str, Any]
     beta: np.ndarray
-
-
-def _groups(values: Sequence[Any] | np.ndarray) -> np.ndarray:
-    g = np.asarray(values)
-    if g.ndim != 1:
-        raise ValueError("groups must be one-dimensional")
-    if len(np.unique(g)) < 2:
-        raise ValueError("at least two subject groups are required")
-    return g.astype(str)
 
 
 def _setting_for_group(value: Any, group: str) -> Any:
@@ -193,8 +186,7 @@ def _ridge_fit(X: np.ndarray, Y: np.ndarray, alpha: float) -> np.ndarray:
     for j in range(Y.shape[1]):
         valid = np.isfinite(Y[:, j])
         if not np.any(valid):
-            out.append(np.zeros(X.shape[1]))
-            continue
+            raise ValueError(f"No finite training labels for target {j}")
         xx = X[valid]
         yy = Y[valid, j]
         penalty = float(alpha) * np.eye(X.shape[1])
@@ -240,10 +232,15 @@ def nested_grouped_regression(
         raise ValueError("X/y dimensions are incompatible")
     if y.ndim == 1:
         y = y[:, None]
-    g = _groups(groups)
+    g = checked_groups(groups, len(y)).astype(str)
+    if len(np.unique(g)) < 2:
+        raise ValueError("at least two subject groups are required")
+    if not len(alphas) or not np.all(np.isfinite(alphas)) or np.any(np.asarray(alphas) < 0):
+        raise ValueError("alphas must contain finite non-negative values")
     mask = np.ones_like(y, dtype=bool) if target_mask is None else np.asarray(target_mask, dtype=bool)
     if mask.shape != y.shape:
         raise ValueError("target_mask shape must match y")
+    mask = mask & np.isfinite(y)
     pred = np.full_like(y, np.nan, dtype=float)
     folds = []
     unique = np.unique(g)
@@ -251,6 +248,8 @@ def nested_grouped_regression(
     for held in unique:
         test = np.flatnonzero(g == held)
         train = np.flatnonzero(g != held)
+        if not mask[train].any(axis=0).all():
+            raise ValueError(f"No finite training labels for one or more targets when holding out {held}")
         train_groups = np.unique(g[train])
         k = min(int(inner_folds), len(train_groups))
         if k < 2:
@@ -262,6 +261,11 @@ def nested_grouped_regression(
             fold_groups = fold_group_order[np.arange(len(fold_group_order)) % k == j]
             val = np.flatnonzero(np.isin(g, fold_groups))
             tr = np.flatnonzero((g != held) & ~np.isin(g, fold_groups))
+            if not mask[tr].any(axis=0).all():
+                raise ValueError(f"No finite training labels in inner fold {j} when holding out {held}")
+            if not mask[val].any():
+                # An unlabelled validation fold cannot contribute an MAE.
+                continue
             val_group = ",".join(map(str, fold_groups))
             if transform_observer is not None:
                 transform_observer("inner", tr.copy(), val.copy())
@@ -285,7 +289,9 @@ def nested_grouped_regression(
                 )
                 pv = _matrix_product(np.column_stack([np.ones(len(Xv)), Xv]), beta)
                 valid = mask[val]
-                mae = float(np.mean(np.abs(pv[valid] - y[val][valid]))) if np.any(valid) else float("inf")
+                mae = float(np.mean(np.abs(pv[valid] - y[val][valid])))
+                if not np.isfinite(mae):
+                    raise ValueError("Non-finite inner validation error")
                 fold_scores[str(alpha_value)] = mae
                 alpha_errors[alpha_value].append(mae)
                 if mae < float(best["mae"]):
@@ -306,6 +312,8 @@ def nested_grouped_regression(
             for alpha_value, values in alpha_errors.items()
         }
         alpha = min(aggregate_alpha_mae, key=lambda value: (aggregate_alpha_mae[value], value))
+        if not np.isfinite(aggregate_alpha_mae[alpha]):
+            raise ValueError("No finite inner validation score")
         if transform_observer is not None:
             transform_observer("outer", train.copy(), test.copy())
         Xt, Xv, params = _fit_transform(
@@ -386,14 +394,20 @@ def validate_information_boundary(
     prediction_time: float | None = None,
 ) -> None:
     """Reject target, future, canary and identity-proxy features by schema."""
-    names = []
+    if prediction_time is not None and not np.isfinite(float(prediction_time)):
+        raise ValueError("prediction_time must be finite")
+    names = set()
     bad = set()
     forbidden_names = set(map(str, forbidden)) | set(map(str, future_columns))
     for item in feature_columns:
-        spec = dict(item) if isinstance(item, Mapping) else {"name": str(item)}
-        name = str(spec.get("name", ""))
-        names.append(name)
-        kind = str(spec.get("kind", "feature")).casefold()
+        if not isinstance(item, (str, Mapping)):
+            raise ValueError("Feature columns require names or named specifications")
+        spec = dict(item) if isinstance(item, Mapping) else {"name": item}
+        name = spec.get("name")
+        if not isinstance(name, str) or not name.strip() or name != name.strip() or name in names:
+            raise ValueError("Feature names must be non-empty, unique and unpadded")
+        names.add(name)
+        kind = str(spec.get("kind", "feature")).strip().casefold()
         available_at = spec.get("available_at")
         lowered = name.casefold()
         if name in forbidden_names or kind in {"target", "future", "canary", "id", "path", "date"}:
@@ -402,17 +416,17 @@ def validate_information_boundary(
             bad.add(name)
         if task.casefold() == "m3" and (kind == "vas" or "vas" in lowered):
             bad.add(name)
-        if prediction_time is not None and available_at is not None and float(available_at) > prediction_time:
-            bad.add(name)
-        raw_step = spec.get("relative_step", 0)
-        if raw_step is not None:
+        for field, raw, limit in (
+            ("available_at", available_at, prediction_time),
+            ("relative_step", spec.get("relative_step"), 0.0),
+        ):
+            if raw is None:
+                continue
             try:
-                is_future_step = float(raw_step) > 0
-            except (TypeError, ValueError) as exc:
-                raise ValueError(f"invalid relative_step for feature {name!r}") from exc
-            if is_future_step:
+                value = float(raw)
+            except (ValueError, TypeError) as exc:
+                raise ValueError(f"invalid {field} for feature {name!r}") from exc
+            if not np.isfinite(value) or (limit is not None and value > float(limit)):
                 bad.add(name)
-    cols = set(names)
-    bad.update(cols & forbidden_names)
     if bad:
         raise ValueError(f"information boundary violation: {sorted(bad)}")

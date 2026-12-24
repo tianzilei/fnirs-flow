@@ -30,7 +30,9 @@ def _signal(schema: str, path: str | None) -> Any:
     if schema not in {"RawData", "OpticalDensityData", "HaemoglobinData"}:
         raise ValueError(f"Standalone input {schema} requires an upstream Flow. Test this Atom in a Flow.")
     if path:
-        raw = mne.io.read_raw_snirf(path, preload=True, verbose=False)
+        from fnirs_flow.adapters.mne_nirs_io import read_raw_snirf
+
+        raw = read_raw_snirf(path, preload=True, verbose=False)
         kinds = set(raw.get_channel_types())
         if schema == "RawData" or (schema == "HaemoglobinData" and kinds & {"hbo", "hbr"}):
             return raw

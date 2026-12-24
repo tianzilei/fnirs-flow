@@ -178,7 +178,7 @@ export function AppShell() {
       <aside className="app-rail">
         <div className="rail-heading">
           <button className="brand-mark" onClick={() => handleNavClick('projects')} title="Projects" aria-label="Projects">
-            <FlaskConical size={20} aria-hidden="true" />
+            <img src="/fnirs-flow.svg" width={36} height={36} alt="" />
           </button>
           <span className="rail-name">fnirs-flow</span>
           <button

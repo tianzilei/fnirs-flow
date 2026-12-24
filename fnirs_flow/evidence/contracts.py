@@ -346,6 +346,7 @@ class EvidenceQAReport(EvidenceContract):
 
 
 class MigrationRowStatus(StringEnum):
+    RETIRED = "retired"
     IMPORTED = "imported"
     DUPLICATE = "duplicate"
     QUARANTINED = "quarantined"

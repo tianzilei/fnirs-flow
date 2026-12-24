@@ -288,7 +288,25 @@ def native_hb(signal: OpticalSignal) -> OpticalSignal:
     return replace(signal, data=hb, stage="native_hb", unit="mM cm", metadata=meta)
 
 
-def to_mne(signal: OpticalSignal, geometry=None):
+def optode_labels(signal: OpticalSignal, geometry=None) -> tuple[list[str], list[str]]:
+    """Use the full numeric probe table where available, even for inactive optodes."""
+    import re
+
+    def labels(role, prefix):
+        used = {c[role] for c in signal.channels}
+        candidates = used | {name for name in (geometry or {}).get("optodes", {})
+                             if re.fullmatch(prefix + r"[0-9]+", name)}
+        if all(re.fullmatch(prefix + r"[0-9]+", name) for name in candidates):
+            ordered = sorted(candidates, key=lambda name: int(name[1:]))
+            if all(int(name[1:]) == i for i, name in enumerate(ordered, 1)):
+                return ordered
+            raise ValueError("OPTICAL_PROBE_INDEX: provide a complete numbered probe table, including unused optodes")
+        return sorted(used)
+
+    return labels("source_id", "S"), labels("detector_id", "D")
+
+
+def to_mne(signal: OpticalSignal, geometry=None, *, track_acquisition=True):
     import mne
     from mne._fiff.constants import FIFF
 
@@ -299,8 +317,7 @@ def to_mne(signal: OpticalSignal, geometry=None):
         raise ValueError("MNE_NONUNIFORM_TIME: explicit regularization is required")
     if not np.isfinite(signal.data).all() or (signal.stage != "optical_density" and np.any(signal.data <= 0)):
         raise ValueError("MNE_INTENSITY_INVALID: select or explicitly repair invalid pairs upstream")
-    sources = sorted({c["source_id"] for c in signal.channels})
-    detectors = sorted({c["detector_id"] for c in signal.channels})
+    sources, detectors = optode_labels(signal, geometry)
     names = [
         f"S{sources.index(c['source_id']) + 1}_D{detectors.index(c['detector_id']) + 1} {w:g}"
         for c in signal.channels
@@ -331,12 +348,14 @@ def to_mne(signal: OpticalSignal, geometry=None):
         annotations = mne.Annotations(
             onset=[event["onset"] - signal.time[0] for event in events],
             duration=[event["duration"] for event in events],
-            description=[f"protocol_type_{event['protocol_type']}" for event in events],
+            description=[event.get("trial_type", f"protocol_type_{event['protocol_type']}") for event in events],
         )
         # A protocol can extend past the recording. Keep the full protocol in
         # provenance and annotate only its intersection with recorded data.
         annotations.crop(0, raw.times[-1] + 1 / raw.info["sfreq"], emit_warning=False)
         raw.set_annotations(annotations)
+    if not track_acquisition:
+        return raw
     raw._fnirs_flow_acquisition = {
         "mapping": mapping,
         "metadata": deepcopy(signal.metadata),

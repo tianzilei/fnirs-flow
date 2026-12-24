@@ -138,6 +138,10 @@ def freeze_processed_hb_feature_artifacts(
         for p in root.rglob("*")
         if p.is_file() and not (p.name.startswith("feature_freeze_manifest") and p.suffix == ".json")
     )
+    required = ("channel_window_features.csv.gz", "channel_window_qc.csv.gz")
+    missing = [name for name in required if root / name not in files or not (root / name).stat().st_size]
+    if missing:
+        raise ValueError(f"Missing or empty feature freeze artifacts: {', '.join(missing)}")
     hashes = {p.relative_to(root).as_posix(): sha256_file(p) for p in files}
 
     def digest(path):

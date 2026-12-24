@@ -1,5 +1,40 @@
 # Changelog
 
+## Unreleased
+
+### Recordings and analysis
+
+- Discover MATLAB and NIRx recordings, including Aurora headers. Keep event
+  tables scoped to their recordings and use point events for unknown
+  durations. A malformed MATLAB input no longer interrupts the whole batch.
+- Read Kernel Flow Moments exports, summarize quality by channel distance
+  and apply paired channel exclusions to first-level models.
+- Save separate exploratory Hb timing results for each node. Fit nested
+  random intercepts, run standalone matrix analyses and use the optional
+  NiMARE extra to compare ROI terms with a reference set.
+- Record the effective HRF model and preserve user revisions when refreshing
+  reviewed MethodAtom evidence.
+
+### Compatibility and validation
+
+- Compute MNE OLS coefficients and standard errors from one scaled design SVD.
+  Recheck earlier coefficient t statistics for ill-conditioned designs or
+  nuisance regressors in different units. Exact fits retain their coefficients.
+- Keep negative event onsets outside the first sample and clip crossing blocks
+  to their observed duration. Record companion files, options and output hashes
+  when staging MATLAB recordings.
+- Include the native recording and ROI decoding guides and standalone timing
+  evaluation in the public distribution. Refresh the bundled WebUI dependencies.
+
+Recheck earlier analyses that combined several recordings in one folder.
+Rerun affected models to regenerate results. Keep inferred timings separate
+from measured triggers. Only moment order zero supports optical density.
+
+The [validation commands](docs/README.md#validation-baseline) exercise the
+public source tree. The recording tests include synthetic multi-block SNIRF
+with shuffled moments and missing SCI values in paired channel summaries.
+Optional backends and reference recordings require separate setup.
+
 ## [1.3.3] - 2026-12-13
 
 ### Analysis and export

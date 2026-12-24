@@ -40,7 +40,12 @@ class TestDraftGenerator:
     def test_required_atoms_connect_only_compatible_ports(self):
         flow = generate_draft_flow("task")
         nodes = {node["id"]: node for node in flow["flow_atoms"]}
-        assert len(nodes["n_first_level_glm"]["evidence_refs"]) == 23
+        from fnirs_flow.registry.atom_templates import create_method_atom_library
+
+        direct = create_method_atom_library().get("atom_first_level_glm")
+        refs = set(nodes["n_first_level_glm"]["evidence_refs"])
+        assert refs == set(direct.evidence_refs)
+        assert refs.isdisjoint(direct.metadata["background_refs"])
         assert {
             edge["target_handle"]
             for edge in flow["edges"] if edge["target"] == "n_first_level_glm"

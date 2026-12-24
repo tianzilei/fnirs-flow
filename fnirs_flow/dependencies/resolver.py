@@ -33,6 +33,7 @@ from fnirs_flow.execution.dag_payload import execution_atoms
 from fnirs_flow.registry.dependency_profiles import (
     DependencyProfileRegistry,
     get_profile_registry,
+    research_profile,
 )
 from fnirs_flow.settings import Settings
 
@@ -82,6 +83,11 @@ class DependencyResolver:
             atom_id = atom.get("atom_id", "")
             backend_id = atom.get("backend_id")
             declared_profile = atom.get("dependency_profile_id")
+            if backend_id in (None, "mne_nirs"):
+                # Saved DAGs from before the per-operation profiles have no dependency ID.
+                declared_profile = research_profile(
+                    atom.get("operation", ""), atom.get("parameters") or {},
+                ) or declared_profile
 
             if not backend_id and not declared_profile:
                 continue

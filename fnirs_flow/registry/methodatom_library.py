@@ -13,6 +13,7 @@ from fnirs_flow.flow import research_parameters
 from fnirs_flow.flow.atoms import AtomPort, BackendBinding, MethodAtomCategory, MethodAtomOrigin
 from fnirs_flow.flow.data_export_contract import EXPORT_TYPES
 from fnirs_flow.flow.operation_parameters import REQUIRED_ATOM_PARAMETERS
+from fnirs_flow.infrastructure.evidence_review import review_issue
 from fnirs_flow.registry.node_library import MethodAtomTemplate
 
 PACKAGE_LIBRARY_DIR = Path(__file__).resolve().parent / "methodatom_lib"
@@ -79,19 +80,36 @@ def _evidence_refs(row: dict[str, str]) -> list[str]:
     return [ref] if ref else []
 
 
-def _load_evidence_link_refs(csv_path: str | Path) -> dict[str, list[str]]:
+def _load_evidence_link_refs(csv_path: str | Path) -> tuple[dict, dict, dict]:
+    """Keep withheld links auditable without citing them in a Flow or a report."""
     path = Path(csv_path)
+    confirmed: dict[str, list[str]] = {}
+    background: dict[str, list[str]] = {}
+    excluded: dict[str, list[str]] = {}
     if not path.exists():
-        return {}
-    refs_by_atom: dict[str, list[str]] = {}
-    with path.open(newline="", encoding="utf-8") as f:
-        for row in csv.DictReader(f):
-            target_id = row.get("target_object_id", "").strip()
-            evidence_ref = row.get("evidence_ref", "").strip()
-            if not target_id or not evidence_ref:
+        return confirmed, background, excluded
+    sources = {}
+    source_path = path.with_name("sources.csv")
+    if source_path.is_file():
+        with source_path.open(newline="", encoding="utf-8-sig") as handle:
+            sources = {row["source_id"]: row for row in csv.DictReader(handle)}
+    with path.open(newline="", encoding="utf-8-sig") as handle:
+        for row in csv.DictReader(handle):
+            kind = row.get("target_object_type", "").strip()
+            target = row.get("target_object_id", "").strip()
+            ref = row.get("evidence_ref", "").strip()
+            if not target or not ref or kind not in {"method_atom", "background_only"}:
                 continue
-            refs_by_atom.setdefault(target_id, []).append(evidence_ref)
-    return refs_by_atom
+            if kind == "background_only":
+                bucket = background
+            elif review_issue(row, sources.get(row.get("source_id", ""))):
+                bucket = excluded
+            else:
+                bucket = confirmed
+            values = bucket.setdefault(target, [])
+            if ref not in values:
+                values.append(ref)
+    return confirmed, background, excluded
 
 
 def _count_csv_rows(path: Path) -> int:
@@ -108,8 +126,10 @@ def method_atom_library_state(
     """Return simple path, row-count, size, and timestamp metadata."""
     atoms_path = Path(method_atoms_path)
     links_path = Path(evidence_links_path)
+    sources_path = links_path.with_name("sources.csv")
     return {
         "method_atoms_csv": str(atoms_path),
+        "sources_modified": sources_path.stat().st_mtime_ns if sources_path.exists() else 0,
         "atom_evidence_links_csv": str(links_path),
         "method_atoms_rows": _count_csv_rows(atoms_path),
         "atom_evidence_links_rows": _count_csv_rows(links_path),
@@ -218,7 +238,7 @@ def load_literature_method_atom_templates(
     if not path.exists():
         return []
 
-    evidence_refs_by_atom = _load_evidence_link_refs(evidence_links_path)
+    evidence_refs_by_atom, background_refs, excluded_refs = _load_evidence_link_refs(evidence_links_path)
     templates: list[MethodAtomTemplate] = []
     seen_ids: set[str] = set()
     with path.open(newline="", encoding="utf-8") as f:
@@ -280,6 +300,14 @@ def load_literature_method_atom_templates(
                 tags.append("research")
                 if operation in {"montage_harmonization", "mtrenirs_embedding", "causal_morph", "direct_lingam"}:
                     tags.append("experimental")
+            if operation == "stratified_channel_qc_audit":
+                default_config["missing_for_execution"] = "Connect ChannelQC and ProbeGeometry and specify thresholds."
+                specs.update({
+                    "short_channel_max_mm": {"type": "number", "control": "number",
+                                             "description": "Short channels are at or below this distance in mm."},
+                    "sci_threshold": {"type": "number", "control": "number", "minimum": 0, "maximum": 1,
+                                      "description": "Minimum SCI required at every wavelength."},
+                })
             if operation == "graph_theory_metrics":
                 default_config.setdefault("threshold", 0.0)
                 specs["threshold"] = {"type": "number", "control": "number", "minimum": 0,
@@ -309,8 +337,8 @@ def load_literature_method_atom_templates(
                     default_config=default_config,
                     parameter_options={"artifact_type": list(EXPORT_TYPES)} if operation == "data_export" else options,
                     parameter_specs={
-                        **specs,
                         **{name: {"type": "number", "control": "number"} for name in required_params},
+                        **specs,
                         **{
                             name: {"type": "text", "control": "path"}
                             for name in ("dcm_model_path", "position_path", "green_function_path")
@@ -319,11 +347,18 @@ def load_literature_method_atom_templates(
                     },
                     metadata={
                         "evidence_conditions": {key: value for key, value in evidence_conditions.items() if value},
+                        **({"excluded_evidence_refs": excluded_refs[atom_id]} if atom_id in excluded_refs else {}),
+                        **({"background_refs": background_refs[atom_id]} if atom_id in background_refs else {}),
                     },
                     ports=_ports(row),
                     origin=MethodAtomOrigin.EVIDENCE_DERIVED,
-                    evidence_refs=evidence_refs_by_atom.get(atom_id) or _evidence_refs(row),
-                    reference=row.get("evidence_refs", "").strip(),
+                    evidence_refs=evidence_refs_by_atom.get(
+                        atom_id, [] if atom_id in background_refs or atom_id in excluded_refs else _evidence_refs(row)
+                    ),
+                    reference=(
+                        "; ".join(evidence_refs_by_atom.get(atom_id, []))
+                        if atom_id in excluded_refs else row.get("evidence_refs", "").strip()
+                    ),
                     implementation_module=(
                         "fnirs_flow.execution.acquisition_handlers" if composite_registration else None
                     ),

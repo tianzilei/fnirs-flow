@@ -6,9 +6,12 @@ import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
+
+if TYPE_CHECKING:
+    import xarray as xr
 
 from fnirs_flow.adapters.cedalion_capabilities import detect_cedalion
 from fnirs_flow.adapters.cedalion_steps import (
@@ -393,7 +396,7 @@ class CedalionAdapter:
     def spoc_decomposition(
         self, fnirs_data: Any, target_signal: Any, n_components: int = 5, method: str = "spoc", **kwargs
     ) -> Any:
-        """Perform SpOC (Spatial Patterns of Covariance) decomposition."""
+        """Perform SPoC (Source Power Comodulation) decomposition."""
         return spoc_decomposition(fnirs_data, target_signal, n_components, method, **kwargs)
 
     def ica_decomposition(self, fnirs_data: Any, method: str = "EBM", n_components: int | None = None, **kwargs) -> Any:
@@ -464,7 +467,7 @@ class CedalionAdapter:
         return fit_glm(design_matrix, data, method, confidence_level, **kwargs)
 
     def photogrammetry_coregistration(
-        self, scan_file: str, head_model: Any, method: str = "colored_sticker", **kwargs
+        self, scan_file: str | Path | xr.DataArray, head_model: Any, method: str = "colored_sticker", **kwargs
     ) -> Any:
         """Perform photogrammetric optode co-registration."""
         return photogrammetry_coregistration(scan_file, head_model, method, **kwargs)

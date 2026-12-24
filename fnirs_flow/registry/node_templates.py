@@ -9,10 +9,12 @@ from typing import Any
 from fnirs_flow.flow.atoms import AtomPort as AtomPort
 from fnirs_flow.flow.atoms import BackendBinding as BackendBinding
 from fnirs_flow.flow.atoms import MethodAtomCategory as MethodAtomCategory
+from fnirs_flow.flow.model_parameters import supported_options
 from fnirs_flow.flow.operation_parameters import SHORT_CHANNEL_METHODS as SHORT_CHANNEL_METHODS
 from fnirs_flow.flow.operation_parameters import SHORT_CHANNEL_THRESHOLD_M as SHORT_CHANNEL_THRESHOLD_M
 from fnirs_flow.flow.operation_parameters import TASK_HRF_MODELS as TASK_HRF_MODELS
 from fnirs_flow.registry.acquisition_templates import ACQUISITION_TEMPLATES
+from fnirs_flow.registry.meta_templates import META_TEMPLATES
 from fnirs_flow.registry.node_library import MethodAtomTemplate
 from fnirs_flow.registry.node_library import discover_method_atom_templates as discover_method_atom_templates
 
@@ -61,8 +63,14 @@ def attach_common_parameter_options(templates: list[MethodAtomTemplate]) -> None
     for template in templates:
         options = dict(template.parameter_options)
         specs = dict(template.parameter_specs)
+        supported = supported_options(
+            template.operation or template.atom_type,
+            template.backend_binding.backend_id if template.backend_binding else None,
+        )
         for name in template.default_config:
-            if name in COMMON_PARAMETER_OPTIONS:
+            if name in supported:
+                options[name] = list(supported[name])
+            elif name in COMMON_PARAMETER_OPTIONS:
                 options.setdefault(name, COMMON_PARAMETER_OPTIONS[name])
             spec = {
                 **infer_common_parameter_spec(name, template.default_config[name]),
@@ -103,6 +111,7 @@ globals().update(_named_templates)
 ALL_NODE_TEMPLATES = [
     *discover_method_atom_templates(_named_templates),
     *ACQUISITION_TEMPLATES,
+    *META_TEMPLATES,
     *PROCESSED_HB_V130_TEMPLATES,
 ]
 attach_common_parameter_options(ALL_NODE_TEMPLATES)

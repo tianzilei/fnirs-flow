@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from fnirs_flow.flow.meta_parameters import META_OPERATIONS, validate_meta_config
 from fnirs_flow.flow.models import FlowGraph
 from fnirs_flow.flow.port_schemas import schema_accepts
-from fnirs_flow.flow.research_parameters import observation_source, validate_research_config
+from fnirs_flow.flow.research_parameters import validate_research_config
 from fnirs_flow.validation.adapters import matching_adapters
 from fnirs_flow.validation.models import RiskItem
-from fnirs_flow.validation.order import validate_order_and_empty_policy
+from fnirs_flow.validation.order import has_external_input, validate_order_and_empty_policy
 
 
 def validate_atom_slot_contracts(flow: FlowGraph) -> list[RiskItem]:
@@ -131,11 +132,24 @@ def validate_graph(flow: FlowGraph) -> tuple[list[str], list[str], list[RiskItem
         connected_targets = {e.target_handle for e in flow.edges if e.target == node.id}
         source = next((e.source for e in flow.edges if e.target == node.id and e.target_handle == "input_data"), None)
         try:
+            operation = node.operation or node.atom_type
+            if operation in META_OPERATIONS:
+                validate_meta_config(operation, node.config, connected_targets)
+                for edge in flow.edges:
+                    if edge.target != node.id or edge.target_handle != "features":
+                        continue
+                    upstream = node_map.get(edge.source)
+                    if not upstream:
+                        continue
+                    if upstream.operation == "studyset_import" and not upstream.config.get("feature_group"):
+                        raise ValueError("Set feature_group before using native studyset features.")
+                    if upstream.operation == "text_term_annotation" and upstream.config.get("text_path"):
+                        raise ValueError("Use studyset texts for decoding instead of a standalone text_path.")
             validate_research_config(node, connected_targets, node_map.get(source) if source else None)
         except ValueError as exc:
             errors.append(f"Atom '{node.id}' {exc}")
         for port in required_in:
-            if port.name == "input_data" and observation_source(node):
+            if has_external_input(node, port.name):
                 continue
             if port.name not in connected_targets:
                 warnings.append(f"Atom '{node.id}' required input port '{port.name}' is not connected")

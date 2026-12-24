@@ -2337,3 +2337,33 @@ class TestAIDraftWorkflow:
 
         resp = client.post(f"/api/projects/{pid}/ai/validate-draft")
         assert resp.status_code == 404
+
+
+def test_raw_api_resolves_native_recordings_only_inside_bound_dataset(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from fnirs_flow.api.routers import discovery
+
+    root = tmp_path / "native-data"
+    root.mkdir()
+    for name in ("a.nirs", "b.hdr", "b.wl1", "b.wl2", "incomplete.hdr", "notes.txt"):
+        (root / name).touch()
+    client = TestClient(app)
+    project = client.post("/api/projects", json={"name": "Native recordings", "data_root": str(root)}).json()
+    scope = f"/api/projects/{project['id']}"
+    assert client.post(f"{scope}/discover-data", params={"dataset_id": "project-local-data"}).status_code == 200
+    assert client.get(f"{scope}/raw-recordings").json() == ["a.nirs", "b.hdr"]
+    resolved = []
+
+    def timeline(path, *args):
+        resolved.append(path)
+        raise ValueError("synthetic recording")
+
+    monkeypatch.setattr(discovery, "read_recording_timeline", timeline)
+    route = f"{scope}/raw-recordings/timeline"
+    for name in ("a.nirs", "b.hdr"):
+        assert client.get(route, params={"recording": name}).status_code == 422
+    assert resolved == [root.resolve() / "a.nirs", root.resolve() / "b.hdr"]
+    for invalid in ("../a.nirs", "incomplete.hdr", "notes.txt", str(root / "a.nirs")):
+        assert client.get(route, params={"recording": invalid}).status_code == 404
+    assert len(resolved) == 2

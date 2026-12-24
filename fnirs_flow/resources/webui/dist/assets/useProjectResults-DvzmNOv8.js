@@ -1,1 +1,0 @@
-import{$t as e,Z as t,tn as n}from"./jsx-runtime-CkElArGI.js";import{t as r}from"./index-B52krKrL.js";var i=n(e(),1);function a(e,n,a,o){return r((0,i.useMemo)(()=>!e||!n?null:r=>t(e,n,r,o),[e,n,a,o]))}function o(e,...t){return(e?.files??[]).filter(e=>t.some(t=>e.path.endsWith(t))).flatMap(e=>Array.isArray(e.data)?e.data:[])}export{a as n,o as t};

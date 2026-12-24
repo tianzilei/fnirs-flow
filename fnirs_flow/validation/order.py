@@ -59,6 +59,14 @@ def _is_empty_marker(atom: FlowAtom) -> bool:
     )
 
 
+def has_external_input(atom: FlowAtom, port: str) -> bool:
+    # The run resolver supplies a recording to the reader for each selected
+    # manifest row. It rejects missing recordings before any node executes.
+    if port == "file_path" and canonical_operation(atom.operation or atom.atom_type) == "read_run":
+        return True
+    return port == "input_data" and observation_source(atom)
+
+
 def validate_empty_link_policy(flow: FlowGraph) -> list[RiskItem]:
     """Flag flows that are structurally empty or leave required inputs floating."""
     risks: list[RiskItem] = []
@@ -105,7 +113,7 @@ def validate_empty_link_policy(flow: FlowGraph) -> list[RiskItem]:
         for port in atom.ports:
             if port.direction != "in" or not port.required:
                 continue
-            if port.name == "input_data" and observation_source(atom):
+            if has_external_input(atom, port.name):
                 continue
             if (atom.id, port.name) in connected_inputs:
                 continue

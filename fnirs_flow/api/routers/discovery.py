@@ -35,6 +35,7 @@ from fnirs_flow.application.flow_use_cases import load_example_flow
 from fnirs_flow.application.guided_task import has_guided_task
 from fnirs_flow.application.models import AtomTestRequest, AtomTestResult
 from fnirs_flow.application.task_events import read_task_event_coverage
+from fnirs_flow.data.native import NATIVE_ROLES
 from fnirs_flow.data.registry import DatasetRegistry
 from fnirs_flow.execution.recording_clusters import RecordingChannelClusters, cluster_recording_channels
 from fnirs_flow.execution.recording_timeline import (
@@ -273,6 +274,9 @@ async def get_data_workspace_endpoint(project_id: str) -> Any:
     return result
 
 
+_RAW_SUFFIXES = {".snirf", *NATIVE_ROLES}
+
+
 def _raw_recording_sources(project_id: str) -> dict[str, ProjectURI]:
     store = _store()
     if store.get(project_id) is None:
@@ -284,7 +288,7 @@ def _raw_recording_sources(project_id: str) -> dict[str, ProjectURI]:
     recordings = {}
     for run in manifest.get("subject_session_runs", []):
         path = run.get("relative_path") or run.get("path") or ""
-        if not path.lower().endswith(".snirf"):
+        if Path(path).suffix.lower() not in _RAW_SUFFIXES:
             continue
         try:
             uri = create_external_data_uri(dataset_id, path)
@@ -302,14 +306,14 @@ async def list_raw_recordings_endpoint(project_id: str) -> list[str]:
 def _raw_recording_source(project_id: str, recording: str) -> tuple[ProjectURI, Path]:
     uri = _raw_recording_sources(project_id).get(recording)
     if uri is None or uri.dataset_id is None:
-        raise HTTPException(status_code=404, detail="Select a SNIRF recording from this project's discovered dataset.")
+        raise HTTPException(status_code=404, detail="Select a recording from this project's discovered dataset.")
     root = _store().get_dataset_binding(uri.dataset_id, project_id=project_id, legacy_fallback=False)
     if root is None:
         raise HTTPException(status_code=409, detail="Relink the project's data folder before reading raw signals.")
     root = resolve_authorized_data_root(str(root), current_settings())
     source = resolve_external_data_uri(uri, {uri.dataset_id: root})
-    if source is None or not source.is_file() or source.suffix.lower() != ".snirf":
-        raise HTTPException(status_code=404, detail="This SNIRF recording is unavailable in the linked data folder.")
+    if source is None or not source.is_file() or source.suffix.lower() not in _RAW_SUFFIXES:
+        raise HTTPException(status_code=404, detail="This recording is unavailable in the linked data folder.")
     return uri, source
 
 
@@ -347,7 +351,7 @@ async def raw_recording_timeline_endpoint(
     try:
         return await run_in_threadpool(read_recording_timeline, source, recording, channel, start_s, end_s, smoothing_s)
     except (ValueError, RuntimeError, ImportError, OSError) as exc:
-        raise HTTPException(status_code=422, detail=f"Could not read the SNIRF timeline. {exc}") from exc
+        raise HTTPException(status_code=422, detail=f"Could not read the recording timeline. {exc}") from exc
 
 
 @router.get("/api/projects/{project_id}/raw-recordings/clusters", response_model=RecordingChannelClusters)

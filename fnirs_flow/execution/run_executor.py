@@ -58,7 +58,9 @@ class RunExecutor:
 
         try:
             self.host._check_cancelled()
-            if not run_ctx.data_path or not Path(run_ctx.data_path).exists():
+            if run_ctx.source_file_role != "project_inputs" and (
+                not run_ctx.data_path or not Path(run_ctx.data_path).exists()
+            ):
                 run_result.status = "skipped"
                 run_result.skipped_steps = list(run_result.planned_steps)
                 run_result.completed_at = datetime.now(timezone.utc).isoformat()

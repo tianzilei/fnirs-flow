@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import re
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,6 +18,7 @@ from fnirs_flow.data.manifest import (
     SubjectSessionRun,
     write_data_manifest,
 )
+from fnirs_flow.data.native import NATIVE_ROLES, has_nirx_wavelengths, nirx_stem
 from fnirs_flow.data.participant_tables import read_participant_table, write_participant_table_artifacts
 from fnirs_flow.data.registry import DatasetEntry, DatasetRegistry
 from fnirs_flow.infrastructure.filesystem import is_visible_data_file, remove_macos_metadata_paths
@@ -158,6 +160,7 @@ def inspect_local_bids_nirs(
     subject_runs: list[SubjectSessionRun] = []
     metadata_tables: list[MetadataTableReference] = []
     run_sources: list[Path] = []
+    roles: dict[Path, str] = {}
     event_tables: defaultdict[Path, list[tuple[Path, dict[str, str]]]] = defaultdict(list)
 
     if local_root.exists():
@@ -166,19 +169,29 @@ def inspect_local_bids_nirs(
             role = "metadata"
             if f.suffix.lower() == ".snirf":
                 role = "raw_snirf"
+            elif f.suffix.lower() == ".nirs":
+                role = NATIVE_ROLES[".nirs"]
+            elif f.suffix.lower() == ".hdr" and has_nirx_wavelengths(f):
+                role = NATIVE_ROLES[".hdr"]
             elif f.suffix.lower() == ".omm":
                 role = "raw_omm"
             elif f.suffix.lower() in {".ext", ".pat", ".inf"}:
                 role = "vendor_sidecar"
             elif f.name.endswith("_events.tsv"):
                 role = "events"
-                event_tables[f.parent].append((f, _parse_bids_entities(f)))
+                # Only task-labelled BIDS tables can be inherited. A plain
+                # <stem>_events.tsv belongs exclusively to its sibling.
+                if re.fullmatch(r"(?:[a-zA-Z0-9]+-[a-zA-Z0-9+]+_)+events", f.stem):
+                    candidate = _parse_bids_entities(f)
+                    if "task" in candidate:
+                        event_tables[f.parent].append((f, candidate))
             elif f.name.endswith("_channels.tsv"):
                 role = "channels"
             elif f.name.endswith("_nirs.json"):
                 role = "nirs_sidecar"
 
-            if f.name.endswith("_nirs.snirf") or role == "raw_omm":
+            if f.name.endswith("_nirs.snirf") or role == "raw_omm" or role in NATIVE_ROLES.values():
+                roles[f] = role
                 run_sources.append(f)
 
             files.append(
@@ -218,13 +231,31 @@ def inspect_local_bids_nirs(
                 )
             )
 
+        native_stems = {f.with_suffix("") for f in run_sources if roles[f] == "raw_matlab_nirs"}
         for f in run_sources:
+            stem = nirx_stem(f) if roles[f] == "raw_nirx" else f.stem
+            if roles[f] == "raw_nirx" and f.with_name(stem) in native_stems:
+                continue
             rel_path = str(f.relative_to(local_root))
             entities = _parse_bids_entities(f)
-            events_path = _find_bids_events(f, entities, local_root, event_tables)
+            if roles[f] in NATIVE_ROLES.values():
+                # Match the exact sibling first. Never borrow events from another non-BIDS run.
+                sibling = f.with_name(f.stem + "_events.tsv")
+                if stem != f.stem and not sibling.is_file():
+                    sibling = f.with_name(stem + "_events.tsv")
+                if sibling.is_file() and sibling.resolve().is_relative_to(local_root):
+                    events_path = str(sibling.relative_to(local_root))
+                elif "sub" in entities and "task" in entities:
+                    events_path = _find_bids_events(f, entities, local_root, event_tables) or rel_path
+                else:
+                    events_path = rel_path
+                if not entities.get("sub") and not entities.get("run"):
+                    entities["run"] = hashlib.sha256(rel_path.encode()).hexdigest()[:12]
+            else:
+                events_path = _find_bids_events(f, entities, local_root, event_tables)
             subject_runs.append(
                 SubjectSessionRun(
-                    source_file_role="raw_omm" if f.suffix.lower() == ".omm" else "raw_snirf",
+                    source_file_role=roles[f],
                     subject=entities.get("sub", ""),
                     session=entities.get("ses", ""),
                     run=entities.get("run", ""),

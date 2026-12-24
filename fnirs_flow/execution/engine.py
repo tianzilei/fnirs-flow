@@ -175,8 +175,18 @@ def dry_run(
         "task": normalize_entity_labels("task", task_labels),
         "run": normalize_entity_labels("run", run_labels),
     }
-    if Path(data_manifest_path).exists():
-        manifest = json.loads(Path(data_manifest_path).read_text(encoding="utf-8"))
+    from fnirs_flow.execution.project_inputs import project_run
+
+    manifest = (json.loads(Path(data_manifest_path).read_text(encoding="utf-8"))
+                if Path(data_manifest_path).exists() else None)
+    if kind := project_run(dag, plan_dir, manifest):
+        if any(selection_filters.values()):
+            raise ValueError("Recording filters cannot select a standalone project run.")
+        runs.append(RunContext(
+            run_id=kind, source_file_role="project_inputs", status="planned",
+            planned_steps=run_scoped_steps, started_at=datetime.now(timezone.utc).isoformat(),
+        ))
+    elif manifest is not None:
         seen_run_ids: set[str] = set()
         for sr in manifest.get("subject_session_runs", []):
             if any(labels and sr.get(field) not in labels for field, labels in selection_filters.items()):

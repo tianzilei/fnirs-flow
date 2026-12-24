@@ -90,3 +90,36 @@ def test_packaged_migration_conserves_all_links(tmp_path: Path) -> None:
     assert report.conserved
     assert report.link_events_written == 0
     assert sum(report.status_counts.values()) == links
+
+
+def test_changed_import_appends_versions_and_respects_curated_revisions(tmp_path):
+    from fnirs_flow.evidence.contracts import EvidenceObjectType, EvidenceReasonCode, EvidenceRole
+    from fnirs_flow.evidence.store import EvidenceWrite
+
+    _library(tmp_path)
+    store = VersionedEvidenceStore(tmp_path / "store")
+    migrate_legacy_csv(tmp_path, store, dry_run=False)
+    existing = store.events_path.read_bytes()
+    sources = tmp_path / "sources.csv"
+    sources.write_text(sources.read_text().replace("Paper", "New title"))
+    links = tmp_path / "atom_evidence_links.csv"
+    rows = list(csv.DictReader(links.read_text().splitlines()))
+    rows[0].update(review_verdict="REJECTED", disposition="retired")
+    _write(links, list(rows[0]), rows)
+    migrate_legacy_csv(tmp_path, store)
+    assert store.events_path.read_bytes() == existing
+    changed = migrate_legacy_csv(tmp_path, store, dry_run=False)
+    assert changed.source_events_written == 1
+    assert store.events_path.read_bytes().startswith(existing)
+    revisions = [e for e in store.events() if e.object_id == "L1"]
+    assert [e.object_version for e in revisions] == [1, 2]
+    assert revisions[-1].payload["review_verdict"] == "REJECTED"
+    assert revisions[-1].payload["disposition"] == "retired"
+    store.append(EvidenceWrite(
+        object_type=EvidenceObjectType.LEGACY_EVIDENCE_LINK, object_id="L1", expected_version=2,
+        actor_role=EvidenceRole.CURATOR, actor_id="editor", reason_code=EvidenceReasonCode.CORRECTED,
+        payload={**revisions[-1].payload, "quote_or_summary": "curated"},
+    ))
+    repeat = migrate_legacy_csv(tmp_path, store, dry_run=False)
+    assert repeat.source_events_written == repeat.link_events_written == 0
+    assert store.events()[-1].payload["quote_or_summary"] == "curated"

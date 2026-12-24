@@ -203,14 +203,20 @@ def execute_task_preview(
                 record, raw, events = selected_guided_record(store, project_id, state.dataset_id, scope.record_id)
                 compiled = store.get_output_dir(project_id) / "compiled"
                 dag = first_level_dag(json.loads((compiled / "execution_dag.json").read_text(encoding="utf-8")))
+                from fnirs_flow.data.native import native_files
+
                 frozen_raw = Path(temp) / raw.name
                 frozen_events = Path(temp) / events.name
-                copyfile(raw, frozen_raw)
-                copyfile(events, frozen_events)
+                sources = native_files(raw)
+                copies = [(source, Path(temp) / source.relative_to(raw.parent)) for source in sources]
+                if events not in sources:
+                    copies.append((events, frozen_events))
+                for source, target in copies:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    copyfile(source, target)
                 if (
                     guided_input_seal(raw, events) != scope.input_seal
-                    or sha256_file(frozen_raw) != sha256_file(raw)
-                    or sha256_file(frozen_events) != sha256_file(events)
+                    or any(sha256_file(target) != sha256_file(source) for source, target in copies)
                 ):
                     raise ValueError("The recording changed while preparing the preview. Check and try again.")
         finally:

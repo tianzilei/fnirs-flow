@@ -168,3 +168,23 @@ def test_capability_detection_rejects_future_or_conflicting_versions(monkeypatch
     result = module.detect_cedalion()
     assert not result["compatible"]
     assert any("MNE" in limitation.upper() for limitation in result["limitations"])
+
+
+def test_manual_photogrammetry_accepts_digitized_points_and_rejects_unlabelled_mesh(tmp_path):
+    from types import SimpleNamespace
+
+    landmarks = cdc.build_labeled_points(
+        [[0., 70., 0.], [-70., 0., 0.], [70., 0., 0.], [0., 0., 80.]],
+        crs="head", units="mm", labels=["Nz", "LPA", "RPA", "Cz"], types=[cdc.PointType.LANDMARK] * 4,
+    )
+    head = SimpleNamespace(landmarks=landmarks, scalp=SimpleNamespace(snap=lambda points: points))
+    source = tmp_path / "points.txt"
+    source.write_text("Nz: 0 70 0\nLPA: -70 0 0\nRPA: 70 0 0\nCz: 0 0 80\nS1: 10 50 20\nD1: 20 50 20\n")
+    adapter = CedalionAdapter()
+    result = adapter.photogrammetry_coregistration(str(source), head, method="fiducial_manual")
+    optodes = result["optode_positions"]
+    assert list(optodes.label.values) == ["S1", "D1"]
+    np.testing.assert_allclose(optodes.pint.to("mm").pint.dequantify().values, [[10, 50, 20], [20, 50, 20]], atol=1e-4)
+    source.write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")
+    with pytest.raises(RuntimeError, match="digitized points"):
+        adapter.photogrammetry_coregistration(source, head, method="fiducial_manual")

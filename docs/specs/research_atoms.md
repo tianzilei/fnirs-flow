@@ -8,7 +8,11 @@ To keep a large matrix outside the Flow, save it under the project root. Replace
 
 The methods text records scalar settings and summaries of structured parameters. Keep the original configuration and input files for reproduction. In the inverse model, `lambda1` must be positive. Both regional penalties allow zero and `lambda2_scalp` is required whenever a column is marked as scalp. Sampling frequency and voxel volume must be positive.
 
-The evidence window is 12 December 2023 through 12 December 2026. The eight records supporting this release are dated 2026. Several primitives, including Pearson correlation, Tikhonov regularization and DirectLiNGAM, predate the window. The date refers to the motivating study. Supporting operations and project choices are identified below.
+A graph with configured root observations can run once as `analysis` without an optical recording. This includes point-cloud registration followed by PCA head-model warping and CausalMorph followed by DirectLiNGAM. A fixed matrix runs once even if the project also contains multiple recordings. Participant and recording filters are rejected for these graphs. A mixed graph that reads optical data still requires the recordings.
+
+The library reports availability for each default configuration. The compiled plan checks the actual options. DirectLiNGAM and automatic CausalMorph require the `causal` extra. An explicit parent graph with its causal order removes this dependency for CausalMorph. The `mtrenirs` extra supplies the pinned alignment and model packages. The encoder also needs PyTorch and the matching checkpoint. Availability describes installed dependencies. Verify recording geometry, sample independence and other study requirements separately.
+
+The initial search covered 12 December 2023 through 12 December 2026. The eight motivating records date from 2026. Later reviews can link earlier methodological sources. Check the confirmed references and the excluded links for each template. Several primitives, including Pearson correlation, Tikhonov regularization and DirectLiNGAM, predate the window. The date refers to the motivating study. Supporting operations and project choices are identified below.
 
 ## Higher-order networks
 
@@ -87,6 +91,6 @@ The [method table](../../fnirs_flow/registry/methodatom_lib/method_atoms.csv), [
 
 ### Registry QA on 13 December 2026
 
-The structural validator reported zero errors and zero warnings in both source trees. The library contains 1,635 sources, 141 method records, 475 parameter candidates, 63 slot contracts and 3,251 evidence links. It also contains one adapter definition, seven risk rules, eight reporting requirements and five scenario templates. Method records cover the literature-derived part of the 255 registered templates.
+The structural validator reported zero errors and zero warnings in both source trees. The v1.3.3 library contained 1,635 sources, 141 method records, 475 parameter candidates, 63 slot contracts and 3,251 evidence links. It also contains one adapter definition, seven risk rules, eight reporting requirements and five scenario templates. Method records cover the literature-derived part of the 255 registered templates.
 
 All 24 additions and the two SPM extensions have source links. The 51 new parameters remain candidates. The external SPM inversion, subject-specific photon transport, atlas choice, regional weighting and cohort validity need separate review. The five-recording test checks execution and numerical consistency only.

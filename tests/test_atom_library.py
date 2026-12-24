@@ -193,8 +193,8 @@ class TestLiteratureDerivedMethodAtoms:
         assert template.backend_binding is not None
         assert template.backend_binding.backend_id == "cedalion"
         assert template.backend_binding.operation == "reconstruct_image"
-        assert "experimental" in template.tags
-        assert template.metadata["verification_status"] == "contract_test_required"
+        assert "experimental" not in template.tags
+        assert "verification_status" not in template.metadata
 
     def test_cedalion_binding_is_preserved_when_atom_is_created(self):
         library = create_builtin_library()
@@ -203,7 +203,7 @@ class TestLiteratureDerivedMethodAtoms:
         assert atom.backend_binding is not None
         assert atom.backend_binding.backend_id == "cedalion"
         assert atom.backend_binding.operation == "reconstruct_image"
-        assert atom.readiness_status == ReadinessStatus.NEEDS_ATTENTION
+        assert atom.readiness_status == ReadinessStatus.READY
 
     def test_verified_cedalion_atom_is_ready(self):
         library = create_builtin_library()

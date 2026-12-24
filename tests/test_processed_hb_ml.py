@@ -312,3 +312,42 @@ def test_oof_predictions_are_generated_only_for_held_out_subjects():
     assert len(outer) == len(set(groups))
     assert all(not train & test and len(test) == 1 for _, train, test in outer)
     assert np.isfinite(result["predictions"]).all()
+
+
+@pytest.mark.parametrize("change,reason", [
+    ({"static_feature_schema": ["age"]}, "static_feature_schema"),
+    ({"physiology_feature_schema": ["a", "b", "c"]}, "physiology_feature_schema"),
+    ({"static_feature_schema": ["age", "age"]}, "unique"),
+    ({"window_ids": ["1", "1", "2", "3", "4"]}, "WINDOW_ID"),
+    ({"evaluation_mask_schema": {"sources": ["future_signal "]}}, "MASK_INFORMATION"),
+    ({"evaluation_mask_schema": {"sources": ["unknown"]}}, "MASK_INFORMATION"),
+    ({"subject_ids": ["a", "a ", "b", "c", "d", "e"]}, "whitespace"),
+])
+def test_vas_rejects_ambiguous_inputs_before_fit(change, reason):
+    subjects, static, physiology, vas, mask = _vas_fixture()
+    data = dict(subject_ids=subjects, window_ids=list("abcde"), vas=vas, target_mask=mask,
+                static_features=static, physiology_features=physiology,
+                static_feature_schema=["age", "baseline"], physiology_feature_schema=["hbo", "ecg"],
+                evaluation_mask_schema={"sources": ["frozen_population"]})
+    with pytest.raises(ValueError, match=reason):
+        run_continuous_vas_models(**{**data, **change})
+
+
+@pytest.mark.parametrize("field", ["available_at", "relative_step"])
+def test_information_boundary_rejects_nonfinite_timing(field):
+    with pytest.raises(ValueError, match="information boundary"):
+        validate_information_boundary([{"name": "x", field: "NaN"}], prediction_time=0)
+
+
+def test_grouped_regression_rejects_empty_fit_and_misaligned_groups():
+    x = np.arange(24).reshape(12, 2)
+    groups = np.repeat(list("abcd"), 3)
+    for n in (3, 6):
+        y = x.astype(float)
+        y[n:, 1] = np.nan
+        with pytest.raises(ValueError, match="training labels"):
+            nested_grouped_regression(x, y, groups)
+    with pytest.raises(ValueError, match="identifier"):
+        nested_grouped_regression(x, x[:, 1], groups[:-1])
+    with pytest.raises(ValueError, match="whitespace"):
+        nested_grouped_regression(x, x[:, 1], [*groups[:-1], "d "])

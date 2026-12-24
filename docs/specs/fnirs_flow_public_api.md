@@ -1,7 +1,7 @@
 # fnirs-flow Public API Contract
 
 Version: 1.3.3
-Updated: 2026-12-13
+Updated: 2026-12-25 (includes unreleased source changes)
 
 This document describes the public Flow schema, HTTP API, CLI, and export
 artifacts. Use the [generated OpenAPI document](../../generated/openapi.json)
@@ -338,11 +338,26 @@ verifies those bytes before opening the archive.
 Full attempt results identify the saved archive with `run_archive_sha256`
 and leave the detached artifacts' local paths empty.
 
+### Event sample boundaries
+
+The task reader assigns each onset to the sample bin containing it. Positions
+within 10⁻⁸ samples of an integer use that integer to correct floating-point
+roundoff. An impulse before the first stored sample stays outside the recording.
+A block ending at or before zero contributes no samples. For a block crossing
+zero, the design and preview start at zero and round only the observed duration
+to samples, with a minimum of one. The audit preserves the original onset.
+
 ### MNE task GLM noise model
+
+OLS uses a single scaled design SVD for coefficients and their standard errors.
+For exact fits the Python result retains beta and returns NaN for each undefined
+coefficient t statistic. The summary identifies those original channels under
+`data_quality.not_estimable_channel_indices`.
+
 
 Set `config.noise_model` to `ar1` on the `first_level_glm` Atom of a current
 Flow to fit Prais–Winsten AR(1) on a contiguous recording. The default is OLS.
-The GLM summary lists channel indices and their estimated autocorrelation
+For AR(1), the GLM summary lists channel indices and their estimated autocorrelation
 in the same order. The estimator is bounded at ±0.99. Channel contrast tables
 include standard errors, t statistics, two-sided p values, and residual degrees
 of freedom. With a perfect fit, the effect remains available and undefined
@@ -1080,6 +1095,12 @@ fnirs-flow run outputs/demo --outdir outputs/demo --data-root /path/to/bids-nirs
 fnirs-flow export outputs/demo --outdir outputs/demo
 fnirs-flow verify-package outputs/demo/demo_package.fnirsflow.zip
 ```
+
+The [native recording guide](native_recordings_and_hb.md) covers
+`prepare-nirs`, `infer-stimuli` and `fit-mixed`. Task preflight accepts
+MATLAB and NIRx recordings with their required companion files. A measured
+event table takes precedence over embedded markers. Keep inferred Hb
+candidates separate from measured events.
 
 Use `fnirs-flow <command> --help` for the options supported by that command.
 For a guided project, use `fnirs-flow task actions` against its local WebUI server.

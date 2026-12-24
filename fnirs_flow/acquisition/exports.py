@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .signals import OpticalSignal, aligned_acquisition_samples
+from .signals import OpticalSignal, aligned_acquisition_samples, optode_labels
 
 
 def write_snirf(
@@ -39,8 +39,7 @@ def write_snirf(
         landmarks[canonical] = position * scale
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    sources = sorted({c["source_id"] for c in signal.channels})
-    detectors = sorted({c["detector_id"] for c in signal.channels})
+    sources, detectors = optode_labels(signal, geometry)
 
     def string(group, name, value):
         group.create_dataset(name, data=str(value), dtype=h5py.string_dtype("utf-8"))
@@ -104,13 +103,15 @@ def write_snirf(
             aux.create_dataset("time", data=signal.time.astype("f8"))
         if include_events:
             events = signal.metadata.get("events", [])
-            for index, kind in enumerate(sorted({str(e["protocol_type"]) for e in events}), start=1):
+            labels = [str(e.get("trial_type", f"protocol_type_{e['protocol_type']}")) for e in events]
+            for index, kind in enumerate(sorted(set(labels)), start=1):
                 stim = nirs.create_group(f"stim{index}")
-                string(stim, "name", f"protocol_type_{kind}")
+                string(stim, "name", kind)
                 stim.create_dataset(
                     "data",
                     data=np.array(
-                        [[e["onset"], e["duration"], 1.0] for e in events if str(e["protocol_type"]) == kind]
+                        [[e["onset"], e["duration"], 1.0]
+                         for e, label in zip(events, labels, strict=True) if label == kind]
                     ),
                 )
     return target

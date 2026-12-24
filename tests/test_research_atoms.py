@@ -34,7 +34,7 @@ def test_research_templates_and_evidence():
             return list(csv.DictReader(stream))
 
     sources = {r["source_id"]: r for r in rows("sources")}
-    links = {r["evidence_ref"]: r for r in rows("atom_evidence_links") if r["evidence_ref"].startswith("EQ_")}
+    links = {r["evidence_ref"]: r for r in rows("atom_evidence_links") if r["target_object_type"] == "method_atom"}
     library = create_method_atom_library()
     registry = create_default_registry()
     found = set()
@@ -47,13 +47,18 @@ def test_research_templates_and_evidence():
         assert registry.get(op).handler_factory_for("mne_nirs")
         assert all(v is None for v in template.default_config.values())
         assert set(template.default_config) <= set(template.parameter_specs)
-        assert template.evidence_refs
-        for ref in template.evidence_refs:
+        excluded = template.metadata.get("excluded_evidence_refs", [])
+        assert template.evidence_refs or excluded
+        for ref in [*template.evidence_refs, *excluded]:
             link = links[ref]
+            assert (link["review_verdict"] == "CONFIRMED") == (ref in template.evidence_refs)
             assert link["target_object_id"] == "ATOM_" + op
             source = sources[link["source_id"]]
             assert source["source_path_or_url"].startswith("https://")
-            assert source["year"] == "2026"
+            if link["link_id"].startswith("EVLINK_REVIEW_"):
+                assert source["doi"] and source["year"].isdigit() and source["content_level"] == "full_text"
+            else:
+                assert source["year"] == "2026"
     assert len(found) == 24
     for op in found:
         assert sum(a.operation == op for a in library.all()) == 1

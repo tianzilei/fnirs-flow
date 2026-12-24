@@ -7,7 +7,31 @@ network activity or package imports.
 
 from __future__ import annotations
 
+from typing import Any
+
 from fnirs_flow.dependencies.models import DependencyProfile, PackageRequirement
+
+_MT_SOURCE = "git+https://github.com/microsoft/MtReNIRS.git@16c3082747b689233f123519d2590b88631afb2d"
+
+
+def research_profile(operation: str, parameters: dict[str, Any]) -> str | None:
+    """Only automatic parent estimation requires LiNGAM in CausalMorph."""
+    if operation == "causal_morph":
+        values = (parameters.get("parent_graph"), parameters.get("causal_order"))
+        if all(v is not None and (not isinstance(v, str) or v.strip()) for v in values):
+            return "mne-nirs-1.0"
+        return "mne-causal"
+    return {
+        "direct_lingam": "mne-causal",
+        "montage_harmonization": "mne-montage",
+        "mtrenirs_embedding": "mne-embedding",
+    }.get(operation) or OPTIONAL_MNE_PROFILES.get(operation)
+
+
+OPTIONAL_MNE_PROFILES = {
+    "mara": "mne-mara",
+    "combat_harmonization": "mne-combat",
+}
 
 
 class DependencyProfileRegistry:
@@ -141,6 +165,54 @@ def register_known_profiles() -> None:
         probe_module="fnirs_flow.adapters.mne_nirs_adapter",
     )
     _registry.register(mne_nirs_profile)
+    for operation, distribution, version in (
+        ("mara", "csaps", "==1.3.3"),
+        ("combat_harmonization", "neuroCombat", "==0.2.12"),
+    ):
+        package = PackageRequirement(
+            distribution=distribution, import_name=distribution, version_specifier=version,
+            source=f"pypi://{distribution}",
+        )
+        _registry.register(mne_nirs_profile.model_copy(update={
+            "profile_id": OPTIONAL_MNE_PROFILES[operation],
+            "display_name": f"MNE-NIRS with {distribution}",
+            "packages": [*mne_nirs_profile.packages, package],
+            "capabilities": mne_nirs_profile.capabilities | {operation},
+        }))
+    # Use the same interpreter (including configured MNE workers) as the scientific handler.
+    for key, capabilities, packages in (
+        ("causal", {"direct_lingam", "causal_morph"}, [
+            PackageRequirement(distribution="lingam", import_name="lingam", version_specifier=">=1.9,<2",
+                               source="pypi://lingam"),
+        ]),
+        ("montage", {"montage_harmonization"}, [
+            PackageRequirement(distribution="mtrenirs-alignment", import_name="mtrenirs", version_specifier="==0.1.0",
+                               source=_MT_SOURCE + "#subdirectory=alignment"),
+        ]),
+        ("embedding", {"mtrenirs_embedding"}, [
+            PackageRequirement(distribution="mtrenirs-models", import_name="mtrenirs", version_specifier="==0.1.0",
+                               source=_MT_SOURCE + "#subdirectory=models"),
+            PackageRequirement(distribution="torch", import_name="torch", version_specifier=">=2.1",
+                               source="pypi://torch"),
+        ]),
+    ):
+        _registry.register(mne_nirs_profile.model_copy(update={
+            "profile_id": f"mne-{key}",
+            "display_name": f"MNE-NIRS with {key} dependencies",
+            "packages": [*mne_nirs_profile.packages, *packages],
+            "capabilities": mne_nirs_profile.capabilities | capabilities,
+            "install_source_policy": "pypi" if key == "causal" else "allowlisted_git_commit",
+        }))
+    _registry.register(DependencyProfile(
+        profile_id="nimare-0.22.1", backend_id="nimare",
+        display_name="NiMARE offline reference and ROI decoding", python_requires=">=3.10",
+        packages=[PackageRequirement(distribution=name, import_name=name,
+                                     version_specifier=version, source=f"pypi://{name}")
+                  for name, version in (("nimare", "==0.22.1"), ("nilearn", ">=0.12,<0.14"),
+                                        ("pyarrow", ">=14"))],
+        capabilities={"studyset_import", "text_term_annotation", "roi_analysis_selection", "roi_term_decoding"},
+        install_source_policy="pypi", environment_strategy="main_environment", probe_module="nimare",
+    ))
     _registry.register(DependencyProfile(
         profile_id="optical-acquisition-1", backend_id="acquisition",
         display_name="Optical acquisition and registration", python_requires=">=3.10",

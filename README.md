@@ -1,4 +1,4 @@
-# fnirs-flow
+# <img src="fnirs_flow/resources/webui/dist/fnirs-flow.svg" width="36" height="36" align="center" alt=""> fnirs-flow
 
 GUI-enabled fNIRS analysis toolbox and reproducibility framework. fnirs-flow
 uses Flow graphs to orchestrate preprocessing, validation, execution, and
@@ -30,7 +30,10 @@ that environment. Mixed Cedalion and MNE-NIRS Flows require separate
 environments, and edges that cross backends require portable values such as
 files or numeric arrays.
 
-**v1.3.3** | Python 3.10+
+Latest tagged release **v1.3.3** | Python 3.10+
+
+The source tree includes [unreleased changes](CHANGELOG.md#unreleased).
+For the exact release, check out the corresponding tag before installing.
 
 See the [changelog](CHANGELOG.md) for release changes and migration notes.
 
@@ -239,6 +242,9 @@ entry points. Existing run evidence remains available for viewing and export.
 | `validate` | Validate a flow JSON file | `python cli.py validate configs/demo_task_glm_real.json` |
 | `compile` | Compile a flow into plan, DAG, and manifests | `python cli.py compile configs/demo_task_glm_real.json --outdir outputs/demo` |
 | `discover` | Discover and register public datasets | `python cli.py discover bids-nirs-tapping --outdir outputs/demo --data-root /path/to/bids-nirs-dataset` |
+| `prepare-nirs` | Stage MATLAB recordings and event tables | `python cli.py prepare-nirs /path/to/recordings --outdir outputs/staged` |
+| `infer-stimuli` | Estimate exploratory Hb response times | `python cli.py infer-stimuli /path/to/recordings --outdir outputs/review --durations 0 8` |
+| `fit-mixed` | Fit a random-intercept model | `python cli.py fit-mixed data.tsv --outcome estimate --group participant --factor condition --output model.json` |
 | `dry-run` | Enumerate all subject/session/run combinations without execution | `python cli.py dry-run outputs/demo --outdir outputs/demo` |
 | `run` | Execute analysis with MNE-NIRS | `python cli.py run outputs/demo --outdir outputs/demo --data-root /path/to/bids-nirs-dataset` |
 | `export` | Export a reproducibility package | `python cli.py export outputs/demo --outdir outputs/demo` |
@@ -382,6 +388,8 @@ See the [evidence pagination contract](docs/specs/fnirs_flow_public_api.md#12-ev
 
 - [Documentation index](docs/README.md)
 - [Public API and CLI contract](docs/specs/fnirs_flow_public_api.md)
+- [Native recordings, Hb timing and nested models](docs/specs/native_recordings_and_hb.md)
+- [Literature-based ROI decoding with NiMARE](docs/specs/nimare_roi.md)
 - [Research MethodAtoms](docs/specs/research_atoms.md)
 - [Task GLM acceptance checklist](docs/specs/mvp_task_glm_acceptance_checklist.md)
 - [Vendor-processed Hb analysis](docs/specs/vendor_processed_hb_analysis.md)

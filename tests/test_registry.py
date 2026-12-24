@@ -154,7 +154,11 @@ class TestNodeLibrary:
     def test_declarative_catalog_preserves_legacy_exports(self):
         from fnirs_flow.registry import node_templates
 
-        assert len(ALL_NODE_TEMPLATES) == 114
+        assert len(ALL_NODE_TEMPLATES) == 119
+        assert node_templates.HB_STIMULUS_INFERENCE in ALL_NODE_TEMPLATES
+        assert [p.name for p in node_templates.FIRST_LEVEL_GLM.input_ports if p.required] == [
+            "haemoglobin", "design_matrix",
+        ]
         templates = {template.template_id: template for template in ALL_NODE_TEMPLATES}
         assert templates["read_run"] is node_templates.RUN_READER
         assert isinstance(node_templates.CEDALION_OPTICAL_DENSITY.backend_binding, node_templates.BackendBinding)

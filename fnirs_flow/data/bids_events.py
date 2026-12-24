@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import csv
 from dataclasses import dataclass
-from math import isfinite
+from math import floor, isclose, isfinite
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -29,6 +30,15 @@ def _optional_time(value: Any) -> float | None:
     return seconds if isfinite(seconds) else None
 
 
+def read_bids_rows(events_path: str, *, strict: bool = False) -> list[dict[str, str]]:
+    path = Path(events_path)
+    with open(path, encoding="utf-8-sig") as f:
+        reader = csv.DictReader(f, delimiter="\t")
+        if strict and not {"onset", "duration", "trial_type"}.issubset(reader.fieldnames or []):
+            raise ValueError("Expected onset, duration, and trial_type columns.")
+        return list(reader)
+
+
 def parse_bids_events_tsv(
     events_path: str,
     sfreq: float,
@@ -45,14 +55,18 @@ def parse_bids_events_tsv(
         with columns [sample, duration_samples, event_id_int], and event_id maps
         condition names to integer IDs.
     """
-    rows: list[dict[str, str]] = []
-    with open(events_path, encoding="utf-8-sig") as f:
-        reader = csv.DictReader(f, delimiter="\t")
-        if strict and not {"onset", "duration", "trial_type"}.issubset(reader.fieldnames or []):
-            raise ValueError("Expected onset, duration, and trial_type columns.")
-        for row in reader:
-            rows.append(row)
+    rows = read_bids_rows(events_path, strict=strict)
+    return parse_event_rows(rows, sfreq, events_path=events_path, expected_conditions=expected_conditions,
+                            excluded_conditions=excluded_conditions, audit=audit)
 
+
+def parse_event_rows(
+    rows: list[dict[str, str]], sfreq: float, *, events_path: str,
+    expected_conditions: Any = None, excluded_conditions: Any = None,
+    audit: list[BidsEventAudit] | None = None,
+) -> tuple[np.ndarray, dict[str, int]]:
+    if not isfinite(sfreq) or sfreq <= 0:
+        raise ValueError("Event sampling frequency must be finite and positive")
     if not rows:
         raise ValueError(f"Empty events file: {events_path}")
 
@@ -125,12 +139,28 @@ def parse_bids_events_tsv(
                 ))
             continue
         onset = float(row[onset_key])
-        sample = int(onset * sfreq)
         declared_duration = row.get("duration")
         duration = float(declared_duration or 0)
+        position = onset * sfreq
+        if not isfinite(position) or not isfinite(duration * sfreq):
+            raise ValueError(f"Non-finite timing on events row {row_number}")
         if duration < 0:
             raise ValueError(f"Negative duration on events row {row_number}")
-        duration_samples = 0 if duration == 0 else max(1, int(round(duration * sfreq)))
+        # Use the containing sample bin. Snap roundoff at exact grid boundaries,
+        # but never turn a pre-recording impulse into an event at time zero.
+        nearest = round(position)
+        sample = nearest if isclose(position, nearest, abs_tol=1e-8, rel_tol=0) else floor(position)
+        duration_samples = 0 if duration == 0 else max(1, round(duration * sfreq))
+        if onset < 0:
+            sample = min(sample, -1)
+            if duration > 0:
+                # Retain the signed onset for the audit. The design and the
+                # preview clip at zero, so round only the observed duration.
+                end = onset + duration
+                if end > 0:
+                    duration_samples = -sample + max(1, round(end * sfreq))
+                else:
+                    duration_samples = min(duration_samples, -sample)
         eid = 0 if cond in excluded else event_id.get(cond, 0)
         if eid:
             events.append([sample, duration_samples, eid])

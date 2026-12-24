@@ -76,6 +76,10 @@ class BackendMethodOperationHandler:
         parameters = {key: value for key, value in context.parameters.items()
                       if not key.startswith("_") and key != "observations"}
         observations = resolve_observations(context)
+        if self.method_name not in {"get_extinction_coefficients", "compute_channel_distances", "compute_psp"}:
+            from fnirs_flow.adapters.cedalion_contracts import execute_method
+
+            return execute_method(self.method_name, method, observations, parameters)
         if observations is None:
             return method(**parameters)
         return method(observations, **parameters)
@@ -329,6 +333,7 @@ def create_default_registry() -> OperationRegistry:
         ("roi_output", "Export ROI-level results"),
         ("block_averaging", "Compute event-related block averages"),
         ("block_average", "Compute event-related block averages"),
+        ("hb_stimulus_inference", "Infer exploratory stimulus candidates from paired Hb responses"),
         ("cardiac_coupling_report", "Report windowed cardiac-band coupling for paired wavelengths"),
         ("short_channel_pca_design", "Append short-channel PCA regressors to the Task GLM design"),
     ]:

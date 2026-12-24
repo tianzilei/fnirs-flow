@@ -95,7 +95,8 @@ Included content:
 - Public documentation: `docs/README.md`,
   `docs/specs/fnirs_flow_public_api.md`, `docs/specs/fnirs_flow_harness.md`,
   `docs/specs/method_atom_parameter_ui_contract.md`,
-  `docs/specs/research_atoms.md`,
+  `docs/specs/research_atoms.md`, `docs/specs/native_recordings_and_hb.md`,
+  `docs/specs/nimare_roi.md`,
   `docs/specs/package_profile_spec.md`,
   `docs/specs/mvp_task_glm_acceptance_checklist.md`, and
   `docs/specs/vendor_processed_hb_analysis.md`
@@ -119,7 +120,11 @@ Excluded content must never be present in the public repository:
   and the generated internal MethodAtom QA report
 - Development-only real-data benchmark scripts, dataset-specific golden-path
   configurations, and their integration/regression tests are intentionally
-  excluded; public examples and tests must use synthetic or domain-neutral data
+  excluded. Public examples and tests must use synthetic or domain-neutral data.
+  The Kernel reader and paired QC tests use synthetic inputs in the public
+  tree. The ROI decoding tests use small examples from the optional
+  dependency. Recording-specific comparisons and full reference database
+  benchmarks stay in development.
 - Development CI governance tests; the public repository owns and validates
   its preserved `.github/` policy independently
 - `legacy/`, `outputs/`
@@ -156,6 +161,14 @@ or written. The denylist is maintained in `FORBIDDEN_DOMAIN_TERMS`; prohibited
 terms are assembled from neutral fragments so the policy implementation does
 not reproduce them verbatim. A new project-specific naming leak must be removed
 from the source and added to this denylist with regression coverage.
+
+When a reviewed article title contains a restricted term, the public catalog
+uses an explicit title-omission notice with the PMCID and DOI. The source
+checkout retains the original title. This projection is limited to identified
+PMC articles with valid confirmed reviews. The sync validates the original
+bindings before updating the public review and dependent disposition digests.
+Both language and naming checks, the copy step and the manifest use the same
+projected bytes. Other fields remain subject to the full naming policy.
 
 Generic terms such as `processed_hb`, `vendor_processed_hb`, `condition`,
 `participant`, `record_pair`, and standard method names are allowed when their

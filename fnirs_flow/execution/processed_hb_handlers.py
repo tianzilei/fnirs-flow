@@ -172,13 +172,18 @@ def validate_information_boundary_handler(context):
     from fnirs_flow.processed_hb import validate_information_boundary
 
     p = {k: v for k, v in context.parameters.items() if not k.startswith("_")}
-    return validate_information_boundary(
-        p.get("feature_columns", context.raw or []),
+    columns = p.get("feature_columns", context.raw)
+    if columns is None or isinstance(columns, (str, bytes, dict)):
+        raise ValueError("Connect a sequence of feature columns for validation")
+    columns = list(columns)
+    validate_information_boundary(
+        columns,
         forbidden=p.get("forbidden", []),
         future_columns=p.get("future_columns", []),
         task=str(p.get("task", "generic")),
         prediction_time=p.get("prediction_time"),
     )
+    return columns
 
 
 def run_continuous_vas_models_handler(context):

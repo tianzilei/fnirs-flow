@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import re
 from hashlib import sha256
 from io import BytesIO
 from math import prod
@@ -12,6 +11,7 @@ from typing import Any
 
 import numpy as np
 
+from fnirs_flow.execution.project_inputs import array_reference
 from fnirs_flow.flow.research_parameters import STRUCTURED, typed_parameters
 
 _MAX_BYTES = 512 * 1024**2
@@ -30,25 +30,14 @@ def load_research_parameters(parameters: dict[str, Any]) -> dict[str, Any]:
             return value
         if "array_file" not in value:
             return {key: resolve(item) for key, item in value.items()}
-        name, digest = value["array_file"], value.get("sha256")
-        if (
-            set(value) != {"array_file", "sha256"}
-            or not isinstance(name, str)
-            or not isinstance(digest, str)
-            or not re.fullmatch("[0-9a-fA-F]{64}", digest)
-        ):
-            raise ValueError("Provide array_file and the file's SHA-256 digest.")
-        if not project or Path(name).is_absolute() or ".." in Path(name).parts:
+        if not project:
             raise ValueError("array_file requires a project-relative path.")
-        root = Path(project).resolve(strict=True)
-        path = (root / name).resolve()
-        if not path.is_relative_to(root) or path.suffix not in {".npy", ".json"} or not path.is_file():
-            raise ValueError("Expected a .npy or .json file within this project.")
+        path, digest = array_reference(Path(project).resolve(strict=True), value)
         if path.stat().st_size > remaining:
             raise ValueError("Research inputs exceed the 512 MiB limit per operation.")
         data = path.read_bytes()
         remaining -= len(data)
-        if remaining < 0 or sha256(data).hexdigest() != digest.lower():
+        if remaining < 0 or sha256(data).hexdigest() != digest:
             raise ValueError("array_file SHA-256 mismatch. Check the source before changing the digest.")
         if path.suffix == ".json":
             obj = json.loads(data)

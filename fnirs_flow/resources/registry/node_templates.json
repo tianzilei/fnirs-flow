@@ -796,7 +796,7 @@
       "category": "data",
       "atom_type": "data_import",
       "operation": "iss_reader",
-      "description": "Read ISS Imagent frequency-domain fNIRS data",
+      "description": "Read a frequency-domain ISS Imagent BOXY file. The file determines the channel types.",
       "default_config": {
         "system": "ISS_Imagent",
         "data_type": "frequency_domain"
@@ -860,10 +860,25 @@
       "category": "data",
       "atom_type": "data_import",
       "operation": "kernel_reader",
-      "description": "Read Kernel Flow TD-fNIRS data",
+      "description": "Read Kernel Flow Moments SNIRF. Select 0 for intensity, 1 for mean time or 2 for variance.",
       "default_config": {
         "system": "Kernel_Flow",
+        "moment_order": 0,
         "data_type": "time_domain"
+      },
+      "default_readiness_status": "needs_attention",
+      "parameter_options": {
+        "data_type": ["time_domain"],
+        "system": ["Kernel_Flow"]
+      },
+      "parameter_specs": {
+        "moment_order": {
+          "type": "number",
+          "control": "number",
+          "minimum": 0,
+          "maximum": 2,
+          "step": 1
+        }
       },
       "ports": [
         {
@@ -1732,6 +1747,11 @@
           "port_schema": "OpticalDensityData"
         },
         {
+          "name": "channel_qc",
+          "direction": "out",
+          "port_schema": "ChannelQC"
+        },
+        {
           "name": "sci_values",
           "direction": "out",
           "port_schema": "FloatArray"
@@ -1821,13 +1841,48 @@
         "signal_quality"
       ]
     },
+    "HB_STIMULUS_INFERENCE": {
+      "template_id": "hb_stimulus_inference",
+      "name": "Hb Stimulus Inference",
+      "category": "analysis",
+      "atom_type": "hb_stimulus_inference",
+      "operation": "hb_stimulus_inference",
+      "description": "Exploratory timing candidates from paired HbO and HbR. Never replaces measured events.",
+      "default_config": {
+        "durations": [0.0],
+        "score_mode": "paired",
+        "min_projection_sd": 1.5,
+        "short_regression": "off",
+        "max_short_distance_mm": 25.0,
+        "support_mode": "auto",
+        "neighborhood_size": 5,
+        "hrf_model": "glover",
+        "polarity": "positive",
+        "min_score": 0.5,
+        "min_fraction": 0.5,
+        "min_separation_s": 10.0,
+        "baseline_s": 8.0
+      },
+      "parameter_options": {
+        "hrf_model": ["glover", "spm"],
+        "score_mode": ["paired", "cbsi"],
+        "short_regression": ["off", "nearest"],
+        "support_mode": ["auto", "global", "local"],
+        "polarity": ["positive", "negative", "either"]
+      },
+      "ports": [
+        {"name": "haemoglobin", "direction": "in", "port_schema": "HaemoglobinData"},
+        {"name": "candidates", "direction": "out", "port_schema": "HbStimulusCandidates"}
+      ],
+      "tags": ["exploratory", "hb", "timing"]
+    },
     "FIRST_LEVEL_GLM": {
       "template_id": "first_level_glm",
       "name": "First-Level GLM",
       "category": "analysis",
       "atom_type": "first_level_glm",
       "operation": "first_level_glm",
-      "description": "General linear model for task activation",
+      "description": "Task GLM. Connect qc_exclusions to exclude both Hb series for each flagged source-detector pair.",
       "default_config": {
         "hrf_model": "glover",
         "noise_model": "ols"
@@ -1852,6 +1907,12 @@
           "name": "design_matrix",
           "direction": "in",
           "port_schema": "DesignMatrix"
+        },
+        {
+          "name": "qc_exclusions",
+          "direction": "in",
+          "port_schema": "QCReport",
+          "required": false
         },
         {
           "name": "glm_results",
@@ -1930,7 +1991,7 @@
       "category": "analysis",
       "atom_type": "first_level_glm",
       "operation": "nuisance_glm",
-      "description": "GLM with nuisance regressors (motion, physiology) for signal cleaning",
+      "description": "Fit OLS to a supplied design including nuisance regressors. Construct the HRF and derivatives upstream.",
       "default_config": {
         "nuisance_types": [
           "motion_parameters",

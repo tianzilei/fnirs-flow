@@ -195,6 +195,23 @@ def build_design_matrix(
     }
 
 
+def qc_exclusion_indices(raw: Any, report: dict[str, Any]) -> list[int]:
+    """Transfer a named measurement mask to paired Hb channels without reindexing data."""
+    if not isinstance(report, dict):
+        raise ValueError("QC_REPORT_REQUIRED: bind a named channel report")
+    names = report.get("channel_names", [])
+    mask = report.get("bad_channel_mask", [])
+    if (not names or len(names) != len(mask) or len(set(names)) != len(names)
+            or any(not isinstance(bad, (bool, np.bool_)) for bad in mask)):
+        raise ValueError("QC_MASK_INVALID: require one flag per unique channel name")
+    pairs = [name.rsplit(" ", 1)[0] for name in names]
+    hb_pairs = [name.rsplit(" ", 1)[0] for name in raw.ch_names]
+    if set(pairs) != set(hb_pairs):
+        raise ValueError("QC_PAIR_MISMATCH: the QC and Hb source-detector sets differ")
+    bad_pairs = {pair for pair, bad in zip(pairs, mask, strict=True) if bad}
+    return [i for i, pair in enumerate(hb_pairs) if pair in bad_pairs]
+
+
 def first_level_glm(
     raw: Any,
     design_matrix: dict[str, Any],
@@ -216,9 +233,16 @@ def first_level_glm(
     Returns:
         Dictionary with GLM results (beta maps, statistics)
     """
+    requested_hrf = hrf_model
+    # X has already been constructed. A downstream option cannot change its basis.
+    hrf_model = design_matrix.get("hrf_model", requested_hrf)
     data = raw.get_data()
     short_channels = set(design_matrix.get("short_channel_indices", ()))
-    channel_indices = [index for index in range(data.shape[0]) if index not in short_channels]
+    qc_excluded = set(design_matrix.get("qc_excluded_indices", ()))
+    excluded = short_channels | qc_excluded
+    channel_indices = [index for index in range(data.shape[0]) if index not in excluded]
+    if qc_excluded and not channel_indices:
+        raise ValueError("QC_NO_USABLE_PAIRS: all GLM channels excluded")
     if not channel_indices:
         raise ValueError("The Task GLM requires at least one non-short channel.")
     if short_channels:
@@ -226,6 +250,7 @@ def first_level_glm(
 
         if design_matrix.get("short_channel_input_identity") != nuisance_signal_identity(raw, data):
             raise ValueError("The nuisance design and GLM must consume the same haemoglobin recording and channels.")
+    if excluded:
         data = data[channel_indices]
     X = np.asarray(design_matrix["design_matrix"], dtype=float)
     if X.ndim != 2 or X.shape[0] != data.shape[1] or X.shape[1] == 0:
@@ -238,7 +263,7 @@ def first_level_glm(
         "nonfinite_value_count": 0,
         "affected_channel_count": 0,
         "affected_channel_indices": [],
-        "excluded_channel_indices": sorted(short_channels),
+        "excluded_channel_indices": sorted(excluded),
     }
     if not finite_mask.all():
         affected_channels = [channel_indices[index] for index in np.flatnonzero(~finite_mask.all(axis=1))]
@@ -263,7 +288,7 @@ def first_level_glm(
                 **details,
                 "status": "adjusted",
                 "reason": "non_finite_channels_dropped",
-                "excluded_channel_indices": sorted([*short_channels, *affected_channels]),
+                "excluded_channel_indices": sorted(excluded.union(affected_channels)),
                 "included_channel_count": len(channel_indices),
             }
         elif nonfinite_policy == "error":
@@ -277,6 +302,9 @@ def first_level_glm(
             raise ValueError("nonfinite_policy must be 'error' or 'drop_channels'")
     elif nonfinite_policy not in {"error", "drop_channels"}:
         raise ValueError("nonfinite_policy must be 'error' or 'drop_channels'")
+    if qc_excluded:
+        data_quality.update(status="adjusted", qc_excluded_indices=sorted(qc_excluded),
+                            included_channel_count=len(channel_indices))
     n_channels = data.shape[0]
     types = raw.get_channel_types() if hasattr(raw, "get_channel_types") else []
     chromophores = [types[i] if i < len(types) and types[i] in {"hbo", "hbr"} else "" for i in channel_indices]
@@ -338,6 +366,7 @@ def first_level_glm(
             "regressor_names": design_matrix.get("regressor_names", []),
             "df": ar_df,
             "hrf_model": hrf_model,
+            "requested_hrf_model": requested_hrf,
             "noise_model": requested_noise_model,
             "ar1_rho": ar_rhos,
             "ar1_iterations": ar_iterations,
@@ -345,30 +374,42 @@ def first_level_glm(
             "data_quality": data_quality,
         }
 
-    # Solve OLS directly instead of forming the normal equations for the beta
-    # estimate. Scaling prevents Accelerate/BLAS from emitting spurious
-    # floating-point warnings for haemoglobin signals expressed around 1e-6 M.
-    data_scale = float(np.max(np.abs(data)))
-    if data_scale == 0.0:
-        data_scale = 1.0
+    # Scale columns and responses independently. A change of units must not
+    # change the numerical rank or t statistics of a short-channel PCA design.
+    # Exact powers of two preserve small differences between nearly equal columns.
+    _, exponents = np.frexp(np.max(np.abs(X), axis=0))
+    column_scale = np.ldexp(1.0, exponents - 1)
+    data_scale = np.max(np.abs(data), axis=1, keepdims=True)
+    data_scale[data_scale == 0] = 1.0
     scaled_data = data / data_scale
-    coefficients, _, rank, _ = np.linalg.lstsq(X, scaled_data.T, rcond=None)
-    if rank < X.shape[1]:
+    u, singular, vt = np.linalg.svd(X / column_scale, full_matrices=False)
+    cutoff = max(X.shape) * np.finfo(float).eps * singular[0]
+    if singular[-1] <= cutoff:
         raise ValueError("GLM design matrix is rank deficient. Check missing or identical condition regressors.")
-    scaled_betas = coefficients.T
-    fitted = np.einsum("cr,sr->cs", scaled_betas, X, optimize=False)
-    scaled_residuals = scaled_data - fitted
-    betas = scaled_betas * data_scale
-    residuals = scaled_residuals * data_scale
 
-    XtX_inv = np.linalg.pinv(X.T @ X)
-    n = X.shape[0]
-    p = X.shape[1]
-    rss = np.sum(scaled_residuals**2, axis=1)
-    mse = rss / (n - p)
-    se = np.sqrt(mse[:, np.newaxis] * np.diag(XtX_inv)[np.newaxis, :])
-    se[se == 0] = 1.0
-    t_stats = scaled_betas / se
+    # Use the same singular directions for the fit and the diagonal of
+    # (X'X)^-1. Project in the orthogonal basis to avoid cancellation in X beta.
+    projected = np.einsum("cn,nk->ck", scaled_data, u)
+    basis = vt.T / singular
+    scaled_betas = np.einsum("ck,rk->cr", projected, basis)
+    scaled_residuals = scaled_data - np.einsum("ck,nk->cn", projected, u)
+    betas = scaled_betas * data_scale / column_scale
+    residuals = scaled_residuals * data_scale
+    df = X.shape[0] - X.shape[1]
+    residual_norm = np.linalg.norm(scaled_residuals, axis=1)
+    sigma = residual_norm / np.sqrt(df)
+    se = sigma[:, None] * np.linalg.norm(basis, axis=1)
+    # Projection roundoff accumulates over long recordings. Compare norms
+    # per channel so the decision is independent of concentration units.
+    tolerance = np.finfo(float).eps * max(32.0, 8.0 * np.sqrt(X.shape[0]))
+    perfect = residual_norm <= tolerance * np.linalg.norm(scaled_data, axis=1)
+    t_stats = np.divide(
+        scaled_betas, se, out=np.full_like(scaled_betas, np.nan), where=(se > 0) & ~perfect[:, None],
+    )
+    if perfect.any():
+        data_quality["not_estimable_channel_indices"] = [channel_indices[i] for i in np.flatnonzero(perfect)]
+    if not np.isfinite(betas).all() or not np.isfinite(residuals).all() or not np.isfinite(t_stats[~perfect]).all():
+        raise ValueError("OLS fit exceeds the numeric range.")
 
     return {
         "betas": betas,
@@ -381,8 +422,9 @@ def first_level_glm(
         "n_regressors": X.shape[1],
         "conditions": design_matrix["conditions"],
         "regressor_names": design_matrix.get("regressor_names", []),
-        "df": X.shape[0] - X.shape[1],
+        "df": df,
         "hrf_model": hrf_model,
+        "requested_hrf_model": requested_hrf,
         "noise_model": requested_noise_model,
         "data_quality": data_quality,
     }
@@ -417,6 +459,7 @@ def estimate_contrast(
         name = contrast.get("name", "unknown")
         source_weights = list(contrast.get("weights", []))
         source_conditions = [str(value) for value in contrast.get("conditions", [])]
+        weights: np.ndarray
         if source_conditions:
             if len(set(source_conditions)) != len(source_conditions):
                 raise ValueError(f"Contrast '{name}' contains duplicate conditions.")

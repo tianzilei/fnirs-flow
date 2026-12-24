@@ -344,20 +344,32 @@ def evaluate_processed_hb_window_qc(
     return results
 
 
+_QC_RECORD_FIELDS = ("subject_id", "session_id", "record_pair_id")
+
+
+def _qc_identity(row: Mapping[str, Any]) -> tuple[str, ...]:
+    values = tuple(str(row.get(field, "")) for field in (*_QC_RECORD_FIELDS, "window_id", "channel_id"))
+    if (not all(values[-2:]) or row.get("window_id") is None or row.get("channel_id") is None
+            or any(value != value.strip() for value in values)):
+        raise ValueError("QC rows require unambiguous window and channel identifiers")
+    return values
+
+
 def aggregate_window_modality_availability(
     qc_rows: Iterable[Mapping[str, Any]], *, min_valid_channel_fraction: float = 0.50
 ) -> list[dict[str, Any]]:
     """Aggregate channel QC without merging identically named windows across records."""
-    identity_fields = ("subject_id", "session_id", "record_pair_id", "window_id")
-    grouped: dict[tuple[str, str, str, str], list[Mapping[str, Any]]] = {}
+    if not 0 <= min_valid_channel_fraction <= 1:
+        raise ValueError("min_valid_channel_fraction must be between 0 and 1")
+    identity_fields = (*_QC_RECORD_FIELDS, "window_id")
+    grouped: dict[tuple[str, ...], list[Mapping[str, Any]]] = {}
+    seen = set()
     for row in qc_rows:
-        key = (
-            str(row.get("subject_id", "")),
-            str(row.get("session_id", "")),
-            str(row.get("record_pair_id", "")),
-            str(row.get("window_id", "")),
-        )
-        grouped.setdefault(key, []).append(row)
+        key = _qc_identity(row)
+        if key in seen:
+            raise ValueError(f"Duplicate channel QC row for {key}")
+        seen.add(key)
+        grouped.setdefault(key[:-1], []).append(row)
     out = []
     for identity, rows in grouped.items():
         expected = len(rows)
@@ -393,10 +405,24 @@ def extract_processed_hb_channel_window_features(
     if not isinstance(windows, FrozenWindowSet):
         windows = FrozenWindowSet(tuple(windows))
     times, hbo, hbr, names, provenance = _normalized_signal(processed_hb)
-    qc_map = {(str(r["window_id"]), str(r["channel_id"])): r for r in qc_rows}
+    qc_map = {}
+    record = None
+    signal_id = input_sha256 or provenance.get("sha256")
+    for row in qc_rows:
+        key = _qc_identity(row)
+        row_signal = row.get("input_sha256")
+        if row_signal and signal_id and row_signal != signal_id:
+            raise ValueError("Channel QC input_sha256 does not match the signal")
+        signal_id = signal_id or row_signal
+        if record is not None and key[:-2] != record:
+            raise ValueError("Feature extraction requires QC rows for a single record")
+        record = key[:-2]
+        if key[-2:] in qc_map:
+            raise ValueError(f"Duplicate channel QC row for {key}")
+        qc_map[key[-2:]] = row
     if sd_ddof not in (0, 1):
         raise ValueError("sd_ddof must be 0 or 1")
-    mask = np.zeros((len(times), len(names)), dtype=bool)
+    mask: np.ndarray = np.zeros((len(times), len(names)), dtype=bool)
     if artifact_mask is not None:
         arr = np.asarray(artifact_mask, dtype=bool)
         if arr.ndim == 1:

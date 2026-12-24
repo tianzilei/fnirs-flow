@@ -15,6 +15,7 @@ from fnirs_flow.dependencies.models import PlanStatus
 from fnirs_flow.dependencies.module_probe import module_exists
 from fnirs_flow.dependencies.resolver import resolve_dependencies
 from fnirs_flow.execution.operation_contracts import canonical_operation
+from fnirs_flow.registry.dependency_profiles import research_profile
 
 router = APIRouter()
 
@@ -95,6 +96,8 @@ async def list_atom_templates(include_legacy: bool = False) -> list[dict[str, An
             route = "literature_candidate"
         backend = binding.backend_id if binding else "core" if route == "delegated" else "mne_nirs"
         profile = template.dependency_profile_id or (binding.dependency_profile_id if binding else None)
+        if backend == "mne_nirs":
+            profile = research_profile(operation, template.default_config) or profile
         environment = "not_applicable"
         if route != "literature_candidate" and (backend != "core" or profile):
             key = (backend, profile)
@@ -112,6 +115,12 @@ async def list_atom_templates(include_legacy: bool = False) -> list[dict[str, An
                     else "needs_dependencies"
                 )
             environment = environments[key]
+            if operation == "dcm_fnirs" and environment == "available":
+                from fnirs_flow.execution.spm_batch import dcm_runtime_configured
+
+                prepared = template.default_config.get("method") == "spm_prepared_fisher"
+                if not dcm_runtime_configured(prepared=prepared):
+                    environment = "needs_dependencies"
             if route == "deep_learning" and not module_exists("torch"):
                 environment = "needs_dependencies"
         blueprint = library.create_atom(template.template_id, atom_id="__METHOD_ATOM_INSTANCE_ID__")

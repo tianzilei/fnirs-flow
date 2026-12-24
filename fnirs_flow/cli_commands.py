@@ -998,7 +998,7 @@ def cmd_webui(args: argparse.Namespace) -> int:
 
             print("Starting fnirs-flow in DEV mode")
             print(f"  Backend:  http://{host}:{port}")
-            print("  Frontend: http://localhost:3000")
+            print("  Frontend: http://127.0.0.1:3000")
             print("Press Ctrl+C to stop")
 
             # Start Vite dev server in background

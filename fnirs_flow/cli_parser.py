@@ -58,6 +58,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="command", help="Available commands")
 
+    from fnirs_flow.cli_recordings import register_commands
+
+    register_commands(subparsers)
     # User-facing commands
     p_validate = subparsers.add_parser("validate", help="Validate a flow JSON file")
     p_validate.add_argument("flow_json", help="Path to flow JSON file")

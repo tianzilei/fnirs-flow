@@ -11,7 +11,7 @@ from typing import Any
 
 import numpy as np
 
-from fnirs_flow.data.bids_events import BidsEventAudit, parse_bids_events_tsv
+from fnirs_flow.data.bids_events import BidsEventAudit
 from fnirs_flow.execution.artifact_writer import (
     append_adapter_artifacts,
     collect_group_result_artifacts,
@@ -40,6 +40,7 @@ from fnirs_flow.execution.plan_loader import load_dag, load_plan, resolve_runs
 from fnirs_flow.execution.provenance import ProvenanceRecord
 from fnirs_flow.execution.run_dag import execute_run_dag
 from fnirs_flow.execution.run_executor import RunExecutor
+from fnirs_flow.execution.task_inputs import parse_task_events
 from fnirs_flow.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -378,7 +379,7 @@ class ExecutionService:
         excluded_conditions: Any = None,
         audit: list[BidsEventAudit] | None = None,
     ) -> tuple[np.ndarray, dict[str, int]]:
-        return parse_bids_events_tsv(
+        return parse_task_events(
             events_path,
             sfreq,
             expected_conditions=expected_conditions,

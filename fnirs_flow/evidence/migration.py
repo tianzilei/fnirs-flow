@@ -12,9 +12,12 @@ from pathlib import Path
 from typing import Any
 
 from fnirs_flow.infrastructure.canonical_json import canonical_json_bytes
+from fnirs_flow.infrastructure.evidence_review import DISPOSITION_FIELDS, REVIEW_FIELDS, resolved_reviews, review_issue
 
 from .contracts import (
     EvidenceAdmissionReasonCode,
+    EvidenceEvent,
+    EvidenceEventAction,
     EvidenceMigrationReport,
     EvidenceObjectType,
     EvidenceReasonCode,
@@ -46,6 +49,8 @@ def _input_sha256(paths: tuple[Path, ...]) -> str:
 
 def _repair_reasons(link: dict[str, str], source: dict[str, str] | None) -> tuple[str, ...]:
     reasons: list[str] = []
+    if issue := review_issue(link, source):
+        reasons.append(issue)
     if source is None:
         reasons.append(EvidenceAdmissionReasonCode.MISSING_SOURCE_RECORD.value)
     if not (link.get("source_locator") or (source or {}).get("source_path_or_url")):
@@ -65,6 +70,17 @@ def _repair_reasons(link: dict[str, str], source: dict[str, str] | None) -> tupl
     return tuple(sorted(reasons))
 
 
+def _migration_base(previous: EvidenceEvent | None, payload: dict[str, Any]) -> int | None:
+    """Append only changed imports. Never replace a curated revision or revive a deletion."""
+    if previous is None:
+        return 0
+    if (previous.action != EvidenceEventAction.UPSERT
+            or previous.reason_code != EvidenceReasonCode.MIGRATED_LEGACY
+            or canonical_json_bytes(previous.payload) == canonical_json_bytes(payload)):
+        return None
+    return previous.object_version
+
+
 def migrate_legacy_csv(
     library_dir: str | Path,
     store: VersionedEvidenceStore,
@@ -79,14 +95,15 @@ def migrate_legacy_csv(
     links = _rows(link_path)
     input_sha = _input_sha256((source_path, link_path))
     source_by_id = {(row.get("source_id") or "").strip(): row for row in sources}
-    versions = store.latest_versions()
+    closed = resolved_reviews(links, source_by_id)
+    latest = {(event.object_type, event.object_id): event for event in store.events()}
     seen: set[str] = set()
     results: list[MigrationRowResult] = []
     writes: list[EvidenceWrite] = []
     source_writes = 0
 
     for source_id, row in sorted(source_by_id.items()):
-        if not source_id or (EvidenceObjectType.SOURCE_DOCUMENT, source_id) in versions:
+        if not source_id:
             continue
         identifiers = {
             key: row[key].strip()
@@ -111,8 +128,12 @@ def migrate_legacy_csv(
                 "raw_row_sha256": hashlib.sha256(canonical_json_bytes(row)).hexdigest(),
             },
         }
+        base = _migration_base(latest.get((EvidenceObjectType.SOURCE_DOCUMENT, source_id)), source_payload)
+        if base is None:
+            continue
         writes.append(EvidenceWrite(
             object_type=EvidenceObjectType.SOURCE_DOCUMENT,
+            expected_version=base,
             object_id=source_id,
             payload=source_payload,
             actor_id=actor_id,
@@ -127,7 +148,7 @@ def migrate_legacy_csv(
         source = source_by_id.get((link.get("source_id") or "").strip())
         reasons = _repair_reasons(link, source)
         key = (EvidenceObjectType.LEGACY_EVIDENCE_LINK, evidence_id)
-        if evidence_id in seen or key in versions:
+        if evidence_id in seen:
             status = MigrationRowStatus.DUPLICATE
             stored = False
         elif not evidence_id:
@@ -135,7 +156,10 @@ def migrate_legacy_csv(
             stored = False
             reasons = (*reasons, "missing_evidence_id")
         else:
-            status = MigrationRowStatus.NEEDS_REPAIR if reasons else MigrationRowStatus.IMPORTED
+            if evidence_id in closed:
+                status = MigrationRowStatus.RETIRED
+            else:
+                status = MigrationRowStatus.NEEDS_REPAIR if reasons else MigrationRowStatus.IMPORTED
             stored = not dry_run
             payload: dict[str, Any] = {
                 "evidence_id": evidence_id,
@@ -148,19 +172,29 @@ def migrate_legacy_csv(
                 "quote_or_summary": link.get("quote_or_summary", ""),
                 "legacy_confidence": link.get("confidence", ""),
                 "admitted": False,
+                **({key: link.get(key, "") for key in (*REVIEW_FIELDS, "review_sha256", "evidence_ref")}
+                   if link.get("review_verdict") else {}),
+                **({k: link.get(k, "") for k in (*DISPOSITION_FIELDS, "disposition_sha256")}
+                   if link.get("disposition") else {}),
                 "scientific_score": None,
                 "repair_reasons": list(reasons),
                 "raw_row_sha256": hashlib.sha256(canonical_json_bytes(link)).hexdigest(),
             }
-            writes.append(EvidenceWrite(
-                object_type=EvidenceObjectType.LEGACY_EVIDENCE_LINK,
-                object_id=evidence_id,
-                payload=payload,
-                actor_id=actor_id,
-                actor_role=EvidenceRole.CURATOR,
-                reason_code=EvidenceReasonCode.MIGRATED_LEGACY,
-                occurred_at=MIGRATION_TIMESTAMP,
-            ))
+            base = _migration_base(latest.get(key), payload)
+            if base is None:
+                status = MigrationRowStatus.DUPLICATE
+                stored = False
+            else:
+                writes.append(EvidenceWrite(
+                    object_type=EvidenceObjectType.LEGACY_EVIDENCE_LINK,
+                    object_id=evidence_id,
+                    expected_version=base,
+                    payload=payload,
+                    actor_id=actor_id,
+                    actor_role=EvidenceRole.CURATOR,
+                    reason_code=EvidenceReasonCode.MIGRATED_LEGACY,
+                    occurred_at=MIGRATION_TIMESTAMP,
+                ))
         seen.add(evidence_id)
         results.append(MigrationRowResult(
             row_number=row_number,

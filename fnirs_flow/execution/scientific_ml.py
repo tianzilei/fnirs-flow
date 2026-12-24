@@ -10,6 +10,7 @@ from sklearn.model_selection import GridSearchCV, StratifiedGroupKFold, Stratifi
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
+from fnirs_flow.analysis.group_identity import checked_groups
 from fnirs_flow.execution.scientific_inference import positive_count
 
 
@@ -28,17 +29,6 @@ def classification_data(raw: Any, p: dict[str, Any]) -> tuple[np.ndarray, np.nda
     if np.unique(labels).size < 2:
         raise ValueError("Classification requires at least two classes.")
     return x, labels
-
-
-def checked_groups(value: Any, n: int) -> np.ndarray:
-    groups = np.asarray(value)
-    if groups.ndim != 1 or len(groups) != n or groups.dtype.kind not in "biufUS":
-        raise ValueError("Provide one subject/group identifier per observation.")
-    if groups.dtype.kind in "iuf" and not np.isfinite(groups).all():
-        raise ValueError("Group identifiers must be finite.")
-    if groups.dtype.kind in "US" and np.any(np.char.strip(groups) == ""):
-        raise ValueError("Group identifiers cannot be empty.")
-    return groups
 
 
 def subject_identity_keys(value: Any, count: int) -> set[str]:

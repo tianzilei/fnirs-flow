@@ -168,6 +168,14 @@ def execute_project_runs(
         run_results.mkdir(parents=True, exist_ok=False)
         if compiled_dir.is_dir():
             copy_compiled_inputs(compiled_dir, run_results)
+            if not manifest:
+                from fnirs_flow.execution.project_inputs import standalone_kind
+
+                if standalone_kind(json.loads((compiled_dir / "execution_dag.json").read_text(encoding="utf-8"))):
+                    # Archive the input mode, never a fake recording or a copy of the corpus.
+                    (run_results / "compiled/data_manifest.json").write_text(
+                        json.dumps({"data_branch": "standalone", "subject_session_runs": []}), encoding="utf-8",
+                    )
 
     if manifest.get("data_branch") == "vendor_processed_hb":
         from fnirs_flow.execution.processed_hb_pipeline import run_processed_hb
@@ -255,6 +263,7 @@ def execute_project_runs(
             binding = confirmed_data_root
         request = ExecutionRequest(
             project_dir=str(run_results),
+            input_project_dir=str(outdir),
             data_root=str(binding) if binding else None,
             outdir=str(run_results),
             attempt_id=attempt_id,
@@ -362,9 +371,23 @@ def execute_project_runs(
         raise
 
 
-def _runnable_manifest_runs(compiled_dir: Path, data_root: Path | None = None) -> int:
+def _runnable_manifest_runs(
+    compiled_dir: Path, data_root: Path | None = None, *, strict: bool = False,
+) -> int:
+    from fnirs_flow.execution.project_inputs import project_run
+
     manifest = load_data_manifest(compiled_dir)
-    if not manifest:
+    dag_path = compiled_dir / "execution_dag.json"
+    if dag_path.is_file():
+        try:
+            dag = json.loads(dag_path.read_text(encoding="utf-8"))
+            if project_run(dag, compiled_dir.parent, manifest):
+                return 1
+        except (OSError, ValueError) as exc:
+            if strict:
+                raise ProjectDataNotReadyError(f"DATA_NOT_READY: {exc}", project_input=True) from exc
+            return 0
+    if manifest is None or manifest.get("data_branch") == "standalone":
         return 0
     from fnirs_flow.infrastructure.uri import ProjectURI
 
@@ -399,7 +422,7 @@ def _runnable_manifest_runs(compiled_dir: Path, data_root: Path | None = None) -
 
 
 def _assert_project_data_ready(compiled_dir: Path, data_root: Path | None = None) -> None:
-    if _runnable_manifest_runs(compiled_dir, data_root) == 0:
+    if _runnable_manifest_runs(compiled_dir, data_root, strict=True) == 0:
         raise ProjectDataNotReadyError(
             "DATA_NOT_READY: discover or relink at least one existing data run before execution"
         )

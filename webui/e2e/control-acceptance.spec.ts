@@ -25,6 +25,25 @@ async function install(page: Page) {
   }));
 }
 
+test('the project mark and tab icon load on a nested route and the mark returns to Projects', async ({ page }) => {
+  await install(page);
+  await page.goto('/projects/p1/flow');
+  const home = page.locator('.rail-heading').getByRole('button', { name: 'Projects', exact: true });
+  const mark = home.locator('img');
+  await expect(mark).toHaveAttribute('alt', '');
+  await mark.evaluate((image: HTMLImageElement) => image.decode());
+  await expect(home).toHaveCSS('width', '36px');
+  await expect(home).toHaveCSS('height', '36px');
+
+  const icon = page.locator('link[rel="icon"]');
+  const response = await page.request.get(await icon.evaluate((link: HTMLLinkElement) => link.href));
+  expect(response.ok()).toBeTruthy();
+  expect(response.headers()['content-type']).toContain('image/svg+xml');
+  await home.focus();
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/\/projects$/);
+});
+
 test('overlapping saved nodes have separate click targets and labeled parameter inputs', async ({ page }) => {
   await install(page);
   await page.setViewportSize({ width: 900, height: 680 });

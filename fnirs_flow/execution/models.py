@@ -11,6 +11,8 @@ class ExecutionRequest(BaseModel):
     """Unified execution request for CLI, API, and WebUI."""
 
     project_dir: str
+    # Formal attempts own frozen plans and results. Project inputs remain in their source directory.
+    input_project_dir: str | None = None
     data_root: str | None = None
     outdir: str | None = None
     participant_labels: list[str] = Field(default_factory=list)

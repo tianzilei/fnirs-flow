@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -31,7 +32,8 @@ from fnirs_flow.registry.atom_templates import create_method_atom_library
 
 pytestmark = pytest.mark.cedalion
 _ROOT = Path(__file__).resolve().parents[1]
-_PATH = _ROOT / "Sample/BIDS-NIRS-Tapping-master/sub-01/nirs/sub-01_task-tapping_nirs.snirf"
+_TAPPING = Path(os.getenv("FNIRS_RESEARCH_TAPPING_DIR", _ROOT / "Sample/BIDS-NIRS-Tapping-master"))
+_PATH = _TAPPING / "sub-01/nirs/sub-01_task-tapping_nirs.snirf"
 _CASES = {
     "cedalion_snirf_reader": "snirf_reader",
     "cedalion_optical_density": "optical_density",

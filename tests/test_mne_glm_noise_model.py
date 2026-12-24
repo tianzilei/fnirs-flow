@@ -1,4 +1,4 @@
-"""AR(1) noise-model regressions for the MNE first-level GLM."""
+"""OLS and AR(1) noise-model regressions for the MNE first-level GLM."""
 
 from __future__ import annotations
 
@@ -108,3 +108,41 @@ def test_ar1_rejects_known_recording_discontinuities():
     )
     with pytest.raises(ValueError, match="contiguous recording"):
         first_level_glm(raw, _design(40), noise_model="ar1")
+
+
+def test_ols_uses_the_design_rank_for_coefficients_and_standard_errors():
+    t = np.linspace(-1.0, 1.0, 100)
+    x = np.column_stack((np.ones_like(t), t, t + 1e-9 * np.sin(10 * t)))
+    y = 1 + 0.7 * t + 0.1 * np.cos(2 * t) + 0.002 * np.sin(10 * t)
+    fit = first_level_glm(SimpleNamespace(get_data=lambda: y[None]), {"design_matrix": x, "conditions": ["task"]})
+    # Solve by QR independently. The normal equations lose one direction on this design.
+    q, r = np.linalg.qr(x)
+    beta = np.linalg.solve(r, q.T @ y)
+    sigma = np.linalg.norm(y - x @ beta) / np.sqrt(len(y) - 3)
+    se = sigma * np.linalg.norm(np.linalg.inv(r), axis=1)
+    np.testing.assert_allclose(fit["betas"][0], beta, rtol=2e-6)
+    np.testing.assert_allclose(fit["t_stats"][0], beta / se, rtol=2e-6)
+
+
+def test_ols_perfect_fit_is_not_estimable_without_affecting_other_channels():
+    design = _design(120)
+    x = np.asarray(design["design_matrix"])
+    y = np.vstack((np.zeros(120), x[:, 1] + 0.25, x[:, 1] + np.cos(np.arange(120))))
+    fit = first_level_glm(SimpleNamespace(get_data=lambda: y), design)
+    np.testing.assert_allclose(fit["betas"][1], [0.25, 1.0])
+    assert np.isnan(fit["t_stats"][:2]).all()
+    assert np.isfinite(fit["t_stats"][2]).all()
+    assert fit["data_quality"]["not_estimable_channel_indices"] == [0, 1]
+    with pytest.raises(ValueError, match="rank deficient"):
+        first_level_glm(SimpleNamespace(get_data=lambda: y), {**design, "design_matrix": x[:, [0, 1, 1]]})
+
+
+def test_ols_long_recording_distinguishes_exact_fit_from_small_residuals():
+    time = np.arange(50_000)
+    task = np.sin(time * 0.14)
+    x = np.column_stack((np.ones_like(task), task))
+    signals = np.vstack((1 + 2 * task, task * 1e-6, task + 1e-8 * np.cos(time * 0.31)))
+    fit = first_level_glm(SimpleNamespace(get_data=lambda: signals), {"design_matrix": x, "conditions": ["task"]})
+    assert fit["data_quality"]["not_estimable_channel_indices"] == [0, 1]
+    assert np.isnan(fit["t_stats"][:2]).all()
+    assert np.isfinite(fit["t_stats"][2]).all()

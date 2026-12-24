@@ -15,11 +15,14 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
+import io
 import json
 import re
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -81,6 +84,8 @@ PUBLIC_DOC_FILES = [
     "docs/specs/fnirs_flow_harness.md",
     "docs/specs/method_atom_parameter_ui_contract.md",
     "docs/specs/research_atoms.md",
+    "docs/specs/native_recordings_and_hb.md",
+    "docs/specs/nimare_roi.md",
     "docs/specs/package_profile_spec.md",
     "docs/specs/mvp_task_glm_acceptance_checklist.md",
     "docs/specs/vendor_processed_hb_analysis.md",
@@ -178,6 +183,9 @@ PRIVATE_PUBLIC_REL_PATHS = (
     "tests/integration/test_mne_reference_equivalence.py",
     "tests/integration/test_process_reference_equivalence.py",
     "tests/integration/test_real_data_smoke.py",
+    "tests/integration/test_hb_stimulus_benchmark.py",
+    "tests/integration/test_kernel_reference_equivalence.py",
+    "tests/integration/test_roi_reference_equivalence.py",
     "webui/e2e/" + "ds" + "007738-real.spec.ts",
     "tests/test_processed_hb.py",
     "tests/test_processed_hb_cli.py",
@@ -220,6 +228,10 @@ FORBIDDEN_DOMAIN_TERMS = (
     "fir" + "_offset_0_30_10s",
     "glm" + "_trend_linear",
     "ds" + "007738",
+    "ds" + "006545",
+    "kernel_" + "testdataset",
+    "neurostore_" + "2026_12",
+    "neurostore " + "2026-12",
 )
 
 PUBLIC_RELEASE_README = """# Public Release Tree
@@ -247,6 +259,10 @@ PUBLIC_PROJECT_NAME = "fnirs-flow"
 class CopyItem:
     source: Path
     target: Path
+    public_content: bytes | None = None
+
+    def content(self) -> bytes:
+        return self.public_content if self.public_content is not None else public_file_bytes(self.source)
 
 
 def repo_root() -> Path:
@@ -312,6 +328,65 @@ def iter_files(root: Path, rel_dir: str) -> list[Path]:
     return files
 
 
+def _public_bibliography(root: Path) -> dict[Path, bytes]:
+    """Use a traceable citation for restricted article titles in the public copy only."""
+    library = root / "fnirs_flow/registry/methodatom_lib"
+    sources_path = library / "sources.csv"
+    links_path = library / "atom_evidence_links.csv"
+    if not sources_path.exists() or not links_path.exists():
+        return {}
+
+    def read(path: Path) -> list[dict[str, str]]:
+        with path.open(encoding="utf-8-sig", newline="") as stream:
+            return list(csv.DictReader(stream))
+
+    def encode(rows: list[dict[str, str]]) -> bytes:
+        stream = io.StringIO(newline="")
+        writer = csv.DictWriter(stream, fieldnames=list(rows[0]), lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+        return stream.getvalue().encode("utf-8")
+
+    sources = read(sources_path)
+    restricted = [s for s in sources if any(term in s["title"].lower() for term in FORBIDDEN_DOMAIN_TERMS)]
+    if not restricted:
+        return {}
+    # The sync entry point can run from a checkout without an installed package.
+    from fnirs_flow.infrastructure.evidence_review import (
+        disposition_digest,
+        resolved_reviews,
+        review_digest,
+        review_issue,
+    )
+
+    links = read(links_path)
+    by_source = {s["source_id"]: s for s in sources}
+    by_link = {link["link_id"]: link for link in links}
+    closed = resolved_reviews(links, by_source)
+    changed = set()
+    for source in restricted:
+        pmc = source["pmcid"]
+        related = [link for link in links if link["source_id"] == source["source_id"]]
+        if (not re.fullmatch(r"PMC[0-9]+", pmc) or source["source_id"] != f"SRC_{pmc}"
+                or source["source_path_or_url"] != f"https://pmc.ncbi.nlm.nih.gov/articles/{pmc}/"
+                or not related or not source["doi"] or len(by_source) != len(sources)
+                or any(link.get("review_verdict") != "CONFIRMED" or review_issue(link, source)
+                       for link in related)):
+            raise SystemExit(f"Cannot project an unverified bibliographic title: {source['source_id']}")
+        source["title"] = f"[Title omitted in public catalog. See {pmc}, DOI {source['doi']}]"
+        for link in related:
+            link["review_sha256"] = review_digest(link, source)
+            changed.add(link["link_id"])
+    for link in links:
+        if link.get("successor_link_id") in changed:
+            if link["link_id"] not in closed:
+                raise SystemExit(f"Cannot rebind an unresolved disposition: {link['link_id']}")
+            link["disposition_sha256"] = disposition_digest(link, by_link[link["successor_link_id"]])
+    if resolved_reviews(links, by_source) != closed:
+        raise SystemExit("Public projection changed the set of resolved reviews")
+    return {sources_path: encode(sources), links_path: encode(links)}
+
+
 def build_copy_plan(root: Path, target: Path) -> list[CopyItem]:
     plan: list[CopyItem] = []
 
@@ -334,7 +409,11 @@ def build_copy_plan(root: Path, target: Path) -> list[CopyItem]:
             rel = source.relative_to(root)
             plan.append(CopyItem(source=source, target=target / rel))
 
-    return sorted(plan, key=lambda item: str(item.target))
+    projected = _public_bibliography(root)
+    return sorted(
+        [CopyItem(item.source, item.target, projected.get(item.source)) for item in plan],
+        key=lambda item: str(item.target),
+    )
 
 
 def validate_required_sources(root: Path, dry_run: bool) -> None:
@@ -397,7 +476,7 @@ def validate_english_public_text(plan: list[CopyItem]) -> None:
     violations: list[str] = []
     for item in plan:
         try:
-            lines = item.source.read_text(encoding="utf-8").splitlines()
+            lines = item.content().decode("utf-8").splitlines()
         except UnicodeDecodeError as exc:
             raise SystemExit(f"Public release source is not UTF-8 text: {item.source}") from exc
         for line_number, line in enumerate(lines, start=1):
@@ -423,7 +502,7 @@ def validate_generic_public_naming(plan: list[CopyItem]) -> None:
             if pattern.search(source_name):
                 violations.append(f"{source_name} (path; policy term {term!r})")
         try:
-            lines = item.source.read_text(encoding="utf-8").splitlines()
+            lines = item.content().decode("utf-8").splitlines()
         except UnicodeDecodeError as exc:
             raise SystemExit(f"Public release source is not UTF-8 text: {item.source}") from exc
         for line_number, line in enumerate(lines, start=1):
@@ -483,7 +562,7 @@ def copy_items(plan: list[CopyItem], dry_run: bool) -> None:
         # Copy normalized text without inheriting filesystem-specific executable bits.
         # The private working tree can live on a volume that reports every file
         # as executable; propagating that metadata creates noisy public diffs.
-        item.target.write_bytes(public_file_bytes(item.source))
+        item.target.write_bytes(item.content())
 
 
 def audit_unexpected_target_files(target: Path, plan: list[CopyItem], dry_run: bool) -> None:
@@ -534,7 +613,7 @@ def build_manifest(root: Path, target: Path, plan: list[CopyItem]) -> dict[str, 
     files = []
     for item in plan:
         rel = rel_to_target(item.target, target).as_posix()
-        content = public_file_bytes(item.source)
+        content = item.content()
         files.append(
             {
                 "path": rel,
@@ -608,6 +687,7 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     root = repo_root()
+    sys.path.insert(0, str(root))
     target = args.target.resolve()
 
     if target == root or root in target.parents:

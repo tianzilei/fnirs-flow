@@ -155,3 +155,23 @@ def test_existing_short_channel_reference_and_provenance(tmp_path, method):
     assert receipt.artifact_type == "HaemoglobinData"
     provenance = next(step for step in adapter.provenance.all() if step["step_id"] == "short_channel_regression")
     assert provenance["parameters"]["method"] == method
+
+
+def test_short_channel_pca_units_do_not_change_ols_inference():
+    raw, design = _hb()
+    t = np.linspace(-1.0, 1.0, 100)
+    a = np.sin(6 * t)
+    b = a + 0.1 * np.cos(11 * t)
+    design["design_matrix"][:, 0] = a
+    response = 1e-6 * (0.5 * a + 0.5 * b + np.sin(19 * t))
+    results = []
+    for units in (1.0, 1e-8):
+        raw = type(raw)(np.vstack((units * b, 2 * units * b, response)), raw.info, verbose=False)
+        adjusted = _run(
+            "short_channel_pca_design", MneNirsAdapter(), _inputs={"haemoglobin": raw}, design_matrix=design,
+            short_channel_threshold=0.01, n_components=1,
+        )
+        results.append(first_level_glm(raw, adjusted))
+    np.testing.assert_allclose(results[0]["t_stats"][0, 0], 0.522101234874, rtol=1e-8)
+    np.testing.assert_allclose(results[1]["t_stats"][0, 0], results[0]["t_stats"][0, 0], rtol=1e-8)
+    np.testing.assert_allclose(results[1]["betas"][0, 0], results[0]["betas"][0, 0], rtol=1e-8)

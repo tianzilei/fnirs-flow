@@ -12,7 +12,7 @@ import numpy as np
 from scipy.io import savemat
 from scipy.sparse import issparse
 
-from fnirs_flow.execution.spm_batch import run_spm_script, trusted_spm_root
+from fnirs_flow.execution.spm_batch import HISTORICAL_SOLVERS, run_spm_script, trusted_spm_root
 from fnirs_flow.infrastructure.matlab import loadmat
 
 _SCRIPT = """root = getenv('FNIRS_SPM_SOURCE');
@@ -63,10 +63,6 @@ _SOURCES = (
     "external/fieldtrip/preproc/ft_preproc_bandstopfilter.m",
 )
 
-_HISTORICAL_SOLVERS = {
-    "503e4342abbe44a54385193f4f623fc9306abeadfdce1c8ffe6ad6092ba73a8f": 6481,
-    "76c95e0573bb8890ed33b52e278257c59166cef77cc438c5e23d21e75c73d8c6": 6569,
-}
 _PREPARED_SCRIPT = """root = getenv('FNIRS_SPM_SOURCE');
 addpath(root);
 addpath(fullfile(root, 'toolbox', 'dcm_fnirs'));
@@ -162,7 +158,7 @@ def invert_prepared_spm_dcm(parameters):
         raise ValueError("Configure FNIRS_SPM_DCM_SOLVER to the official SPM spm_nlsi_GN.m revision 6481 or 6569.")
     solver_source = solver.read_bytes()
     solver_digest = sha256(solver_source).hexdigest()
-    solver_revision = _HISTORICAL_SOLVERS.get(solver_digest)
+    solver_revision = HISTORICAL_SOLVERS.get(solver_digest)
     if solver_revision is None:
         raise ValueError("Prepared DCM requires the published SPM spm_nlsi_GN.m revision 6481 or 6569.")
     fingerprints = {}

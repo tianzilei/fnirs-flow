@@ -26,7 +26,7 @@ _SETTINGS = {
     "short_channel_regression": "method short_channel_threshold applied n_short_channels n_usable_short n_targets",
     "block_averaging": "baseline_window response_window baseline_correction",
     "build_design_matrix": "hrf_model drift_order high_pass",
-    "first_level_glm": "noise_model nonfinite_policy",
+    "first_level_glm": "hrf_model requested_hrf_model noise_model nonfinite_policy",
     "roi_output": "aggregation n_rois",
 }
 
@@ -45,6 +45,10 @@ def method_details(
               if operation == "read_run" and parameters.get(k) is not None}
     if operation in {"graph_theory", "graph_theory_metrics"} and isinstance(result, dict):
         return {k: result[k] for k in ("threshold", "weight_normalization", "n_edges") if k in result}
+    if operation == "hb_stimulus_inference" and isinstance(result, dict):
+        fields = ("support_mode_used", "score_mode", "short_regression", "min_projection_sd", "max_short_distance_mm")
+        return {**{k: result[k] for k in fields if result.get(k) is not None},
+                "n_short_regressed": len(result.get("short_references", []))}
     if operation == "mtrenirs_embedding" and isinstance(result, dict):
         return {"normalization": result["normalization"], "checkpoint_sha256": result["checkpoint_sha256"],
                 "mtrenirs_revision": result["mtrenirs_revision"], "sfreq": 10, "window_seconds": 10}

@@ -145,6 +145,16 @@ def cofluctuation(call: ScientificInputs):
     return {**common, "edges": edges.T, "weights": values.T}
 
 
+def _topology_input(call: ScientificInputs, schema: str, required: set[str]) -> dict:
+    data = call.observations
+    if not isinstance(data, dict) or not required.issubset(data) or any(data[k] is None for k in required):
+        raise ValueError(f"{call.operation_id} requires {schema} on input_data with {sorted(required)}")
+    return data
+
+
+_SIMPLEX_FIELDS = {"nodes", "frame_indices", "edges", "weights", "triples"}
+
+
 def _indexed(data):
     n = len(data["nodes"])
     frames = data["frame_indices"]
@@ -166,7 +176,7 @@ def _indexed(data):
 
 
 def simplicial_complex(call: ScientificInputs):
-    data = call.observations
+    data = _topology_input(call, "TripletSeries", _SIMPLEX_FIELDS)
     edges, weights, boundary = _indexed(data)
     return {**data, "included": weights <= edges[:, boundary].min(axis=2)}
 
@@ -219,7 +229,7 @@ def _cycles(n, edges, weights, boundary, included):
 
 
 def persistence(call: ScientificInputs):
-    data = call.observations
+    data = _topology_input(call, "SignedComplex", _SIMPLEX_FIELDS | {"included"})
     edges, weights, boundary = _indexed(data)
     included = np.asarray(data["included"])
     if included.dtype.kind != "b" or not np.array_equal(included, weights <= edges[:, boundary].min(axis=2)):
@@ -266,7 +276,7 @@ def _checked_h1(data):
 
 
 def scaffold(call: ScientificInputs):
-    data = call.observations
+    data = _topology_input(call, "H1Intervals", {"nodes", "frame_indices", "h1"})
     frames = _checked_h1(data)
     n = len(data["nodes"])
     counts = np.zeros(comb(n, 2), dtype=int)
@@ -279,7 +289,7 @@ def scaffold(call: ScientificInputs):
 
 
 def persistence_summary(call: ScientificInputs):
-    data = call.observations
+    data = _topology_input(call, "H1Intervals", {"nodes", "frame_indices", "h1"})
     levels = np.asarray(call.parameters.get("thresholds"), dtype=float)
     if levels.ndim != 1 or not levels.size or not np.isfinite(levels).all():
         raise ValueError("Specify finite filtration thresholds.")

@@ -6,6 +6,8 @@ from math import isclose, isfinite
 from sys import float_info
 from typing import Any
 
+from fnirs_flow.flow.model_parameters import FIXED_MOTION_METHODS, validate_model_parameters
+
 OPERATION_ALIASES: dict[str, str] = {
     "data_import": "read_run",
     "hardware_import": "read_run",
@@ -40,6 +42,7 @@ SHORT_CHANNEL_THRESHOLD_M = 0.01
 SHORT_CHANNEL_METHODS = ("linear", "joint_ols")
 TASK_HRF_MODELS = ("glover", "spm")
 REQUIRED_ATOM_PARAMETERS = {
+    "stratified_channel_qc_audit": ("sci_threshold", "short_channel_max_mm"),
     "cardiac_coupling_report": ("band_low_hz", "band_high_hz", "window_seconds", "step_seconds"),
     "short_channel_pca_design": ("short_channel_threshold", "n_components"),
 }
@@ -52,6 +55,8 @@ _REVIEW_FIELDS = {
 }
 
 _BUILTIN_DEFAULTS: dict[str, dict[str, Any]] = {
+    "hb_stimulus_inference": {"durations": [0.0], "hrf_model": "glover", "polarity": "positive",
+                              "min_score": 0.5, "min_fraction": 0.5, "min_separation_s": 10.0, "baseline_s": 8.0},
     "beer_lambert_law": {"ppf": 6.0},
     "motion_correction": {"method": "tddr"},
     "filtering": {"l_freq": 0.01, "h_freq": 0.2, "filter_type": "bandpass", "implementation": "fir"},
@@ -138,12 +143,15 @@ def _positive_parameter(config: dict[str, Any], key: str) -> float:
     return number
 
 
-def resolve_builtin_parameters(operation: str, configured: dict[str, Any]) -> dict[str, Any]:
+def resolve_builtin_parameters(
+    operation: str, configured: dict[str, Any], *, backend_id: str | None = None,
+) -> dict[str, Any]:
     """Return the parameters consumed by built-in handlers and recorded in the plan."""
     canonical = canonical_operation(operation)
     if canonical == "filtering" and isinstance(configured.get("parameters"), dict):
         configured = {**configured["parameters"], **{k: v for k, v in configured.items() if k != "parameters"}}
     parameters = {**_BUILTIN_DEFAULTS.get(canonical, {}), **configured}
+    validate_model_parameters(operation, configured, backend_id)
     if operation == "bad_channel_detection":
         parameters = {**_BAD_CHANNEL_DEFAULTS, **parameters}
     if canonical == "compute_qc":
@@ -174,6 +182,53 @@ def resolve_builtin_parameters(operation: str, configured: dict[str, Any]) -> di
             raise ValueError("ppf must contain at least one positive factor.")
         for factor in factors:
             _positive_parameter({"ppf": factor}, "ppf")
+    elif canonical == "hb_stimulus_inference":
+        if parameters.get("score_mode", "paired") not in ("paired", "cbsi"):
+            raise ValueError("Choose paired or cbsi for score_mode.")
+        if parameters.get("short_regression", "off") not in ("off", "nearest"):
+            raise ValueError("Choose off or nearest for short_regression.")
+        if "max_short_distance_mm" in parameters:
+            parameters["max_short_distance_mm"] = _positive_parameter(parameters, "max_short_distance_mm")
+        projection = parameters.get("min_projection_sd", 1.5)
+        if type(projection) not in (float, int) or not isfinite(projection) or projection < 0:
+            raise ValueError("min_projection_sd must be finite and nonnegative.")
+        # Saved graphs without an explicit mode retain their original whole-probe rule.
+        if parameters.get("support_mode", "global") not in ("auto", "local", "global"):
+            raise ValueError("Choose auto, local or global Hb support_mode.")
+        size = parameters.get("neighborhood_size", 5)
+        if type(size) not in (int, float) or not isfinite(size) or size < 3 or size != int(size):
+            raise ValueError("neighborhood_size must be an integer of at least 3.")
+        if "neighborhood_size" in parameters:
+            parameters["neighborhood_size"] = int(size)
+        if parameters["hrf_model"] not in TASK_HRF_MODELS or parameters["polarity"] not in (
+            "negative", "positive", "either"
+        ):
+            raise ValueError("Invalid Hb inference response model or polarity")
+        durations = parameters["durations"]
+        if not isinstance(durations, (tuple, list)) or not durations:
+            raise ValueError("Supply a list of template durations in seconds")
+        try:
+            parameters["durations"] = [float(d) for d in durations]
+            for name in ("min_score", "min_fraction", "min_separation_s", "baseline_s"):
+                parameters[name] = float(parameters[name])
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Numeric Hb template durations and thresholds required") from exc
+        values = [*parameters["durations"], parameters["min_separation_s"], parameters["baseline_s"]]
+        if (any(not isfinite(value) or value < 0 for value in values)
+                or any(not 0 < parameters[key] <= 1 for key in ("min_score", "min_fraction"))):
+            raise ValueError("Invalid Hb inference timing or threshold")
+    elif canonical == "kernel_reader":
+        order = parameters.get("moment_order", 0)
+        if type(order) not in (int, float) or order not in (0, 1, 2):
+            raise ValueError("Kernel moment_order must be 0, 1 or 2.")
+        if parameters.get("data_type", "time_domain") != "time_domain":
+            raise ValueError("Kernel Flow requires time_domain data.")
+        parameters["moment_order"] = int(order)
+    elif canonical == "stratified_channel_qc_audit":
+        parameters["short_channel_max_mm"] = _positive_parameter(configured, "short_channel_max_mm")
+        value = configured.get("sci_threshold")
+        if value is None or type(value) not in (int, float) or not 0 <= value <= 1:
+            raise ValueError("Set sci_threshold to a number in [0, 1].")
     elif canonical == "cardiac_coupling_report":
         parameters.update({key: _positive_parameter(configured, key) for key in REQUIRED_ATOM_PARAMETERS[canonical]})
         if parameters["band_low_hz"] >= parameters["band_high_hz"]:
@@ -196,7 +251,7 @@ def resolve_builtin_parameters(operation: str, configured: dict[str, Any]) -> di
         elif "implementation" not in configured and "method" in configured:
             parameters["implementation"] = configured["method"]
         parameters.pop("method", None)
-    elif canonical == "motion_correction" and operation in {"tddr", "wavelet", "spline", "ica", "pca", "cbsi"}:
+    elif canonical == "motion_correction" and operation in FIXED_MOTION_METHODS:
         parameters["method"] = operation
     elif canonical in {"build_design_matrix", "first_level_glm"}:
         hrf = str(parameters["hrf_model"] or "glover").strip().lower()

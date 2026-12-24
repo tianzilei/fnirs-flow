@@ -107,8 +107,8 @@ def test_catalogue_inventory_and_ui_contracts():
             assert all(port["name"] and port["schema"] for port in ports)
             assert len({port["name"] for port in ports}) == len(ports)
     candidate = next(item for item in catalogue if item["id"] == "atom_stratified_channel_qc_audit")
-    assert candidate["operation_contract"]["execution_route"] == "literature_candidate"
-    assert candidate["default_config"] == {}
+    assert candidate["operation_contract"]["execution_route"] == "generic_scientific"
+    assert candidate["default_config"] == {"sci_threshold": None, "short_channel_max_mm": None}
 
 
 def test_catalog_merges_evidence_and_keeps_distinct_variants_selectable():
@@ -136,8 +136,13 @@ def test_catalog_merges_evidence_and_keeps_distinct_variants_selectable():
         assert primary["flow_atom_blueprint"]["evidence_refs"] == primary["evidence_refs"]
 
     glm = catalog["first_level_glm"]
-    assert len(glm["evidence_refs"]) == 23
-    assert [port["name"] for port in glm["input_ports"]] == ["haemoglobin", "design_matrix"]
+    assert len(glm["evidence_refs"]) == 9
+    assert "REF_REVIEW_B_7" in glm["evidence_refs"]
+    assert "EQ_PMC11191237_01" not in glm["evidence_refs"]
+    assert [port["name"] for port in glm["input_ports"]] == ["haemoglobin", "design_matrix", "qc_exclusions"]
+    assert glm["input_ports"][-1]["schema"] == "QCReport"
+    candidate = catalog["hb_stimulus_inference"]
+    assert [p["schema"] for p in candidate["output_ports"]] == ["HbStimulusCandidates"]
     assert [port["name"] for port in glm["output_ports"]] == ["glm_results"]
     assert [port["name"] for port in legacy["atom_first_level_glm"]["output_ports"]] == ["output_data"]
 

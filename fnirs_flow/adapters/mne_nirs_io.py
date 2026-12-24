@@ -44,7 +44,7 @@ def require_cw_intensity(raw: Any) -> None:
 
 
 def read_raw_snirf(filepath: str | Path, **kwargs: Any) -> Any:
-    """Read a SNIRF file using MNE-Python.
+    """Read SNIRF or a local native recording via the shared MNE entry point.
 
     Args:
         filepath: Path to .snirf file
@@ -56,6 +56,19 @@ def read_raw_snirf(filepath: str | Path, **kwargs: Any) -> Any:
     try:
         import mne
 
+        path = Path(filepath)
+        if path.suffix.lower() == ".hdr":
+            return read_raw_nirx(path, normalized_markers=True, **kwargs)
+        if path.suffix.lower() == ".nirs":
+            from fnirs_flow.acquisition.matlab_nirs import read_matlab_nirs
+            from fnirs_flow.acquisition.signals import to_mne
+            from fnirs_flow.data.native import native_files
+
+            native_files(path)
+            signal, geometry = read_matlab_nirs(path, position_unit=kwargs.pop("position_unit", None))
+            raw = to_mne(signal, geometry, track_acquisition=False)
+            raw._fnirs_flow_native = signal.metadata
+            return raw
         return mne.io.read_raw_snirf(str(filepath), **kwargs)
     except ImportError:
         raise ImportError(
@@ -63,7 +76,7 @@ def read_raw_snirf(filepath: str | Path, **kwargs: Any) -> Any:
         ) from None
 
 
-def read_raw_nirx(filepath: str | Path, **kwargs: Any) -> Any:
+def read_raw_nirx(filepath: str | Path, *, normalized_markers: bool = False, **kwargs: Any) -> Any:
     """Read a NIRx file using MNE-Python.
 
     Args:
@@ -76,7 +89,19 @@ def read_raw_nirx(filepath: str | Path, **kwargs: Any) -> Any:
     try:
         import mne
 
-        return mne.io.read_raw_nirx(str(filepath), **kwargs)
+        from fnirs_flow.acquisition.nirx_events import reconcile_nirx
+        from fnirs_flow.data.native import native_files, nirx_stem
+
+        source = Path(filepath)
+        headers = [source] if source.is_file() else [p for p in source.glob("*.hdr") if not p.name.startswith(".")]
+        if len(headers) == 1:
+            native_files(headers[0])
+        raw = mne.io.read_raw_nirx(str(filepath), **kwargs)
+        if len(headers) != 1:
+            return raw
+        # Aurora trigger and condition files use the run name without "_config".
+        companion_base = headers[0].with_name(nirx_stem(headers[0]) + ".hdr")
+        return reconcile_nirx(raw, companion_base, normalized_markers=normalized_markers)
     except ImportError:
         raise ImportError(
             "MNE-Python is required for NIRx reading. Install with: pip install fnirs-flow[mne]"

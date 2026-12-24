@@ -69,13 +69,23 @@ def read_native_recording(call: ScientificInputs) -> Any:
     if source is None:
         raise ValueError(f"{op} requires a recording path.")
     path = (context.parameters.get("_project_dir") or Path.cwd()) / Path(source)
+    if op == "iss_reader" and p.get("data_type", "frequency_domain") != "frequency_domain":
+        raise ValueError("ISS Imagent requires a frequency_domain BOXY recording")
+    if op == "kernel_reader":
+        from fnirs_flow.adapters.kernel_flow import read_kernel_flow
+
+        if p.get("data_type", "time_domain") != "time_domain":
+            raise ValueError("Kernel Flow requires time_domain data")
+        return read_kernel_flow(path, p.get("moment_order", 0))
     if op == "techen_reader":
         from fnirs_flow.adapters.techen_cw6 import read_techen_cw6
 
         return read_techen_cw6(path, position_unit=p.get("position_unit"))
     import mne
 
-    reader = {"nirx_reader": mne.io.read_raw_nirx, "hitachi_reader": mne.io.read_raw_hitachi,
+    from fnirs_flow.adapters.mne_nirs_io import read_raw_nirx
+
+    reader = {"nirx_reader": read_raw_nirx, "hitachi_reader": mne.io.read_raw_hitachi,
               "iss_reader": mne.io.read_raw_boxy}[op]
     return reader(path, preload=p.get("preload", True))
 
@@ -408,3 +418,56 @@ def detect_artifacts(call: ScientificInputs) -> Any:
     z = np.divide(np.abs(data - center), spread, where=spread > 0, out=np.zeros_like(data))
     mask = (z > threshold) | (spread == 0)
     return {"artifact_mask": mask, "threshold": threshold, "method": "channel_zscore"}
+
+
+def stratified_channel_qc(call: ScientificInputs) -> dict:
+    """Match SCI by physical pair. Every measured wavelength must pass."""
+    import re
+
+    p = call.parameters
+    qc = call.inputs.get("channel_qc", p.get("channel_qc"))
+    geometry = call.inputs.get("geometry", p.get("geometry"))
+    if not isinstance(qc, dict) or not isinstance(geometry, dict):
+        raise ValueError("Connect both channel_qc and geometry")
+    threshold, cutoff = p.get("sci_threshold"), p.get("short_channel_max_mm")
+    if threshold is None or type(threshold) not in (float, int) or not 0 <= threshold <= 1:
+        raise ValueError("Specify sci_threshold in [0, 1]")
+    if cutoff is None or type(cutoff) not in (float, int) or not np.isfinite(cutoff) or cutoff <= 0:
+        raise ValueError("Specify positive short_channel_max_mm")
+    names, scores = qc.get("channel_names", []), qc.get("sci_values", [])
+    if not len(names) or len(names) != len(scores) or len(set(names)) != len(names):
+        raise ValueError("Expected unique channel names paired with SCI values")
+    measured: dict[str, dict[str, float | None]] = {}
+    for name, score in zip(names, scores, strict=True):
+        match = re.fullmatch(r"(S[0-9]+_D[0-9]+) ([0-9.]+)", str(name))
+        key, wavelength = match.groups() if match else (str(name), "")
+        if score is not None and np.isfinite(float(score)) and abs(float(score)) > 1:
+            raise ValueError("SCI must lie in [-1, 1]")
+        measured.setdefault(key, {})[wavelength] = None if score is None else float(score)
+    distances = {}
+    for item in geometry.get("channels", []):
+        if "source_id" in item and "detector_id" in item:
+            key = f"{item['source_id']}_{item['detector_id']}"
+        else:
+            key = str(item.get("channel_name", item.get("channel_id", "")))
+        mm = item.get("distance_mm")
+        if not key or key in distances or mm is None or not np.isfinite(float(mm)) or float(mm) <= 0:
+            raise ValueError("Expected unique probe channels with positive distance_mm")
+        distances[key] = float(mm)
+    if distances.keys() != measured.keys() or len({tuple(sorted(v)) for v in measured.values()}) != 1:
+        raise ValueError("Channel identifiers and wavelengths must match across QC and geometry")
+    strata = {name: {"total": 0, "passed": 0, "invalid": 0} for name in ("short", "long")}
+    for key, mm in distances.items():
+        counts = strata["short" if mm <= cutoff else "long"]
+        values = list(measured[key].values())
+        valid = all(value is not None and np.isfinite(value) for value in values)
+        counts["total"] += 1
+        counts["invalid"] += int(not valid)
+        counts["passed"] += int(valid and all(value is not None and value >= threshold for value in values))
+    report = {}
+    for name, counts in strata.items():
+        total, passed = counts["total"], counts["passed"]
+        report[name] = {**counts, "failed": total - passed, "pass_rate": passed / total if total else None}
+    return {"qc_report": {**report, "sci_threshold": threshold, "short_channel_max_mm": cutoff,
+                          "denominator": "all matched physical pairs, including invalid SCI",
+                          "criterion": "all wavelengths >= sci_threshold"}}

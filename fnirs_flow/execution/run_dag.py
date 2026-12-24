@@ -41,7 +41,9 @@ from fnirs_flow.settings import Settings
 
 logger = logging.getLogger(__name__)
 
-_EXPLICIT_READERS = frozenset({"bids_import", "nirx_reader", "hitachi_reader", "iss_reader", "techen_reader"})
+_EXPLICIT_READERS = frozenset({
+    "bids_import", "kernel_reader", "nirx_reader", "hitachi_reader", "iss_reader", "techen_reader",
+})
 _REPORT_OPERATIONS = frozenset({"methods_report_generation", "methods_report", "reporting_checklist", "risk_register"})
 
 
@@ -159,8 +161,14 @@ def execute_run_dag(
     from fnirs_flow.execution.acquisition_handlers import OPERATIONS as acquisition_operations
     from fnirs_flow.execution.acquisition_handlers import AcquisitionAdapter, edge_inputs
     from fnirs_flow.execution.scientific_handlers import RESEARCH_OPERATIONS
+    from fnirs_flow.registry.meta_templates import META_OPERATIONS
+
+    core_operations = acquisition_operations | META_OPERATIONS
     acquisition_adapter = AcquisitionAdapter(run_outdir)
-    explicit_acquisition = any(
+    # Self-contained inputs never need an implicit optical read.
+    from fnirs_flow.execution.project_inputs import standalone_kind
+
+    explicit_acquisition = standalone_kind(dag) is not None or any(
         str(atom.get("operation")) in _EXPLICIT_READERS | {
             "omm_reader", "brainstorm_digitize_import", "nirs_spm_spatial_registration",
             "nirs_spm_anatomical_labeling",
@@ -474,7 +482,7 @@ def execute_run_dag(
 
                     # Get the appropriate adapter for this atom (MethodAtom-level)
                     atom_backend_id = resolve_atom_backend_id(atom, default_backend_id)
-                    if operation in acquisition_operations:
+                    if operation in core_operations:
                         adapter = acquisition_adapter
                     else:
                         worker = router.get(atom_backend_id)
@@ -490,13 +498,15 @@ def execute_run_dag(
                     params["_inputs"] = edge_inputs(
                         atom_id, edges_list, intermediate_state,
                         strict_sources={str(a["atom_id"]) for a in run_atoms
-                                        if a.get("operation") in acquisition_operations},
+                                        if a.get("operation") in core_operations},
                         legacy_discovery_raw=legacy_discovery_raw,
                     )
                     if operation in _EXPLICIT_READERS:
                         params["_data_path"] = run_ctx.data_path
                     if operation == "functional_connectivity_similarity":
                         params["_run_subject"] = run_ctx.subject
+                    if operation == "hb_stimulus_inference":
+                        params["_atom_id"] = atom_id
                     if operation == "dot_absorption_reconstruction":
                         params["_run_identity"] = [run_ctx.subject, run_ctx.session, run_ctx.task,
                                                    run_ctx.run, run_ctx.run_id]
@@ -506,14 +516,20 @@ def execute_run_dag(
                         params["_project_dir"] = host._active_project_dir
                     if operation in _REPORT_OPERATIONS:
                         params["_outdir"] = cleanup.enter_context(TemporaryDirectory(dir=run_outdir))
-                    if operation in acquisition_operations:
+                    if operation in core_operations:
                         import hashlib
                         import re
                         safe_id = re.sub(r"[^A-Za-z0-9_.-]", "_", atom_id)[:80]
                         suffix = hashlib.sha256(atom_id.encode()).hexdigest()[:8]
-                        params["_outdir"] = str(run_outdir / "atoms" / f"{safe_id}-{suffix}")
-                        params["_base_dir"] = str(next((parent for parent in run_outdir.parents
-                                                        if (parent / "compiled").is_dir()), Path.cwd()))
+                        atom_folder = Path("atoms") / f"{safe_id}-{suffix}"
+                        params["_outdir"] = str(run_outdir / atom_folder)
+                        if operation in META_OPERATIONS:
+                            # Binary working matrices stay local. Publish portable tables and reports.
+                            params["_local_dir"] = params["_outdir"]
+                            params["_outdir"] = str(outdir / "derivatives/scientific" / run_ctx.run_id / atom_folder)
+                        params["_base_dir"] = str(host._active_project_dir or next(
+                            (parent for parent in run_outdir.parents if (parent / "compiled").is_dir()), Path.cwd(),
+                        ))
                         params["_atom_id"] = atom_id
                         params["_declared_operation"] = declared_operation
                     if (source is not None and input_key and operation in CACHE_OPERATIONS
@@ -610,6 +626,9 @@ def execute_run_dag(
                     receipt_spec = host.registry.get(declared_operation)
                     if (atom.get("template_id") or declared_operation == "connectivity_analysis") and (
                         receipt_spec and receipt_spec.execution_route in {"generic_scientific", "deep_learning"}
+                        or (atom_backend_id == "cedalion" and receipt_spec
+                            and receipt_spec.execution_route == "native_adapter"
+                            and declared_operation not in {"snirf_reader", "optical_density", "beer_lambert_law"})
                         or declared_operation in {
                             "cv_check", "sci_check", "snr_check", "channel_distance_computation",
                             "extinction_coefficients", "peak_spectral_power", "ica",
@@ -650,13 +669,17 @@ def execute_run_dag(
                         host.atom_observer(operation, raw_input, params, result)
                     caught_warnings = list(caught)
 
-                if operation in acquisition_operations and isinstance(result, dict):
+                if operation in core_operations and isinstance(result, dict):
                     signal_output = result.get("signal", result.get("haemoglobin"))
                     if signal_output is not None:
                         raw_outputs[atom_id] = signal_output
                     else:
                         raw_outputs.pop(atom_id, None)
                     atom_result.provenance["backend_id"] = "core"
+                    if operation in META_OPERATIONS:
+                        from fnirs_flow.execution.meta_handlers import method_settings
+
+                        atom_result.provenance["method_settings"] = method_settings(result)
                 elif operation == "bids_import" and isinstance(result, dict):
                     raw_outputs[atom_id] = result["raw_data"]
                 elif operation in _EXPLICIT_READERS:

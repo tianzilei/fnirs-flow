@@ -213,6 +213,21 @@ class BuiltinOperationHandler(OperationHandler):
         )
 
     @staticmethod
+    def _execute_hb_stimulus_inference(context: OperationContext) -> Any:
+        params = resolve_builtin_parameters("hb_stimulus_inference", context.parameters)
+        hb = params.get("_inputs", {}).get("haemoglobin")
+        if hb is None:
+            raise ValueError("Connect haemoglobin to Hb Stimulus Inference.")
+        return context.adapter.hb_stimulus_inference(
+            hb, atom_id=context.parameters.get("_atom_id"),
+            **{key: params[key] for key in ("durations", "hrf_model", "polarity", "min_score",
+                                              "min_fraction", "min_separation_s", "baseline_s", "pairs",
+                                              "support_mode", "neighborhood_size", "score_mode", "min_projection_sd",
+                                              "short_regression", "max_short_distance_mm")
+                   if key in params}
+        )
+
+    @staticmethod
     def _execute_cardiac_coupling_report(context: OperationContext) -> Any:
         params = resolve_builtin_parameters("cardiac_coupling_report", context.parameters)
         optical_density = params.get("_inputs", {}).get("od_data")
@@ -265,6 +280,12 @@ class BuiltinOperationHandler(OperationHandler):
         }
         if params["nonfinite_policy"] != "error":
             kwargs["nonfinite_policy"] = params["nonfinite_policy"]
+        inputs = context.parameters.get("_inputs", {})
+        if "qc_exclusions" in inputs:
+            from fnirs_flow.adapters.mne_nirs_analysis import qc_exclusion_indices
+
+            excluded = qc_exclusion_indices(context.raw, inputs["qc_exclusions"])
+            design_matrix = {**design_matrix, "qc_excluded_indices": excluded}
         return context.adapter.fit_first_level_glm(context.raw, design_matrix, **kwargs)
 
     @staticmethod
