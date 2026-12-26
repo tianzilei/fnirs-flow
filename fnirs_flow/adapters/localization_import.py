@@ -210,9 +210,7 @@ def _resolve_source_path(source_path: str | Path, base_dir: str | Path | None) -
     if source.is_absolute():
         return source
     if base_dir is not None:
-        candidate = Path(base_dir) / source
-        if candidate.exists():
-            return candidate
+        return Path(base_dir) / source
     return source
 
 
@@ -243,8 +241,15 @@ def _read_coordinate_source(source, stage, template_id, channel_mapping_path):
             raise ValueError("LOCALIZATION_IDENTITY_CONFLICT: configured stage/template differs from saved result")
         key = "cortex_mni_mm" if document["stage"] == "mni_cortex" else "head_mni_mm"
         rows = []
+        seen = set()
         for channel in document["channels"]:
+            channel_id = channel["channel_id"]
+            if type(channel_id) is not int or channel_id < 1 or channel_id in seen:
+                raise ValueError("LOCALIZATION_JSON_CHANNEL_ID_INVALID")
+            seen.add(channel_id)
             xyz = channel[key]
+            if not isinstance(xyz, list) or len(xyz) != 3 or any(_parse_float(v) is None for v in xyz):
+                raise ValueError("LOCALIZATION_JSON_COORDINATES_INVALID")
             rows.append(
                 {
                     **channel,
@@ -267,10 +272,13 @@ def _read_coordinate_source(source, stage, template_id, channel_mapping_path):
             raise ValueError("LOCALIZATION_IDENTITY_CONFLICT: template differs from saved MAT")
         if saved.get("coordinate_stage", "mni_cortex") != "mni_cortex":
             raise ValueError("LOCALIZATION_IDENTITY_CONFLICT: saved MAT stage is not cortical MNI")
+        if np.iscomplexobj(saved["ch_MNI_mm"]):
+            raise ValueError("LOCALIZATION_MAT_COORDINATES_INVALID")
         coordinates = np.asarray(saved["ch_MNI_mm"], float)
         if coordinates.ndim == 1:
             coordinates = coordinates[:, None]
-        if coordinates.shape[0] != 4 or not np.allclose(coordinates[3], 1):
+        if (coordinates.ndim != 2 or coordinates.shape[0] != 4 or not coordinates.size
+                or not np.isfinite(coordinates).all() or not np.allclose(coordinates[3], 1, atol=1e-12, rtol=0)):
             raise ValueError("LOCALIZATION_MAT_COORDINATES_INVALID")
         mappings = _read_csv_rows(Path(channel_mapping_path))
         indexes = [int(row["row_index"]) for row in mappings]
@@ -282,6 +290,8 @@ def _read_coordinate_source(source, stage, template_id, channel_mapping_path):
         ):
             raise ValueError("LOCALIZATION_MAT_MAPPING_MISMATCH")
         if "channel_id" in saved:
+            if np.iscomplexobj(saved["channel_id"]):
+                raise ValueError("LOCALIZATION_MAT_MAPPING_MISMATCH")
             saved_ids = np.asarray(saved["channel_id"], dtype=float).reshape(-1)
             if (
                 saved_ids.shape != (coordinates.shape[1],)
@@ -317,7 +327,14 @@ def _read_csv_rows(path: Path) -> list[dict[str, str]]:
         reader = csv.DictReader(stream)
         if not reader.fieldnames:
             raise ValueError(f"Projection coordinate CSV has no header: {path}")
-        return [{str(key): value for key, value in row.items()} for row in reader]
+        if len(reader.fieldnames) != len(set(reader.fieldnames)):
+            raise ValueError("Duplicate coordinate column")
+        rows = list(reader)
+        if any(None in row or None in row.values() for row in rows):
+            raise ValueError("Coordinate row does not match column count")
+        if any(row.get("unit", "").strip().casefold() not in {"", "mm"} for row in rows):
+            raise ValueError("Expected coordinates in mm")
+        return rows
 
 
 def _select_coordinate_columns(
@@ -330,6 +347,8 @@ def _select_coordinate_columns(
             str(coordinate_columns.get("y", "")),
             str(coordinate_columns.get("z", "")),
         )
+        if len(set(selected)) != 3 or not all(selected):
+            raise ValueError("Expected three distinct coordinate columns")
         missing = [column for column in selected if column not in headers]
         if missing:
             raise ValueError(f"Configured coordinate columns not found: {missing}")

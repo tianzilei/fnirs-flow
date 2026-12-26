@@ -104,6 +104,83 @@ def test_real_parquet_checks_original_spaces(resources):
         read_studyset(path, "fixture", space_policy="error")
 
 
+def test_invalid_reference_and_text_parameters(refs, tmp_path):
+    from fnirs_flow.analysis.meta_reference import annotate, read_studyset
+
+    with pytest.raises(ValueError, match="release"):
+        read_studyset(tmp_path, " ")
+    with pytest.raises(ValueError, match="selection policy"):
+        read_studyset(tmp_path, "v1", study_policy="all")
+    with pytest.raises(ValueError, match="NIMADS"):
+        read_studyset(tmp_path / "data.csv", "v1")
+    with pytest.raises(ValueError, match="Missing"):
+        read_studyset(tmp_path, "v1")
+    texts = refs["texts"]
+    field = next(key for key in texts.table if key != "id")
+    with pytest.raises(ValueError, match="text field"):
+        annotate(texts, "id", "count", 1, 1)
+    with pytest.raises(ValueError, match="weighting"):
+        annotate(texts, field, "unknown", 1, 1)
+    with pytest.raises(ValueError, match="min_df"):
+        annotate(texts, field, "tfidf", len(texts.table) + 1, 1)
+
+
+def test_parquet_joins_reject_misaligned_or_corrupt_data(resources, tmp_path):
+    pytest.importorskip("pyarrow")
+    import pandas as pd
+
+    from fnirs_flow.analysis.meta_reference import read_studyset
+
+    def save(table, **columns):
+        pd.DataFrame(columns).to_parquet(tmp_path / (table + ".parquet"), index=False)
+
+    keys = dict(id=["a", "b"], study_id=["s1", "s2"], contrast_id=["x", "y"])
+    coordinates = dict(**keys, space=["MNI", "MNI"], x=[0., 1.], y=[0., 1.], z=[0., 1.])
+    save("studies", study_id=["s1", "s2"], name=["A", "B"])
+    save("analyses", **keys)
+    save("coordinates", **coordinates)
+    save("annotations", id=["b", "a"], topic__motor=[2., 1.])
+    data, _ = read_studyset(tmp_path, "v1", feature_group="topic")
+    assert data["features"].values.toarray().tolist() == [[1.], [2.]]
+    save("texts", id=["a", "b"])
+    save("annotations", id=["b", "a"], topic__motor=[-1., 1.])
+    with pytest.raises(ValueError, match="non-negative"):
+        read_studyset(tmp_path, "v1", feature_group="topic")
+    save("texts", id=["b", "a"], abstract=["second", "first"])
+    data, _ = read_studyset(tmp_path, "v1")
+    assert data["texts"].table.abstract.tolist() == ["first", "second"]
+    for changes, message in [
+        (dict(id=["a", "c"]), "unknown analysis"),
+        (dict(study_id=["s2", "s1"]), "disagrees"),
+        (dict(space=["invalid", "invalid"]), "No eligible"),
+    ]:
+        save("coordinates", **{**coordinates, **changes})
+        with pytest.raises(ValueError, match=message):
+            read_studyset(tmp_path, "v1")
+    save("coordinates", **coordinates)
+    save("analyses", **{**keys, "study_id": ["s1", "unknown"]})
+    with pytest.raises(ValueError, match="Unknown parent"):
+        read_studyset(tmp_path, "v1")
+    save("analyses", **{**keys, "contrast_id": ["x", ""]})
+    with pytest.raises(ValueError, match="study/analysis key"):
+        read_studyset(tmp_path, "v1")
+
+
+def test_nimads_without_optional_titles(resources, monkeypatch):
+    from types import SimpleNamespace
+
+    import pandas as pd
+    from nimare.studyset import Studyset
+
+    from fnirs_flow.analysis.meta_reference import _nimads
+
+    keys = pd.DataFrame(dict(id=["a"], study_id=["s"], contrast_id=["c"]))
+    source = SimpleNamespace(metadata=keys, texts=pd.DataFrame(), coordinates=keys.copy())
+    monkeypatch.setattr(Studyset, "from_nimads", lambda path, target: source)
+    analyses, _, annotations = _nimads("reference.json", "")
+    assert analyses.equals(keys) and annotations is None
+
+
 def test_native_features_and_row_permutations(refs):
     from fnirs_flow.analysis.meta_roi import decode, select
 
@@ -201,7 +278,7 @@ def test_standalone_title_csv_and_project_boundary(resources, tmp_path):
         text_term_annotation(OperationContext(None, None, p))
 
 
-def test_independent_reverse_test_and_sparse_terms(resources):
+def test_independent_reverse_test_and_sparse_terms(resources, monkeypatch):
     import numpy as np
     import pandas as pd
     from scipy.sparse import csr_matrix
@@ -230,3 +307,61 @@ def test_independent_reverse_test_and_sparse_terms(resources):
     for bad in ({"prior": 1}, {"correction": ""}, {"frequency_threshold": 0}, {"min_studies": 1.5}):
         with pytest.raises(ValueError):
             decode(ref, groups, f, {**PARAMS, **bad})
+    # The constant column keeps all studies informative, leaving one testable term.
+    single = replace(f, terms=["motor", "constant"], values=f.values[:, [0, 3]])
+    result = decode(ref, groups, single, PARAMS)
+    assert "forward_test_suppressed" in result["audit"]
+    assert "pForward" not in result["results"][0]
+    assert "pReverse" in result["results"][0]
+    with pytest.raises(ValueError, match="Term matrix"):
+        decode(ref, groups, replace(f, ids=ids[:-1]), PARAMS)
+    with pytest.raises(ValueError, match="Unknown inference"):
+        decode(ref, groups, f, {**PARAMS, "inference": "unknown"})
+    with pytest.raises(ValueError, match="Both groups"):
+        decode(ref, groups, replace(f, ids=ids[:60], values=f.values[:60]), PARAMS)
+    with monkeypatch.context() as patch:
+        patch.setattr("fnirs_flow.analysis.meta_roi.MAX_INFERENCE_CELLS", 239)
+        with pytest.raises(ValueError, match="matrix exceeds"):
+            decode(ref, groups, f, PARAMS)
+
+    def invalid_statistics(*args, features, **kwargs):
+        return pd.DataFrame({"pReverse": np.nan}, index=features)
+
+    monkeypatch.setattr("nimare.decode.discrete.neurosynth_decode", invalid_statistics)
+    with pytest.raises(ValueError, match="Nonfinite NiMARE"):
+        decode(ref, groups, f, PARAMS)
+
+
+def test_invalid_roi_grids_and_outside_coordinates(refs, tmp_path):
+    import nibabel as nib
+    import numpy as np
+
+    from fnirs_flow.analysis.meta_roi import _mask_hits, select
+
+    ref = refs["studyset"]
+    path = tmp_path / "mask.nii"
+    params = dict(roi_mode="mask", roi_name="Test", template_id="mni152_2mm")
+    with pytest.raises(ValueError, match="Specify the ROI"):
+        select(ref, {**SPHERE, "roi_name": " "})
+    with pytest.raises(ValueError, match="Radius"):
+        select(ref, {**params, "radius_mm": 1}, mask=path)
+    with pytest.raises(ValueError, match="NIfTI"):
+        select(ref, params, mask=path.with_suffix(".txt"))
+    data = np.ones((2, 2, 2), dtype=np.uint8)
+    img = nib.Nifti1Image(data, np.eye(4))
+    nib.save(img, path)
+    with pytest.raises(ValueError, match="3-D mm"):
+        select(ref, params, mask=path)
+    img.header.set_xyzt_units("mm")
+    img.set_sform(None, code=0)
+    nib.save(img, path)
+    with pytest.raises(ValueError, match="explicit affine"):
+        select(ref, params, mask=path)
+    img.set_sform(np.diag([0., 1., 1., 1.]), code=2)
+    nib.save(img, path)
+    with pytest.raises(ValueError, match="Singular"):
+        select(ref, params, mask=path)
+    img.set_sform(np.eye(4), code=2)
+    nib.save(img, path)
+    hits, info = _mask_hits(path, np.array([[1., 1., 1.], [1e25, 0., 0.]]))
+    assert hits.tolist() == [True, False] and info["outside_grid"] == 1

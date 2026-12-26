@@ -6,7 +6,43 @@ import numpy as np
 import pytest
 
 from fnirs_flow.processed_hb import run_continuous_vas_models, write_continuous_vas_derivatives
-from fnirs_flow.processed_hb.ml import nested_grouped_regression, validate_information_boundary
+from fnirs_flow.processed_hb.ml import (
+    _fit_transform,
+    _ridge_fit,
+    nested_grouped_regression,
+    validate_information_boundary,
+)
+
+
+@pytest.mark.parametrize("alpha", [0.0, 1e-18, 0.1])
+def test_ridge_matches_augmented_least_squares_for_collinear_masked_inputs(alpha):
+    t = np.linspace(-1, 1, 100)
+    z = np.sin(10 * t)
+    x = np.c_[np.ones_like(t), t, t + 1e-9 * z]
+    y = np.c_[0.5 + t + 0.01 * z, 1.0 + t - 0.01 * z]
+    y[:12, 1] = np.nan
+    beta = _ridge_fit(x, y, alpha)
+    for index, response in enumerate(y.T):
+        valid = np.isfinite(response)
+        design = np.vstack([x[valid], np.sqrt(alpha) * np.eye(3)[1:]])
+        reference = np.linalg.lstsq(design, np.r_[response[valid], 0, 0], rcond=None)[0]
+        np.testing.assert_allclose(x @ beta[:, index], x @ reference, atol=1e-7, rtol=1e-6)
+
+
+def test_constant_decimal_column_cannot_replace_the_varying_principal_component():
+    x = np.c_[[0.1, 0.1, 0.1, 0.2], np.arange(4.)]
+    train, held, params = _fit_transform(x, np.arange(3), np.array([3]), pca_components=1)
+    assert params["scale"][0] == 1.0
+    np.testing.assert_allclose(np.abs(train[:, 0]), [1, 0, 1], atol=1e-14)
+    assert abs(held[0, 0]) == pytest.approx(2.0)
+
+
+def test_fold_imputation_uses_only_observed_finite_training_values():
+    x = np.array([[1, np.nan], [3, np.nan], [np.inf, np.nan], [90, 10]])
+    train, held, params = _fit_transform(x, np.arange(3), np.array([3]))
+    np.testing.assert_array_equal(params["median"], [2, 0])
+    assert np.isfinite(train).all() and np.isfinite(held).all()
+    assert np.all(train[:, 1] == 0)
 
 
 def test_nested_grouped_regression_has_disjoint_subject_folds():

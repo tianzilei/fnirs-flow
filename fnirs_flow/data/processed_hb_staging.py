@@ -20,7 +20,7 @@ _TABLES = ("fnirs_signal_provenance.csv", "analysis_population_manifest.csv")
 _INPUTS = (*_TABLES, "fnirs_events.tsv", "contrast_matrix.csv")
 
 
-def _external(value: str, root: Path) -> ProjectURI:
+def _external(value: str, root: Path, digest: str = "") -> ProjectURI:
     if value.startswith("external-data://"):
         return create_external_data_uri(_DATASET, ProjectURI(value).path.as_posix())
     path = Path(value)
@@ -28,7 +28,13 @@ def _external(value: str, root: Path) -> ProjectURI:
         try:
             path = path.resolve().relative_to(root)
         except ValueError:
-            # A manifest from a different machine can still be rebound by filename.
+            # A basename alone is not evidence of recording identity.
+            local = (root / path.name).resolve()
+            if (
+                not digest or not local.is_relative_to(root) or not local.is_file()
+                or sha256_file(local) != digest.lower()
+            ):
+                raise ValueError("Rebinding an external filename requires a matching SHA-256 digest.")
             path = Path(path.name)
     return create_external_data_uri(_DATASET, path.as_posix())
 
@@ -42,19 +48,25 @@ def _stage_table(source: Path, target: Path, root: Path) -> None:
     for row in rows:
         signal = row.get("fnirs_signal_path") or row.get("fnirs_signal_uri")
         if signal:
-            uri = str(_external(signal, root))
+            expected = row.get("input_sha256") or row.get("sha256") or row.get("fnirs_signal_sha256") or ""
+            uri = str(_external(signal, root, expected.strip()))
             if "fnirs_signal_path" in row:
                 row["fnirs_signal_path"] = uri
             if "fnirs_signal_uri" in fields:
                 row["fnirs_signal_uri"] = uri
         if row.get("artifact_mask_uri"):
-            row["artifact_mask_uri"] = str(_external(row["artifact_mask_uri"], root))
+            row["artifact_mask_uri"] = str(
+                _external(row["artifact_mask_uri"], root, row.get("artifact_mask_sha256", "").strip())
+            )
         for key in ("window_set_uri", "window_set_path"):
             if not row.get(key):
                 continue
-            window = _external(row[key], root)
-            local = resolve_external_data_uri(window, {_DATASET: root})
-            if not local and root != source.parent.resolve():
+            candidate = Path(row[key])
+            table_root = source.parent.resolve()
+            base = table_root if candidate.is_absolute() and candidate.resolve().is_relative_to(table_root) else root
+            window = _external(row[key], base, row.get("window_set_sha256", "").strip())
+            local = resolve_external_data_uri(window, {_DATASET: base})
+            if not local and root != table_root and not candidate.is_absolute():
                 window = _external(row[key], source.parent.resolve())
                 local = resolve_external_data_uri(window, {_DATASET: source.parent})
             if local and local.is_file():

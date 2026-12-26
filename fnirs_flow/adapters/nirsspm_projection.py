@@ -99,7 +99,10 @@ def run_nirsspm_surface_projection_csv(
         raise ValueError(f"No rows contained complete head-surface coordinates in columns {head_cols}")
 
     projector = NirsspmSurfaceProjector.from_reference_dir(reference_dir or DEFAULT_REFERENCE_DIR)
-    projected_points = projector.project_head_to_cortex(input_points)
+    np = _require_numpy()
+    projected_points = np.asarray(projector.project_head_to_cortex(input_points), dtype=float)
+    if projected_points.shape != (len(input_points), 3) or not np.isfinite(projected_points).all():
+        raise ValueError("Expected one finite projected XYZ coordinate for each input")
 
     source_stat = source.stat()
     coordinate_set = coordinate_set_id or _first_nonempty(rows, "group_id") or source.stem
@@ -132,7 +135,9 @@ def run_nirsspm_surface_projection_csv(
             if not any(value is None for value in ref_xyz):
                 complete_ref = [float(value) for value in ref_xyz if value is not None]
                 diff = [float(projected_xyz[i]) - complete_ref[i] for i in range(3)]
-                distance = math.sqrt(sum(value * value for value in diff))
+                distance = math.hypot(*diff)
+                if not math.isfinite(distance):
+                    raise ValueError("Projection discrepancy exceeds numeric range")
                 distances.append(distance)
                 output_row.update(
                     {
@@ -277,13 +282,26 @@ class NirsspmSurfaceProjector:
         return np.asarray([back_projection(self.brain_surface_edge, point) for point in averaged], dtype=float)
 
 
+def _projection_inputs(surface: Any, point: Any) -> tuple[Any, Any]:
+    np = _require_numpy()
+    mesh, xyz = np.asarray(surface, dtype=float), np.asarray(point, dtype=float)
+    if (mesh.ndim != 2 or mesh.shape[1] != 3 or not len(mesh) or xyz.shape != (3,)
+            or not np.isfinite(mesh).all() or not np.isfinite(xyz).all()):
+        raise ValueError("Projection requires a nonempty finite XYZ surface and a finite point")
+    return mesh, xyz
+
+
 def projection_bs(surface_xyz: Any, point: Any) -> Any:
     """Rewrite of NIRS-SPM ``ProjectionBS_f``."""
     np = _require_numpy()
-    point_array = np.asarray(point, dtype=float)
-    distances = np.sqrt(np.sum((surface_xyz - point_array) ** 2, axis=1))
-    sorted_indexes = np.argsort(distances)
-    top_count = max(1, round(surface_xyz.shape[0] * 0.05))
+    surface_xyz, point_array = _projection_inputs(surface_xyz, point)
+    with np.errstate(over="ignore"):
+        distances = np.sqrt(np.sum((surface_xyz - point_array) ** 2, axis=1))
+    if not np.isfinite(distances).all():
+        raise ValueError("Projection distance exceeds numeric range")
+    sorted_indexes = np.argsort(distances, kind="stable")
+    # MATLAB rounds positive half-integers up. Five percent is exactly n / 20.
+    top_count = max(1, (surface_xyz.shape[0] + 10) // 20)
     close_count = min(200, surface_xyz.shape[0])
     xyz_top = surface_xyz[sorted_indexes[:top_count], :]
     xyz_close = surface_xyz[sorted_indexes[:close_count], :]
@@ -297,14 +315,14 @@ def projection_bs(surface_xyz: Any, point: Any) -> Any:
         foot_points = point_array + t_values[:, None] * point_vector
     rod_distances = np.sqrt(np.sum((xyz_top - foot_points) ** 2, axis=1))
 
-    rod = np.empty((0, 3), dtype=float)
-    rod_radius = 0
-    while rod.size == 0:
-        rod_radius += 1
-        rod = xyz_top[rod_distances <= rod_radius, :]
+    # The first nonempty integer-radius cylinder has radius ceil(minimum).
+    if not np.isfinite(rod_distances).all():
+        raise ValueError("Invalid surface projection distances")
+    rod_radius = max(1, math.ceil(float(rod_distances.min())))
+    rod = xyz_top[rod_distances <= rod_radius, :]
 
     vicinity_distances = np.sqrt(np.sum((rod - point_array) ** 2, axis=1))
-    vicinity_indexes = np.argsort(vicinity_distances)
+    vicinity_indexes = np.argsort(vicinity_distances, kind="stable")
     vicinity_count = min(3, rod.shape[0])
     return rod[vicinity_indexes[:vicinity_count], :].mean(axis=0)
 
@@ -312,9 +330,12 @@ def projection_bs(surface_xyz: Any, point: Any) -> Any:
 def back_projection(surface_edge_xyz: Any, point: Any) -> Any:
     """Rewrite of NIRS-SPM ``BackProjectionf``."""
     np = _require_numpy()
-    point_array = np.asarray(point, dtype=float)
-    distances = np.sqrt(np.sum((surface_edge_xyz - point_array) ** 2, axis=1))
-    indexes = np.argsort(distances)[:3]
+    surface_edge_xyz, point_array = _projection_inputs(surface_edge_xyz, point)
+    with np.errstate(over="ignore"):
+        distances = np.sqrt(np.sum((surface_edge_xyz - point_array) ** 2, axis=1))
+    if not np.isfinite(distances).all():
+        raise ValueError("Projection distance exceeds numeric range")
+    indexes = np.argsort(distances, kind="stable")[:3]
     return surface_edge_xyz[indexes, :].mean(axis=0)
 
 
@@ -343,9 +364,7 @@ def _resolve_source_path(source_path: str | Path, base_dir: str | Path | None) -
     if source.is_absolute():
         return source
     if base_dir is not None:
-        candidate = Path(base_dir) / source
-        if candidate.exists():
-            return candidate
+        return Path(base_dir) / source
     return source
 
 
@@ -354,7 +373,14 @@ def _read_csv_rows(content: bytes, path: Path) -> list[dict[str, str]]:
         reader = csv.DictReader(stream)
         if not reader.fieldnames:
             raise ValueError(f"NIRS-SPM projection CSV has no header: {path}")
-        return [{str(key): value for key, value in row.items()} for row in reader]
+        if len(reader.fieldnames) != len(set(reader.fieldnames)):
+            raise ValueError("Duplicate coordinate column")
+        rows = list(reader)
+        if any(None in row or None in row.values() for row in rows):
+            raise ValueError("Coordinate row does not match column count")
+        if any(row.get("unit", "").strip().casefold() not in {"", "mm"} for row in rows):
+            raise ValueError("Expected coordinates in mm")
+        return rows
 
 
 def _select_xyz_columns(
@@ -365,6 +391,8 @@ def _select_xyz_columns(
 ) -> tuple[str, str, str]:
     if configured:
         selected = (str(configured.get("x", "")), str(configured.get("y", "")), str(configured.get("z", "")))
+        if len(set(selected)) != 3 or not all(selected):
+            raise ValueError("Expected three distinct coordinate columns")
         missing = [column for column in selected if column not in headers]
         if missing:
             raise ValueError(f"Configured {label} coordinate columns not found: {missing}")
@@ -397,7 +425,8 @@ def _parse_float(value: Any) -> float | None:
     if not text:
         return None
     try:
-        return float(text)
+        parsed = float(text)
+        return parsed if math.isfinite(parsed) else None
     except ValueError:
         return None
 
@@ -418,24 +447,30 @@ def _projection_stem_for_source(output_dir: Path, coordinate_set: str, source: P
 
     base = _safe_stem(coordinate_set)
     manifest_path = output_dir / f"{base}_nirsspm_surface_projection_manifest.json"
-    if not manifest_path.is_file():
+    def occupied(stem: str) -> bool:
+        return any((output_dir / f"{stem}_nirsspm_surface_projection{suffix}").exists()
+                   for suffix in (".json", ".csv", "_manifest.json"))
+
+    if not occupied(base):
         return base
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         manifest = {}
     stat = source.stat()
+    source_sha = hashlib.sha256(source.read_bytes()).hexdigest()
     same_source = (
-        str(manifest.get("source_file", "")) == str(source)
+        manifest.get("source_sha256") == source_sha
+        and str(manifest.get("source_file", "")) == str(source)
         and int(manifest.get("source_file_size", -1)) == stat.st_size
         and int(manifest.get("source_file_modified", -1)) == stat.st_mtime_ns
     )
     if same_source:
         return base
-    digest = hashlib.sha256(source.read_bytes()).hexdigest()[:8]
+    digest = source_sha[:8]
     candidate = _safe_stem(f"{base}_{source.stem}_{digest}")
     candidate_manifest = output_dir / f"{candidate}_nirsspm_surface_projection_manifest.json"
-    if candidate_manifest.exists():
+    if occupied(candidate):
         raise FileExistsError(
             "NIRSSPM_OUTPUT_CONFLICT: refusing to overwrite projection artifacts "
             f"from a different source: {candidate_manifest}"
@@ -456,16 +491,17 @@ def _summarize_distances(distances: list[float]) -> dict[str, Any]:
         return {"matched_reference_rows": 0}
     sorted_distances = sorted(distances)
     count = len(sorted_distances)
+    scale = max(sorted_distances) or 1.0
     median = (
         sorted_distances[count // 2]
         if count % 2
-        else (sorted_distances[count // 2 - 1] + sorted_distances[count // 2]) / 2
+        else sorted_distances[count // 2 - 1] + (sorted_distances[count // 2] - sorted_distances[count // 2 - 1]) / 2
     )
     return {
         "matched_reference_rows": count,
-        "mean_distance_mm": sum(sorted_distances) / count,
+        "mean_distance_mm": scale * (math.fsum(value / scale for value in sorted_distances) / count),
         "median_distance_mm": median,
-        "rmse_distance_mm": math.sqrt(sum(value * value for value in sorted_distances) / count),
+        "rmse_distance_mm": scale * math.sqrt(math.fsum((v / scale) ** 2 for v in sorted_distances) / count),
         "max_distance_mm": max(sorted_distances),
         "within_5mm_count": sum(value <= 5 for value in sorted_distances),
         "within_10mm_count": sum(value <= 10 for value in sorted_distances),

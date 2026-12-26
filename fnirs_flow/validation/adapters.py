@@ -30,28 +30,19 @@ def validate_adapters(flow: FlowGraph) -> list[RiskItem]:
 
         # If both have backends and they're different, check for bridge
         if source_backend and target_backend and source_backend != target_backend:
-            # Check if there's an adapter that can bridge them
-            has_bridge = False
-            if edge.adapter_id:
-                adapter = adapter_map.get(edge.adapter_id)
-                if adapter and hasattr(adapter, 'bridge_backends'):
-                    has_bridge = True
-
-            if not has_bridge:
-                risks.append(
-                    RiskItem(
-                        risk_id=f"backend-bridge-required-{edge.id}",
-                        code="BACKEND_BRIDGE_REQUIRED",
-                        severity="fatal",
-                        domain="adapter",
-                        affected_object=f"edge:{edge.id}",
-                        message=(
-                            f"Mixed backend connection without bridge: "
-                            f"{source_backend} -> {target_backend}"
-                        ),
-                        suggested_action="Add an adapter that bridges these backends or use the same backend",
-                    )
+            # AdapterDefinition describes port conversion only. A selected
+            # schema adapter does not provide a backend data bridge.
+            risks.append(
+                RiskItem(
+                    risk_id=f"backend-bridge-required-{edge.id}",
+                    code="BACKEND_BRIDGE_REQUIRED",
+                    severity="fatal",
+                    domain="adapter",
+                    affected_object=f"edge:{edge.id}",
+                    message=f"Mixed backend connection without bridge: {source_backend} -> {target_backend}",
+                    suggested_action="Use the same backend on this connection",
                 )
+            )
 
     for edge in flow.edges:
         source_atom = node_map.get(edge.source)
@@ -88,7 +79,7 @@ def validate_adapters(flow: FlowGraph) -> list[RiskItem]:
             continue
 
         # Check if schemas match directly
-        if schema_accepts(source_port.port_schema, target_port.port_schema):
+        if not edge.adapter_id and schema_accepts(source_port.port_schema, target_port.port_schema):
             continue
 
         # Check if an adapter is specified or can resolve
@@ -101,7 +92,7 @@ def validate_adapters(flow: FlowGraph) -> list[RiskItem]:
                         RiskItem(
                             risk_id=f"adapter-type-mismatch-{edge.id}",
                             code="ADAPTER_TYPE_MISMATCH",
-                            severity="medium",
+                            severity="fatal",
                             domain="adapter",
                             affected_object=f"edge:{edge.id}",
                             message=(

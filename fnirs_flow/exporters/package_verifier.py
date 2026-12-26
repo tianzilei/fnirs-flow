@@ -6,18 +6,18 @@ import hashlib
 import json
 import stat
 import zipfile
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from pydantic import BaseModel, Field
 
 from fnirs_flow.execution.method_files import METHODS_FILE, PROCESSED_MANIFEST, PROCESSED_METHODS_FILE, REPORT_MEMBERS
 from fnirs_flow.exporters.package_policy import (
     ABSOLUTE_MAX_PACKAGE_BYTES,
-    MAX_MANIFEST_BYTES,
+    is_safe_member_path,
     required_package_files,
     validate_archive_size,
+    validate_export_profile,
 )
-from fnirs_flow.infrastructure.filesystem import is_macos_metadata_path
 from fnirs_flow.infrastructure.portability import (
     find_archive_absolute_path_records,
     format_archive_portability_error,
@@ -71,7 +71,9 @@ def verify_package(
     try:
         with zipfile.ZipFile(package_path, "r") as zf:
             try:
-                validate_archive_size(zf, package_path.stat().st_size, allow_large_package=allow_large_package)
+                manifest_data = validate_archive_size(
+                    zf, package_path.stat().st_size, allow_large_package=allow_large_package,
+                )
             except ValueError as exc:
                 result.valid = False
                 result.errors.append(str(exc))
@@ -84,29 +86,9 @@ def verify_package(
                 result.valid = False
                 result.errors.append(format_archive_portability_error(path_findings))
                 return result
-            # Check for manifest (exact match for "manifest.json")
-            manifest_path = None
-            for name in zf.namelist():
-                if name == "manifest.json":
-                    manifest_path = name
-                    break
-
-            if manifest_path is None:
+            if manifest_data is None:
                 result.valid = False
                 result.errors.append("No manifest.json found in package")
-                return result
-
-            # Read and validate manifest
-            try:
-                manifest_info = zf.getinfo(manifest_path)
-                if manifest_info.file_size > MAX_MANIFEST_BYTES:
-                    result.valid = False
-                    result.errors.append("manifest.json exceeds the 1 MiB size limit")
-                    return result
-                manifest_data = json.loads(zf.read(manifest_info))
-            except json.JSONDecodeError as e:
-                result.valid = False
-                result.errors.append(f"Invalid manifest.json: {e}")
                 return result
 
             # Check schema version
@@ -117,43 +99,40 @@ def verify_package(
             # Check profile
             profile = manifest_data.get("profile", "")
             result.profile = profile
+            if profile:
+                validate_export_profile(profile)
             if expected_profile and profile != expected_profile:
                 result.warnings.append(f"Profile mismatch: expected {expected_profile}, got {profile}")
 
             # Check required files based on profile
             required_files = required_package_files(profile)
             manifest_files = manifest_data.get("files", {})
+            archive_files = {info.filename for info in zf.infolist() if not info.is_dir()}
 
             for req_file in required_files:
                 result.checked_files.append(req_file)
                 if req_file not in manifest_files:
                     result.missing_files.append(req_file)
 
-            # Verify checksums
+            # The manifest cannot checksum itself. Every remaining declared
+            # file must exist and be verifiable, including optional outputs.
             for file_path, file_info in manifest_files.items():
-                if file_path in zf.namelist():
-                    expected_checksum = file_info.get("sha256", "")
-                    if expected_checksum:
-                        actual_checksum = _compute_file_hash(zf, file_path)
-                        if actual_checksum != expected_checksum:
-                            result.checksum_mismatches.append(file_path)
-                elif file_path in required_files or file_path in REPORT_MEMBERS or file_path == "methods.txt":
-                    # A manifest entry is not proof that the member exists.
-                    if file_path not in result.missing_files:
-                        result.missing_files.append(file_path)
-                else:
-                    result.warnings.append(f"File in manifest but not in archive: {file_path}")
+                if file_path not in archive_files:
+                    result.missing_files.append(file_path)
+                elif file_path != "manifest.json":
+                    expected = file_info.get("sha256")
+                    if not expected or _compute_file_hash(zf, file_path) != expected:
+                        result.checksum_mismatches.append(file_path)
 
-            # Check for unexpected files
-            archive_files = set(zf.namelist())
-            manifest_file_set = set(manifest_files.keys())
-            unexpected = archive_files - manifest_file_set - {manifest_path}
+            unexpected = archive_files - manifest_files.keys() - {"manifest.json"}
             if unexpected:
-                result.warnings.append(f"Unexpected files in archive: {unexpected}")
+                result.errors.append(f"Unexpected files in archive: {sorted(unexpected)}")
+            excluded = {item["name"] for item in manifest_data.get("excluded_members", [])}
+            if excluded & archive_files:
+                result.errors.append(f"Excluded files present in archive: {sorted(excluded & archive_files)}")
 
             if profile in {"reproducibility_package", "reviewer_package"} and "artifact_manifest.json" in archive_files:
                 artifact_manifest = json.loads(zf.read("artifact_manifest.json"))
-                excluded = {member["name"] for member in manifest_data.get("excluded_members", [])}
                 prefix = "project://outputs/"
                 for artifact in artifact_manifest.get("artifacts", []):
                     uri = artifact.get("uri", "")
@@ -167,7 +146,6 @@ def verify_package(
                     elif not artifact.get("sha256") or artifact["sha256"] != manifest_files[member].get("sha256"):
                         result.checksum_mismatches.append(member)
 
-            excluded = {item["name"] for item in manifest_data.get("excluded_members", [])}
             for log, member in (("execution_summary.json", METHODS_FILE), (PROCESSED_MANIFEST, PROCESSED_METHODS_FILE)):
                 if log not in archive_files or member in excluded:
                     continue
@@ -189,7 +167,7 @@ def verify_package(
                         result.checksum_mismatches.append(member)
 
             # Update validity
-            if result.missing_files or result.checksum_mismatches:
+            if result.errors or result.missing_files or result.checksum_mismatches:
                 result.valid = False
 
     except zipfile.BadZipFile:
@@ -202,25 +180,10 @@ def verify_package(
     return result
 
 
-def _is_safe_member_path(name: str) -> bool:
-    if not name or "\\" in name or name.startswith(("/", "~/", "//")):
-        return False
-    if len(name) >= 3 and name[0].isalpha() and name[1:3] in {":/", ":\\"}:
-        return False
-    path = PurePosixPath(name.rstrip("/"))
-    if is_macos_metadata_path(path):
-        return False
-    return (
-        not path.is_absolute()
-        and bool(path.parts)
-        and not any(part in {"", ".", ".."} for part in path.parts)
-    )
-
-
 def _validate_archive_bounds(zf: zipfile.ZipFile, result: VerificationResult) -> bool:
     infos = zf.infolist()
     for info in infos:
-        if not _is_safe_member_path(info.filename):
+        if not is_safe_member_path(info.filename):
             result.errors.append(f"Unsafe zip entry: {info.filename}")
             return False
         mode = info.external_attr >> 16

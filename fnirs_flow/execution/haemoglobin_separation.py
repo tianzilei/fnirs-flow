@@ -60,7 +60,11 @@ def separate_haemoglobin(
         raise ValueError("Yamada separation requires -1 < kf < 0, 0 <= ks <= 1 and 0 < step <= 1.")
     if ks is None and step < .001:
         raise ValueError("Use a grid step of at least 0.001 or supply the systemic ratio explicitly.")
-    # Hb concentration changes are referenced to the first sample, as in NIRS-KIT.
+    # Use the same power of two for both chromophores of a pair. The change
+    # from the first sample can exceed the range of either final component.
+    peak = np.maximum(np.max(np.abs(hbo), axis=1), np.max(np.abs(hbr), axis=1))
+    exponent = np.frexp(peak)[1][:, None]
+    hbo, hbr = np.ldexp(hbo, -exponent), np.ldexp(hbr, -exponent)
     hbo, hbr = hbo - hbo[:, :1], hbr - hbr[:, :1]
     if any(np.linalg.matrix_rank(pair) < 2 for pair in np.stack((hbo, hbr), axis=1)):
         raise ValueError("Yamada separation requires two identifiable HbO/HbR components per pair.")
@@ -70,16 +74,22 @@ def separate_haemoglobin(
         for oxy, deoxy in zip(hbo, hbr, strict=True):
             scores = []
             for ratio in grid:
-                functional = (deoxy - ratio * oxy) / (kf - ratio)
-                scores.append(_histogram_information(functional, oxy - functional))
+                # Both components have the same denominator. Histogram
+                # information is invariant to a common positive scale.
+                scores.append(_histogram_information(ratio * oxy - deoxy, deoxy - kf * oxy))
             if not np.isfinite(scores).any():
                 raise ValueError("Mutual information could not identify a systemic ratio.")
             selected.append(grid[int(np.argmin(scores))])
         ratios = np.asarray(selected)
     else:
         ratios = np.full(hbo.shape[0], ks)
-    functional_hbo = (hbr - ratios[:, None] * hbo) / (kf - ratios[:, None])
-    systemic_hbo = hbo - functional_hbo
+    ratio_column = ratios[:, None]
+    mantissa, power = np.frexp(ratio_column - kf)
+    with np.errstate(over="ignore"):
+        functional_hbo = np.ldexp((ratio_column * hbo - hbr) / mantissa, exponent - power)
+        systemic_hbo = np.ldexp((hbr - kf * hbo) / mantissa, exponent - power)
+    if not np.isfinite(functional_hbo).all() or not np.isfinite(systemic_hbo).all():
+        raise ValueError("Haemoglobin components exceed numeric range.")
     return {
         "method": "yamada_2012",
         "channels": names,

@@ -7,7 +7,7 @@ from math import comb
 import numpy as np
 from scipy.stats import kurtosis, shapiro, skew
 
-from fnirs_flow.execution.scientific_connectivity import fisher_z
+from fnirs_flow.execution.scientific_connectivity import fisher_z, scaled_signals
 from fnirs_flow.execution.scientific_inputs import ScientificInputs
 
 
@@ -36,7 +36,8 @@ def _maps(matrix, names, subject):
             raise ValueError("Each labelled FC must match its node_names.")
         matrix = matrix[np.ix_(order, order)]
     r = np.asarray(matrix, dtype=float)
-    if r.ndim != 2 or len(r) < 4 or len(r) != r.shape[1] or not np.allclose(r, r.T) or not np.allclose(np.diag(r), 1):
+    if (r.ndim != 2 or len(r) < 4 or len(r) != r.shape[1]
+            or not np.allclose(r, r.T, rtol=1e-7, atol=1e-14) or not np.allclose(np.diag(r), 1, rtol=1e-7, atol=0)):
         raise ValueError("Provide a symmetric Pearson matrix with unit diagonal and at least four nodes.")
     return fisher_z(r[~np.eye(len(r), dtype=bool)].reshape(len(r), -1))
 
@@ -89,10 +90,13 @@ def fc_similarity(call: ScientificInputs):
     ref = np.asarray(reference["mean_z_off_diagonal"], dtype=float)
     if z.shape != ref.shape or not np.isfinite(ref).all():
         raise ValueError("Incompatible reference FC maps.")
-    a, b = (m - m.mean(axis=1, keepdims=True) for m in (z, ref))
-    norms = np.linalg.norm(a, axis=1) * np.linalg.norm(b, axis=1)
-    if (norms == 0).any():
+    if any(np.any(np.all(m == m[:, :1], axis=1)) for m in (z, ref)):
         raise ValueError("Spatial similarity is undefined for constant seed maps.")
+    a, b = (scaled_signals(m) for m in (z, ref))
+    for matrix in (a, b):
+        matrix -= matrix[:, :1]
+        matrix -= matrix.mean(axis=1, keepdims=True)
+    norms = np.linalg.norm(a, axis=1) * np.linalg.norm(b, axis=1)
     values = np.clip(np.einsum("ij,ij->i", a, b) / norms, -1, 1)
     variable = np.ptp(values) > 1e-12
     return {

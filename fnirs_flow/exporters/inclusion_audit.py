@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+from numbers import Real
 from pathlib import Path
 from typing import Any
 
@@ -97,6 +99,11 @@ STANDARD_DEMOGRAPHIC_FIELDS: list[DemographicField] = [
 ]
 
 
+def _missing(value: Any) -> bool:
+    return (value is None or isinstance(value, str) and not value.strip()
+            or isinstance(value, Real) and not math.isfinite(value))
+
+
 class InclusionAuditor:
     """Audits demographic data for inclusion/exclusion patterns."""
 
@@ -131,16 +138,19 @@ class InclusionAuditor:
             )
             return result
 
+        if len({s.subject_id.strip() for s in subjects if s.subject_id.strip()}) != len(subjects):
+            raise ValueError("Expected unique nonempty subject identifiers")
+
         # Calculate field completeness
         field_counts: dict[str, int] = {f.field_id: 0 for f in self._fields}
         for subject in subjects:
             for field_id in field_counts:
-                if field_id in subject.fields and subject.fields[field_id] is not None:
+                if not _missing(subject.fields.get(field_id)):
                     field_counts[field_id] += 1
 
         n = len(subjects)
         for field_id, count in field_counts.items():
-            result.field_completeness[field_id] = count / n if n > 0 else 0.0
+            result.field_completeness[field_id] = count / n
 
         # Check for missing required fields — count unique subjects with any missing required field
         subjects_with_any_missing: set[str] = set()
@@ -150,7 +160,7 @@ class InclusionAuditor:
                 if completeness < 1.0:
                     count = field_counts.get(field.field_id, 0)
                     for subject in subjects:
-                        if field.field_id not in subject.fields or subject.fields[field.field_id] is None:
+                        if _missing(subject.fields.get(field.field_id)):
                             subjects_with_any_missing.add(subject.subject_id)
                     missing = n - count
                     result.risks.append(
@@ -180,35 +190,30 @@ class InclusionAuditor:
         qc_results: dict[str, dict[str, Any]],
     ) -> dict[str, dict[str, float]]:
         """Analyze QC metrics by demographic groups."""
-        groups: dict[str, dict[str, list[float]]] = {}
-
+        groups: dict[str, list[float]] = {}
+        identities: dict[str, tuple[str, str]] = {}
         for subject in subjects:
             sid = subject.subject_id
             if sid not in qc_results:
                 continue
-
-            qc = qc_results[sid]
-            sci_mean = qc.get("sci_mean", 0.0)
-
+            sci = qc_results[sid].get("sci_mean")
+            if sci is None or isinstance(sci, Real) and math.isnan(sci):
+                continue
+            if isinstance(sci, bool) or not isinstance(sci, Real) or not -1 <= float(sci) <= 1:
+                raise ValueError(f"Expected a finite SCI correlation for subject {sid}")
             for field_id, value in subject.fields.items():
-                if value is None:
+                if _missing(value):
                     continue
-
                 key = f"{field_id}_{value}"
-                if key not in groups:
-                    groups[key] = {"sci_means": []}
-                groups[key]["sci_means"].append(sci_mean)
+                identity = (field_id, str(value))
+                if identities.setdefault(key, identity) != identity:
+                    raise ValueError(f"Ambiguous inclusion group label: {key}")
+                groups.setdefault(key, []).append(float(sci))
 
-        # Calculate group statistics
-        result: dict[str, dict[str, float]] = {}
-        for key, data in groups.items():
-            if data["sci_means"]:
-                result[key] = {
-                    "mean_sci": sum(data["sci_means"]) / len(data["sci_means"]),
-                    "n_subjects": len(data["sci_means"]),
-                }
-
-        return result
+        return {
+            key: {"mean_sci": math.fsum(scores) / len(scores), "n_subjects": len(scores)}
+            for key, scores in groups.items()
+        }
 
     def _generate_recommendations(self, result: InclusionAuditResult) -> list[str]:
         """Generate recommendations based on audit findings."""

@@ -34,12 +34,16 @@ from __future__ import annotations
 import logging
 import subprocess
 import sys
-import time
+import uuid
 from datetime import datetime, timezone
 from enum import Enum
+from importlib.metadata import distributions
 from pathlib import Path
 from typing import Any
 
+from packaging.specifiers import SpecifierSet
+from packaging.utils import canonicalize_name
+from packaging.version import Version
 from pydantic import BaseModel, Field
 
 from fnirs_flow.dependencies.environment_manager import (
@@ -52,7 +56,9 @@ from fnirs_flow.dependencies.models import (
     InstallationTask,
     InstallPolicy,
     PackageRequirement,
+    PlanStatus,
 )
+from fnirs_flow.dependencies.module_probe import module_exists
 from fnirs_flow.dependencies.policies import (
     SourceAllowlist,
     get_allowlist,
@@ -100,6 +106,7 @@ class DependencyInstaller:
         self._env_manager = environment_manager or get_environment_manager()
         self._allowlist = allowlist or get_allowlist()
         self._tasks: dict[str, InstallationTask] = {}
+        self._plans: dict[str, DependencyPlan] = {}
         self._subscribers: dict[str, list[Any]] = {}  # task_id -> [callbacks]
         self._cancel_flags: dict[str, bool] = {}
 
@@ -125,10 +132,14 @@ class DependencyInstaller:
         if approval.decision != InstallPolicy.APPROVED_ONCE:
             errors.append(f"Invalid decision: {approval.decision.value}")
 
+        if not plan.requirements or plan.status in {PlanStatus.BLOCKED, PlanStatus.REJECTED}:
+            errors.append("No installable requirements or plan blocked")
+
         # Verify sources are allowlisted
         for req in plan.requirements:
             source = req.package.source
-            if source and not self._allowlist.is_allowed(source):
+            if (not self._allowlist.is_allowed(source)
+                    or (approval.allowed_sources and source not in approval.allowed_sources)):
                 errors.append(f"Source not allowed: {source} (package: {req.package.distribution})")
 
         return len(errors) == 0, errors
@@ -150,18 +161,19 @@ class DependencyInstaller:
         # Check policy
         policy_manager = get_policy_manager()
         plan_key = f"{plan.plan_id}:{plan.revision}"
-        if not policy_manager.is_approved(plan_key):
+        if not policy_manager.consume_approval(plan_key):
             raise ValueError("Plan is not approved for installation")
 
         # Create task
-        task_id = f"install-{plan.plan_id}-{int(time.time())}"
+        task_id = f"install-{plan.plan_id}-{uuid.uuid4().hex}"
         task = InstallationTask(
             task_id=task_id,
             plan_id=plan.plan_id,
-            profile_id=plan.requirements[0].profile_id if plan.requirements else "unknown",
+            profile_id=plan.requirements[0].profile_id,
             status="pending",
         )
 
+        self._plans[task_id] = plan.model_copy(deep=True)
         self._tasks[task_id] = task
         self._cancel_flags[task_id] = False
         self._subscribers[task_id] = []
@@ -182,90 +194,68 @@ class DependencyInstaller:
         if task is None:
             raise ValueError(f"Task not found: {task_id}")
 
+        if task.status != "pending" or plan != self._plans[task_id]:
+            raise ValueError("Installation plan changed or task already started")
+        plan = self._plans[task_id]
         task.status = "running"
         task.started_at = datetime.now(timezone.utc).isoformat()
-
+        revision = f"revision-{plan.revision}"
+        manager = self._env_manager
+        lock = manager.get_lock(task.profile_id, revision)
+        staging = False
         try:
-            # Get environment info
-            env_info = self._env_manager.get_environment(
-                task.profile_id,
-                f"revision-{plan.revision}",
-            )
+            if not lock.acquire(timeout=0):
+                raise RuntimeError("An installation is already updating this environment")
+            if self._cancel_flags[task_id]:
+                raise InterruptedError("Installation cancelled by user")
+            info = manager.create_environment(task.profile_id, revision)
+            staging = True
+            env_path = manager.staging_path(task.profile_id, revision)
 
-            if env_info is None:
-                # Create environment
-                env_info = self._env_manager.create_environment(
-                    task.profile_id,
-                    f"revision-{plan.revision}",
-                )
-
-            env_path = Path(env_info.path)
-
-            # Install each requirement
-            total = len(plan.requirements)
             for i, req in enumerate(plan.requirements):
-                # Check cancellation
-                if self._cancel_flags.get(task_id, False):
-                    task.status = "cancelled"
-                    task.completed_at = datetime.now(timezone.utc).isoformat()
-                    task.log_lines.append("Installation cancelled by user")
-                    return task
-
-                # Update progress
-                task.progress = (i / total) * 100
-                task.log_lines.append(f"Installing {req.package.distribution}...")
+                task.progress = 100 * i / len(plan.requirements)
+                message = f"Installing {req.package.distribution}..."
+                task.log_lines.append(message)
                 self._notify_subscribers(task_id, InstallProgress(
-                    task_id=task_id,
-                    status=InstallerStatus.INSTALLING,
-                    progress=task.progress / 100,
-                    message=f"Installing {req.package.distribution}",
+                    task_id=task_id, status=InstallerStatus.INSTALLING, progress=task.progress / 100, message=message,
                 ))
+                if self._cancel_flags[task_id]:
+                    raise InterruptedError("Installation cancelled by user")
+                if not self._install_package(req.package, env_path, task):
+                    raise RuntimeError(f"Failed to install {req.package.distribution}")
 
-                # Install package
-                success = self._install_package(
-                    req.package,
-                    env_path,
-                    task,
-                )
-
-                if not success:
-                    task.status = "failed"
-                    task.completed_at = datetime.now(timezone.utc).isoformat()
-                    task.error = f"Failed to install {req.package.distribution}"
-                    self._env_manager.quarantine_environment(
-                        task.profile_id,
-                        f"revision-{plan.revision}",
-                        error=task.error,
-                    )
-                    return task
-
-            # Generate frozen requirements
-            frozen = self._freeze_requirements(env_path)
-            task.log_lines.append(f"Frozen requirements:\n{frozen}")
-
-            # Publish environment
-            published = self._env_manager.publish_environment(
-                task.profile_id,
-                f"revision-{plan.revision}",
-            )
-
-            if published:
-                task.status = "completed"
-                task.progress = 100
-                task.log_lines.append("Environment published successfully")
-            else:
-                task.status = "failed"
-                task.error = "Failed to publish environment"
-
+            # Probe the staged distribution records and module paths only. A
+            # similarly named package in the host interpreter must not count.
+            versions: dict[str, str] = {
+                canonicalize_name(d.metadata["Name"]): d.version for d in distributions(path=[str(env_path)])
+            }
+            for req in plan.requirements:
+                package = req.package
+                version = versions.get(canonicalize_name(package.distribution))
+                spec = package.version_specifier
+                if not version or (spec and spec != "*" and Version(version) not in SpecifierSet(spec)):
+                    raise ValueError(f"Unexpected installed version for {package.distribution}: {version}")
+                if not module_exists(package.import_name, search_path=[str(env_path)]):
+                    raise ValueError(f"Missing staged module: {package.import_name}")
+            info.installed_packages = versions
+            info.frozen_requirements = self._freeze_requirements(env_path)
+            task.log_lines.append(f"Frozen requirements:\n{info.frozen_requirements}")
+            if self._cancel_flags[task_id]:
+                raise InterruptedError("Installation cancelled by user")
+            if not manager.publish_environment(task.profile_id, revision):
+                raise RuntimeError("Failed to publish environment")
+            task.status = "completed"
+            task.progress = 100
+            task.log_lines.append("Environment published successfully")
+        except Exception as exc:
+            task.status = "cancelled" if isinstance(exc, InterruptedError) else "failed"
+            task.error = self._sanitize_output(str(exc))
+            task.log_lines.append(task.error)
+            if staging:
+                manager.quarantine_environment(task.profile_id, revision, error=task.error)
+        finally:
+            lock.release()
             task.completed_at = datetime.now(timezone.utc).isoformat()
-
-        except Exception as e:
-            task.status = "failed"
-            task.completed_at = datetime.now(timezone.utc).isoformat()
-            task.error = str(e)
-            task.log_lines.append(f"Error: {e}")
-            logger.error("Installation failed: %s", e)
-
         return task
 
     def _install_package(
@@ -293,13 +283,12 @@ class DependencyInstaller:
         elif source.startswith("pypi://"):
             # PyPI dependency
             pkg_name = source.replace("pypi://", "")
-            if package.version_specifier:
+            if package.version_specifier and package.version_specifier != "*":
                 pip_cmd.append(f"{pkg_name}{package.version_specifier}")
             else:
                 pip_cmd.append(pkg_name)
         else:
-            # Direct source
-            pip_cmd.append(source)
+            raise ValueError("Unsupported installation source")
 
         # Add quiet flag
         pip_cmd.append("--quiet")
@@ -330,7 +319,7 @@ class DependencyInstaller:
             task.log_lines.append(f"Timeout installing {package.distribution}")
             return False
         except Exception as e:
-            task.log_lines.append(f"Error: {e}")
+            task.log_lines.append(self._sanitize_output(f"Error: {e}"))
             return False
 
     def _sanitize_command(self, cmd: list[str]) -> list[str]:
@@ -346,7 +335,7 @@ class DependencyInstaller:
                 sanitized.append("***")
                 skip_next = False
                 continue
-            if arg in ("--index-url", "--extra-index-url", "--client-cert"):
+            if arg in ("--index-url", "--extra-index-url", "--client-cert", "--target"):
                 sanitized.append(arg)
                 skip_next = True
             elif "token" in arg.lower() or "password" in arg.lower():
@@ -383,18 +372,10 @@ class DependencyInstaller:
             "--path", str(env_path),
         ]
 
-        try:
-            result = subprocess.run(
-                pip_cmd,
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-            if result.returncode == 0:
-                return result.stdout
-            return f"# Error freezing: {result.stderr}"
-        except Exception as e:
-            return f"# Error freezing: {e}"
+        result = subprocess.run(pip_cmd, capture_output=True, text=True, timeout=30)
+        if result.returncode or not result.stdout.strip():
+            raise RuntimeError(f"Error freezing staged packages: {result.stderr}")
+        return self._sanitize_output(result.stdout)
 
     def subscribe(self, task_id: str, callback: Any) -> bool:
         """Subscribe to installation progress.
@@ -412,7 +393,7 @@ class DependencyInstaller:
         §8.4: One subscriber cancellation does not stop an installation that
         still has other subscribers.
         """
-        if task_id not in self._tasks:
+        if task_id not in self._tasks or self._tasks[task_id].status not in {"pending", "running"}:
             return False
 
         self._cancel_flags[task_id] = True
@@ -446,6 +427,7 @@ class DependencyInstaller:
             return False
         if task.status in ("completed", "failed", "cancelled"):
             self._tasks.pop(task_id, None)
+            self._plans.pop(task_id, None)
             self._cancel_flags.pop(task_id, None)
             self._subscribers.pop(task_id, None)
             return True
@@ -546,8 +528,7 @@ _orchestrator_lock = __import__("threading").Lock()
 def get_installation_orchestrator() -> InstallationOrchestrator:
     """Get the global installation orchestrator."""
     global _orchestrator
-    if _orchestrator is None:
-        with _orchestrator_lock:
-            if _orchestrator is None:
-                _orchestrator = InstallationOrchestrator()
-    return _orchestrator
+    with _orchestrator_lock:
+        if _orchestrator is None:
+            _orchestrator = InstallationOrchestrator()
+        return _orchestrator

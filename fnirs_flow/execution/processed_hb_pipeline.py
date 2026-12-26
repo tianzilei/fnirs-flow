@@ -16,10 +16,10 @@ from fnirs_flow.adapters.processed_hb_mne_bridge import regularize_processed_hb_
 from fnirs_flow.adapters.vendor_processed_hb import parse_vendor_processed_hb
 from fnirs_flow.analysis.contrasts import estimate_contrast
 from fnirs_flow.analysis.design_models import bind_design_contrasts
-from fnirs_flow.analysis.first_level_solvers import SolverConfig, fit_first_level, least_squares
+from fnirs_flow.analysis.first_level_solvers import SOLVER_IMPLEMENTATION_VERSION, SolverConfig, fit_first_level
 from fnirs_flow.analysis.numerics import lag_one_correlation
 from fnirs_flow.data.frozen_events import ingest_frozen_events
-from fnirs_flow.data.processed_hb_models import ProcessedHbRun
+from fnirs_flow.data.processed_hb_models import ProcessedHbRun, total_hb_error
 from fnirs_flow.execution.errors import ExecutionCancelledError
 from fnirs_flow.execution.processed_hb_designs import (
     PROCESSED_HB_MODEL_IDS as PROCESSED_HB_MODEL_IDS,
@@ -100,6 +100,8 @@ def _publish_files(stage: Path, target: Path) -> None:
 
     manifest = "analysis_manifest.json"
     target.mkdir(parents=True, exist_ok=True)
+    if target.is_symlink() or any((target / p.relative_to(stage)).is_symlink() for p in stage.rglob("*")):
+        raise ValueError("Unexpected link in processed-Hb derivative directory")
     if (target / manifest).is_file():
         prior = json.loads((target / manifest).read_text(encoding="utf-8")).get("output_artifact_sha256", {})
         for name, digest in prior.items():
@@ -243,7 +245,7 @@ def _process_records(
             hbt_exceedance_fraction = None
             hbt_status = recording.provenance.hbt_check_status
             if recording.hbt_validation is not None:
-                hbt_error = np.abs(recording.hbt_validation - (recording.hbo + recording.hbr))
+                hbt_error = total_hb_error(recording.hbt_validation, recording.hbo, recording.hbr)
                 hbt_exceedance_fraction = float(np.mean(hbt_error > qc_gates["hbt_absolute_tolerance"]))
                 hbt_status = "pass" if hbt_exceedance_fraction <= qc_gates["hbt_exceedance_fraction_max"] else "fail"
             event_set = ingest_frozen_events(
@@ -415,7 +417,7 @@ def _process_records(
                         channel_annotations=channel_annotations,
                         artifact_mask=artifact_mask.mask,
                         feature_names=preset.get("channel_window_features", {}).get("names"),
-                        sd_ddof=int(preset.get("channel_window_features", {}).get("sd_ddof", 1)),
+                        sd_ddof=preset.get("channel_window_features", {}).get("sd_ddof", 1),
                         input_sha256=recording.provenance.sha256,
                         artifact_mask_sha256=artifact_mask.sha256,
                     )
@@ -617,14 +619,12 @@ def _process_records(
                                     "status": "fail",
                                     "reason_code": reason,
                                     "message": str(exc),
-                                    "policy_id": "processed_hb_solver_v2",
+                                    "policy_id": SOLVER_IMPLEMENTATION_VERSION,
                                     "source_artifact": run.signal_uri,
                                 }
                             )
                             continue
-                        ols_beta = least_squares(bundle.matrix, y)
-                        ols_fitted = np.einsum("ij,j->i", bundle.matrix, ols_beta, optimize=True)
-                        residual_before = lag_one_correlation(y - ols_fitted)
+                        residual_before = lag_one_correlation(np.asarray(fit_result["initial_residuals"]))
                         residual_after = lag_one_correlation(np.asarray(fit_result["whitened_residuals"]))
                         whitening_improvement = (
                             abs(residual_before) - abs(residual_after)
@@ -780,7 +780,7 @@ def _process_records(
                                 "channel": channel.channel,
                                 "chromophore": chromophore,
                                 "n_samples": len(y),
-                                "n_effective": len(y),
+                                "n_effective": fit_result["n_effective"],
                                 "nonfinite_count": 0,
                                 "outlier_fraction": float(np.mean(np.abs(y - np.median(y)) > 3 * np.std(y))),
                                 "residual_lag1_before": residual_before,
@@ -804,10 +804,8 @@ def _process_records(
                         )
                     if series_pass.get("hbo") is not True or series_pass.get("hbr") is not True:
                         record_pair_success = False
-                        for chromophore in ("hbo", "hbr"):
-                            if chromophore not in series_pass:
-                                continue
-                            for table, indices in series_row_indices[chromophore].items():
+                        for series in series_row_indices.values():
+                            for table, indices in series.items():
                                 for row_index in indices:
                                     rows[table][row_index]["qc_status"] = "fail"
                                     if not rows[table][row_index].get("reason_code"):

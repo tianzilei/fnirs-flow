@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -16,6 +17,7 @@ from typing import Any
 import numpy as np
 
 from fnirs_flow.analysis.group_identity import checked_groups
+from fnirs_flow.analysis.numerics import finite_matmul, finite_mean
 
 
 @dataclass(frozen=True)
@@ -34,6 +36,45 @@ def _setting_for_group(value: Any, group: str) -> Any:
     if isinstance(value, Mapping):
         return value.get(group)
     return value
+
+
+def _checked_seed(value: Any) -> int:
+    """Keep the full integer entropy supported by NumPy's Generator."""
+    if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 0:
+        raise ValueError("Random seed must be a non-negative integer")
+    return int(value)
+
+
+def _target_mask(values: Any, shape: tuple[int, ...]) -> np.ndarray:
+    mask = np.asarray(values)
+    if mask.ndim == 1 and shape == (len(mask), 1):
+        mask = mask[:, None]
+    if mask.shape != shape or mask.dtype.kind not in "biuf" or not np.all((mask == 0) | (mask == 1)):
+        raise ValueError("target_mask shape must match y and contain only binary indicators")
+    return mask.astype(bool, copy=False)
+
+
+def _standardize(values: np.ndarray, mean: np.ndarray, scale: np.ndarray) -> np.ndarray:
+    # For opposite extremes the difference can overflow before division.
+    with np.errstate(over="ignore", invalid="ignore"):
+        diff = values - mean
+        result = diff / scale
+        result = np.where(np.isfinite(diff), result, values / scale - mean / scale)
+    if not np.isfinite(result).all():
+        raise ValueError("A standardized feature is outside the representable range")
+    return result
+
+
+def _mae(pred: np.ndarray, target: np.ndarray) -> float:
+    with np.errstate(over="ignore"):
+        errors = np.abs(pred - target)
+        if not np.isfinite(errors).all():
+            errors = np.abs(pred * 0.5 - target * 0.5)
+            result = finite_mean(errors) * 2.0
+            if not math.isfinite(result):
+                raise ValueError("Non-finite validation error")
+            return result
+    return finite_mean(errors)
 
 
 def _fit_transform(
@@ -55,19 +96,35 @@ def _fit_transform(
     univariate feature selection is fitted after PCA using training targets
     only. Modalities without a PCA setting pass through unchanged.
     """
-    med = np.nanmedian(X[train], axis=0)
-    med = np.where(np.isfinite(med), med, 0.0)
+    # A feature can be entirely absent in one training fold. Never borrow
+    # its held-out values for imputation or let infinities affect the median.
+    observed = np.isfinite(X[train])
+    present = observed.any(axis=0)
+    med = np.zeros(X.shape[1])
+    if present.any():
+        finite = np.where(observed, X[train], np.nan)[:, present]
+        powers = np.frexp(np.nanmax(np.abs(finite), axis=0))[1]
+        med[present] = np.ldexp(np.nanmedian(np.ldexp(finite, -powers), axis=0), powers)
     tr = np.where(np.isfinite(X[train]), X[train], med)
     te = np.where(np.isfinite(X[test]), X[test], med)
-    mean = tr.mean(axis=0)
-    scale = tr.std(axis=0, ddof=1 if len(tr) > 1 else 0)
-    scale = np.where(np.isfinite(scale) & (scale > 0), scale, 1.0)
-    tr = (tr - mean) / scale
-    te = (te - mean) / scale
+    powers = np.frexp(np.max(np.abs(tr), axis=0))[1]
+    scaled = np.ldexp(tr, -powers)
+    mean = np.asarray([finite_mean(column) for column in tr.T])
+    with np.errstate(over="ignore"):
+        scale = np.ldexp(scaled.std(axis=0, ddof=1 if len(tr) > 1 else 0), powers)
+    # Repeated decimals such as [0.1, 0.1, 0.1] need exact centering.
+    # Otherwise division by roundoff can turn a constant into a leading PC.
+    constant = tr.min(axis=0) == tr.max(axis=0)
+    mean[constant] = tr[0, constant]
+    scale[constant] = 1.0
+    if not np.all(np.isfinite(scale) & (scale > 0)):
+        raise ValueError("Fold feature scale is outside the representable range")
+    tr = _standardize(tr, mean, scale)
+    te = _standardize(te, mean, scale)
     params: dict[str, Any] = {"median": med, "mean": mean, "scale": scale}
     if modality_groups is not None and len(modality_groups) != X.shape[1]:
         raise ValueError("modality_groups must have one value per feature")
-    groups = list(map(str, modality_groups or ["all"] * X.shape[1]))
+    groups = list(map(str, modality_groups)) if modality_groups is not None else ["all"] * X.shape[1]
     ordered_groups = list(dict.fromkeys(groups))
     blocks = []
     tr_parts = []
@@ -85,7 +142,9 @@ def _fit_transform(
             _u, singular, vt = np.linalg.svd(tr_block, full_matrices=False)
             maximum = max(1, min(len(indices), len(train) - 1 if len(train) > 1 else 1, len(vt)))
             if requested_components is not None:
-                count = min(maximum, max(1, int(requested_components)))
+                if type(requested_components) is not int or requested_components < 1:
+                    raise ValueError("pca_components must be a positive integer")
+                count = min(maximum, requested_components)
             else:
                 threshold = float(requested_variance)
                 if not 0 < threshold <= 1:
@@ -98,8 +157,8 @@ def _fit_transform(
                     count = min(maximum, max(1, count))
             components = vt[:count].T
             mode = "pca"
-        tr_parts.append(_matrix_product(tr_block, components))
-        te_parts.append(_matrix_product(te_block, components))
+        tr_parts.append(finite_matmul(tr_block, components))
+        te_parts.append(finite_matmul(te_block, components))
         blocks.append(
             {
                 "modality": group,
@@ -114,8 +173,8 @@ def _fit_transform(
     params["modality_blocks"] = blocks
 
     if feature_selection_k is not None:
-        count = int(feature_selection_k)
-        if count < 1:
+        count = feature_selection_k
+        if type(count) is not int or count < 1:
             raise ValueError("feature_selection_k must be positive")
         count = min(count, tr.shape[1])
         scores = np.zeros(tr.shape[1], dtype=float)
@@ -126,7 +185,7 @@ def _fit_transform(
             train_mask = (
                 np.isfinite(train_y)
                 if target_mask is None
-                else np.asarray(target_mask[train], dtype=bool) & np.isfinite(train_y)
+                else _target_mask(target_mask[train], train_y.shape) & np.isfinite(train_y)
             )
             for feature_index in range(tr.shape[1]):
                 output_scores = []
@@ -136,7 +195,8 @@ def _fit_transform(
                         continue
                     x_values = tr[valid, feature_index]
                     y_values = train_y[valid, output_index]
-                    if np.std(x_values) > 0 and np.std(y_values) > 0:
+                    if np.any(x_values != x_values[0]) and np.any(y_values != y_values[0]):
+                        y_values = np.ldexp(y_values, -np.frexp(np.max(np.abs(y_values)))[1])
                         output_scores.append(abs(float(np.corrcoef(x_values, y_values)[0, 1])))
                 scores[feature_index] = max(output_scores, default=0.0)
         # Stable ordering makes ties reproducible across NumPy versions.
@@ -151,13 +211,17 @@ def _apply_transform(X: np.ndarray, params: Mapping[str, Any]) -> np.ndarray:
     med = np.asarray(params["median"], dtype=float)
     mean = np.asarray(params["mean"], dtype=float)
     scale = np.asarray(params["scale"], dtype=float)
+    if X.ndim != 2 or X.shape[1:] != med.shape or mean.shape != med.shape or scale.shape != med.shape:
+        raise ValueError("Transform parameters must match the feature columns")
+    if not np.isfinite(scale).all() or np.any(scale <= 0):
+        raise ValueError("Transform scale must be positive and finite")
     values = np.where(np.isfinite(X), X, med)
-    values = (values - mean) / scale
+    values = _standardize(values, mean, scale)
     blocks = params.get("modality_blocks")
     if blocks:
         values = np.column_stack(
             [
-                _matrix_product(
+                finite_matmul(
                     values[:, np.asarray(block["input_indices"], dtype=int)],
                     np.asarray(block["components"], dtype=float),
                 )
@@ -174,12 +238,8 @@ def _group_hash(values: Sequence[Any] | np.ndarray) -> str:
     return hashlib.sha256(json.dumps(sorted(map(str, values)), separators=(",", ":")).encode()).hexdigest()
 
 
-def _matrix_product(left: np.ndarray, right: np.ndarray) -> np.ndarray:
-    """Contract finite design matrices without platform BLAS warning flags."""
-    return np.asarray(np.einsum("ij,j...->i...", left, right, optimize=False))
-
-
 def _ridge_fit(X: np.ndarray, Y: np.ndarray, alpha: float) -> np.ndarray:
+    """Fit each target on its valid rows, leaving the intercept unpenalized."""
     if Y.ndim == 1:
         Y = Y[:, None]
     out = []
@@ -187,11 +247,25 @@ def _ridge_fit(X: np.ndarray, Y: np.ndarray, alpha: float) -> np.ndarray:
         valid = np.isfinite(Y[:, j])
         if not np.any(valid):
             raise ValueError(f"No finite training labels for target {j}")
-        xx = X[valid]
+        xx = X[valid, 1:]
         yy = Y[valid, j]
-        penalty = float(alpha) * np.eye(X.shape[1])
-        penalty[0, 0] = 0.0  # never penalize the intercept
-        out.append(np.linalg.solve(_matrix_product(xx.T, xx) + penalty, _matrix_product(xx.T, yy)))
+        # Center again because each target can have a different mask.
+        # Solve in the singular basis instead of forming the normal equations.
+        power = np.frexp(np.max(np.abs(yy)))[1]
+        yy = np.ldexp(yy, -power)
+        x_mean, y_mean = xx.mean(axis=0), finite_mean(yy)
+        centered = xx - x_mean
+        if alpha == 0:
+            slopes = np.linalg.lstsq(centered, yy - y_mean, rcond=None)[0]
+        else:
+            u, singular, vt = np.linalg.svd(centered, full_matrices=False)
+            shrink = singular / (singular**2 + alpha)
+            slopes = finite_matmul(vt.T, shrink * finite_matmul(u.T, yy - y_mean))
+        with np.errstate(over="ignore"):
+            coefficients = np.ldexp(np.r_[y_mean - finite_matmul(x_mean, slopes), slopes], power)
+        if not np.isfinite(coefficients).all():
+            raise ValueError("Ridge coefficients exceed the representable range")
+        out.append(coefficients)
     return np.column_stack(out)
 
 
@@ -228,23 +302,23 @@ def nested_grouped_regression(
     """
     X = np.asarray(X, float)
     y = np.asarray(y, float)
-    if X.ndim != 2 or y.ndim not in (1, 2) or len(X) != len(y):
+    if X.ndim != 2 or y.ndim not in (1, 2) or len(X) != len(y) or not X.size or not y.size:
         raise ValueError("X/y dimensions are incompatible")
     if y.ndim == 1:
         y = y[:, None]
     g = checked_groups(groups, len(y)).astype(str)
     if len(np.unique(g)) < 2:
         raise ValueError("at least two subject groups are required")
+    if isinstance(inner_folds, bool) or not isinstance(inner_folds, (int, np.integer)):
+        raise ValueError("inner_folds must be an integer")
     if not len(alphas) or not np.all(np.isfinite(alphas)) or np.any(np.asarray(alphas) < 0):
         raise ValueError("alphas must contain finite non-negative values")
-    mask = np.ones_like(y, dtype=bool) if target_mask is None else np.asarray(target_mask, dtype=bool)
-    if mask.shape != y.shape:
-        raise ValueError("target_mask shape must match y")
+    mask = np.ones_like(y, dtype=bool) if target_mask is None else _target_mask(target_mask, y.shape)
     mask = mask & np.isfinite(y)
     pred = np.full_like(y, np.nan, dtype=float)
     folds = []
     unique = np.unique(g)
-    rng = np.random.default_rng(random_state) if random_state is not None else None
+    rng = np.random.default_rng(_checked_seed(random_state)) if random_state is not None else None
     for held in unique:
         test = np.flatnonzero(g == held)
         train = np.flatnonzero(g != held)
@@ -287,11 +361,9 @@ def nested_grouped_regression(
                 beta = _ridge_fit(
                     np.column_stack([np.ones(len(Xt)), Xt]), np.where(mask[tr], y[tr], np.nan), float(alpha)
                 )
-                pv = _matrix_product(np.column_stack([np.ones(len(Xv)), Xv]), beta)
+                pv = finite_matmul(np.column_stack([np.ones(len(Xv)), Xv]), beta)
                 valid = mask[val]
-                mae = float(np.mean(np.abs(pv[valid] - y[val][valid])))
-                if not np.isfinite(mae):
-                    raise ValueError("Non-finite inner validation error")
+                mae = _mae(pv[valid], y[val][valid])
                 fold_scores[str(alpha_value)] = mae
                 alpha_errors[alpha_value].append(mae)
                 if mae < float(best["mae"]):
@@ -308,12 +380,10 @@ def nested_grouped_regression(
                 }
             )
         aggregate_alpha_mae = {
-            alpha_value: float(np.mean(values)) if values else float("inf")
+            alpha_value: finite_mean(np.asarray(values))
             for alpha_value, values in alpha_errors.items()
         }
         alpha = min(aggregate_alpha_mae, key=lambda value: (aggregate_alpha_mae[value], value))
-        if not np.isfinite(aggregate_alpha_mae[alpha]):
-            raise ValueError("No finite inner validation score")
         if transform_observer is not None:
             transform_observer("outer", train.copy(), test.copy())
         Xt, Xv, params = _fit_transform(
@@ -328,7 +398,7 @@ def nested_grouped_regression(
             target_mask=mask,
         )
         beta = _ridge_fit(np.column_stack([np.ones(len(Xt)), Xt]), np.where(mask[train], y[train], np.nan), alpha)
-        pred[test] = _matrix_product(np.column_stack([np.ones(len(Xv)), Xv]), beta)
+        pred[test] = finite_matmul(np.column_stack([np.ones(len(Xv)), Xv]), beta)
         folds.append(
             FoldRecord(
                 tuple(map(str, [held])),
@@ -342,15 +412,14 @@ def nested_grouped_regression(
             )
         )
     valid = mask & np.isfinite(pred)
-    mae = float(np.mean(np.abs(pred[valid] - y[valid]))) if np.any(valid) else float("nan")
+    mae = _mae(pred[valid], y[valid])
     per_subject = []
     for subject in np.unique(g):
         subject_rows = g == subject
         subject_valid = valid[subject_rows]
         if np.any(subject_valid):
-            errors = np.abs(pred[subject_rows] - y[subject_rows])
-            per_subject.append(float(np.mean(errors[subject_valid])))
-    subject_mae = float(np.mean(per_subject)) if per_subject else float("nan")
+            per_subject.append(_mae(pred[subject_rows][subject_valid], y[subject_rows][subject_valid]))
+    subject_mae = finite_mean(np.asarray(per_subject))
     return {
         "predictions": pred,
         "target_mask": mask,

@@ -101,6 +101,24 @@ def test_ar1_perfect_fit_retains_beta_and_leaves_inference_undefined():
     assert roi == {"roi_name": "region", "n_channels": 2, "task_beta_mean": pytest.approx(1.5e-6)}
 
 
+def test_ar1_nearly_collinear_sum_matches_whitened_reference():
+    import statsmodels.api as sm
+
+    from fnirs_flow.analysis.first_level_solvers import prais_winsten
+
+    t = np.linspace(-1, 1, 200)
+    z = np.sin(10 * t)
+    x = np.c_[np.ones_like(t), t, t + 1e-9 * z]
+    y = 0.2 + 0.7 * t + 0.1 * _ar1_noise(len(t), 0.5)
+    fit = first_level_glm(SimpleNamespace(get_data=lambda: y[None, :]),
+                          {"design_matrix": x, "conditions": []}, noise_model="ar1")
+    result = estimate_contrast(fit, [{"name": "sum", "weights": [0, 1, 1]}])["contrasts"][0]
+    reference_x, reference_y = prais_winsten(np.c_[np.ones_like(t), t, z], y, fit["ar1_rho"][0], True)
+    reference = sm.OLS(reference_y, reference_x).fit()
+    assert result["standard_error"][0] == pytest.approx(reference.bse[1], rel=2e-6)
+    assert result["t_statistic"][0] == pytest.approx(reference.tvalues[1], rel=2e-6)
+
+
 def test_ar1_rejects_known_recording_discontinuities():
     raw = SimpleNamespace(
         get_data=lambda: np.ones((1, 40)),

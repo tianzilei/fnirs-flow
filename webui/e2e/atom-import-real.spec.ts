@@ -1,13 +1,14 @@
 import { readFile } from 'node:fs/promises';
-import { expect, test } from '@playwright/test';
+import { expect } from '@playwright/test';
+import { test } from './support/localApi.ts';
 
 test.use({ baseURL: 'http://127.0.0.1:' + (process.env.FNIRS_PLAYWRIGHT_BACKEND_PORT ?? '8000') });
 
-test('download, inspect and import an Atom into the isolated registry, then drag the selected variant', async ({ page }, testInfo) => {
+test('download, inspect and import an Atom into the isolated registry, then drag the selected variant', async ({ page, localApi }, testInfo) => {
   test.skip(!process.env.FNIRS_PLAYWRIGHT_STATE_DIR || !process.env.FNIRS_GUIDED_TEST_DATA, 'Requires the isolated WebUI.');
-  const project = await (await page.request.post('/api/projects', { data: { name: 'Atom import' } })).json();
+  const project = await (await localApi.post('/api/projects', { data: { name: 'Atom import' } })).json();
   const base = '/projects/' + project.id;
-  const registry = await (await page.request.get('/api/atom-registry-status')).json();
+  const registry = await (await localApi.get('/api/atom-registry-status')).json();
   expect(registry.local_atoms_dir).toContain(process.env.FNIRS_PLAYWRIGHT_STATE_DIR);
   await page.goto(base + '/atoms');
   const download = page.waitForEvent('download');
@@ -25,7 +26,7 @@ test('download, inspect and import an Atom into the isolated registry, then drag
   await expect(dialog.getByText(/input_data \(OpticalDensityData\)/)).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(open).toBeFocused();
-  const available = await (await page.request.get('/api/atom-templates?include_legacy=true')).json();
+  const available = await (await localApi.get('/api/atom-templates?include_legacy=true')).json();
   expect(available.some((item: { id: string }) => item.id === template.template_id)).toBe(false);
   await open.click();
   const select = (content: string) => dialog.getByLabel('Atom file').setInputFiles({
@@ -52,7 +53,7 @@ test('download, inspect and import an Atom into the isolated registry, then drag
   await expect(dialog.getByRole('alert')).toContainText('already exists');
   await expect(confirm).toBeDisabled();
   await dialog.getByRole('button', { name: 'Cancel' }).click();
-  expect((await (await page.request.get('/api' + base)).json()).revision).toBe(project.revision);
+  expect((await (await localApi.get('/api' + base)).json()).revision).toBe(project.revision);
   await page.getByRole('button', { name: 'Find in Flow' }).click();
   await expect(page).toHaveURL(base + '/flow?template=' + id);
   const card = page.locator('.flow-library .atom-item');
@@ -64,7 +65,7 @@ test('download, inspect and import an Atom into the isolated registry, then drag
   await expect(page.locator('.react-flow__node')).toHaveCount(1);
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByText('Flow saved', { exact: true })).toBeVisible();
-  const flow = await (await page.request.get('/api' + base + '/flow')).json();
+  const flow = await (await localApi.get('/api' + base + '/flow')).json();
   expect(flow.flow_atoms[0]).toMatchObject({
     template_id: id, operation: template.operation, origin: 'imported', security_status: 'quarantined',
     execution_trust_level: 'imported_custom', config: template.default_config,
@@ -77,19 +78,19 @@ test('download, inspect and import an Atom into the isolated registry, then drag
   await expect(page.locator('.flow-library .checklist-recommended').first()).toBeVisible();
 });
 
-test('single-file Python Atom tests on a linked recording, registers, edits and exports its source', async ({ page }, testInfo) => {
+test('single-file Python Atom tests on a linked recording, registers, edits and exports its source', async ({ page, localApi }, testInfo) => {
   test.setTimeout(85000);
   const dataRoot = process.env.FNIRS_GUIDED_TEST_DATA;
   test.skip(!process.env.FNIRS_PLAYWRIGHT_STATE_DIR || !dataRoot, 'Requires the isolated WebUI.');
-  const registry = await (await page.request.get('/api/atom-registry-status')).json();
+  const registry = await (await localApi.get('/api/atom-registry-status')).json();
   expect(registry.local_atoms_dir).toContain(process.env.FNIRS_PLAYWRIGHT_STATE_DIR);
-  const project = await (await page.request.post('/api/projects', {
+  const project = await (await localApi.post('/api/projects', {
     data: { name: 'Python Atom test', data_root: dataRoot },
   })).json();
   const base = '/projects/' + project.id;
-  const discover = await page.request.post('/api' + base + '/discover-data', { params: { dataset_id: 'project-local-data' } });
+  const discover = await localApi.post('/api' + base + '/discover-data', { params: { dataset_id: 'project-local-data' } });
   expect(discover.ok(), await discover.text()).toBeTruthy();
-  const revision = (await (await page.request.get('/api' + base)).json()).revision;
+  const revision = (await (await localApi.get('/api' + base)).json()).revision;
   await page.goto(base + '/atoms');
   const getDownload = async (action: () => Promise<void>) => {
     const waiting = page.waitForEvent('download');
@@ -151,22 +152,22 @@ test('single-file Python Atom tests on a linked recording, registers, edits and 
   await page.locator('.atom-library-item').first().click();
   const exported = await getDownload(() => page.getByRole('button', { name: 'Export Atom' }).click());
   expect(exported).toBe(latest);
-  expect((await (await page.request.get('/api' + base)).json()).revision).toBe(revision);
+  expect((await (await localApi.get('/api' + base)).json()).revision).toBe(revision);
   await page.getByRole('button', { name: 'Find in Flow' }).click();
   await page.locator('.flow-library .atom-item').dragTo(page.locator('.flow-canvas-stage'));
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByText('Flow saved', { exact: true })).toBeVisible();
-  const saved = await (await page.request.get('/api' + base + '/flow')).json();
+  const saved = await (await localApi.get('/api' + base + '/flow')).json();
   expect(saved.flow_atoms[0]).toMatchObject({
     template_id: id, security_status: 'quarantined', config: { baseline_seconds: 4 },
     template_snapshot: { metadata: { python_source_sha256: expect.stringMatching(/^[a-f0-9]{64}$/) } },
   });
 });
 
-test('create, edit and delete a JSON preset without changing a saved Flow or overwriting a newer edit', async ({ page }, info) => {
+test('create, edit and delete a JSON preset without changing a saved Flow or overwriting a newer edit', async ({ page, localApi }, info) => {
   test.skip(!process.env.FNIRS_PLAYWRIGHT_STATE_DIR || !process.env.FNIRS_GUIDED_TEST_DATA, 'Requires the isolated WebUI.');
   test.setTimeout(70000);
-  const project = await (await page.request.post('/api/projects', { data: { name: 'Preset editor' } })).json();
+  const project = await (await localApi.post('/api/projects', { data: { name: 'Preset editor' } })).json();
   const base = '/projects/' + project.id;
   const id = 'lab_filter_' + info.project.name;
   const local = '/api/atom-templates/local?template_id=' + id;
@@ -197,7 +198,7 @@ test('create, edit and delete a JSON preset without changing a saved Flow or ove
   await card.dragTo(page.locator('.flow-canvas-stage'));
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByText('Flow saved', { exact: true })).toBeVisible();
-  const saved = await (await page.request.get('/api' + base + '/flow')).json();
+  const saved = await (await localApi.get('/api' + base + '/flow')).json();
   expect(saved.flow_atoms[0].template_snapshot.default_config.l_freq).toBe(0.04);
 
   await page.goto(base + '/atoms');
@@ -214,28 +215,28 @@ test('create, edit and delete a JSON preset without changing a saved Flow or ove
   await remove.click();
   const confirm = page.getByRole('dialog', { name: 'Delete template' });
   await expect(confirm.getByText('New lab filter', { exact: true })).toBeVisible();
-  const latest = await page.request.get(local);
+  const latest = await localApi.get(local);
   const newer = { ...await latest.json(), name: 'Concurrent edit' };
-  const change = await page.request.put(local, { data: newer, headers: { 'If-Match': latest.headers().etag } });
+  const change = await localApi.put(local, { data: newer, headers: { 'If-Match': latest.headers().etag } });
   expect(change.status()).toBe(204);
   await confirm.getByRole('button', { name: 'Delete template' }).click();
   await expect(confirm.getByRole('alert')).toContainText('template changed');
-  expect((await (await page.request.get(local)).json()).name).toBe(newer.name);
+  expect((await (await localApi.get(local)).json()).name).toBe(newer.name);
   await confirm.getByRole('button', { name: 'Cancel' }).click();
   await remove.click();
   await expect(confirm.getByText(newer.name, { exact: true })).toBeVisible();
   await confirm.getByRole('button', { name: 'Delete template' }).click();
   await expect(page.getByText('Template deleted.', { exact: true })).toBeVisible();
-  expect((await page.request.get(local)).status()).toBe(404);
+  expect((await localApi.get(local)).status()).toBe(404);
   await page.goto(base + '/flow');
   await page.locator('.react-flow__node').click();
   await expect(page.locator('.inspection-panel h3').first()).toHaveText('Lab filter');
-  expect(await (await page.request.get('/api' + base + '/flow')).json()).toEqual(saved);
+  expect(await (await localApi.get('/api' + base + '/flow')).json()).toEqual(saved);
 });
 
-test('pasted JSON must be previewed again after changes and keeps batch presets selectable', async ({ page }, info) => {
+test('pasted JSON must be previewed again after changes and keeps batch presets selectable', async ({ page, localApi }, info) => {
   test.skip(!process.env.FNIRS_PLAYWRIGHT_STATE_DIR || !process.env.FNIRS_GUIDED_TEST_DATA, 'Requires the isolated WebUI.');
-  const project = await (await page.request.post('/api/projects', { data: { name: 'Paste JSON' } })).json();
+  const project = await (await localApi.post('/api/projects', { data: { name: 'Paste JSON' } })).json();
   await page.goto('/projects/' + project.id + '/atoms');
   await page.getByRole('button', { name: 'Import Atom' }).click();
   const dialog = page.getByRole('dialog', { name: 'Import Atom' });
@@ -258,9 +259,9 @@ test('pasted JSON must be previewed again after changes and keeps batch presets 
   await expect(page.getByRole('button', { name: 'Edit JSON' })).toBeVisible();
 });
 
-test('a blank JSON template starts without a handler and cannot be renamed by changing its ID', async ({ page }, info) => {
+test('a blank JSON template starts without a handler and cannot be renamed by changing its ID', async ({ page, localApi }, info) => {
   test.skip(!process.env.FNIRS_PLAYWRIGHT_STATE_DIR || !process.env.FNIRS_GUIDED_TEST_DATA, 'Requires the isolated WebUI.');
-  const project = await (await page.request.post('/api/projects', { data: { name: 'New template' } })).json();
+  const project = await (await localApi.post('/api/projects', { data: { name: 'New template' } })).json();
   const id = 'blank_preset_' + info.project.name;
   const name = 'Lab declaration ' + info.project.name;
   await page.goto('/projects/' + project.id + '/atoms');
@@ -279,5 +280,5 @@ test('a blank JSON template starts without a handler and cannot be renamed by ch
   await editor.getByRole('button', { name: 'Save changes' }).click();
   await expect(editor.getByRole('alert')).toContainText('original template ID');
   await editor.getByRole('button', { name: 'Cancel' }).click();
-  expect(await (await page.request.get('/api/atom-templates/local?template_id=' + id)).json()).toEqual(declaration);
+  expect(await (await localApi.get('/api/atom-templates/local?template_id=' + id)).json()).toEqual(declaration);
 });

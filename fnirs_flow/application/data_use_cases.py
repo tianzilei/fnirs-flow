@@ -205,15 +205,18 @@ def list_project_data_folders(store: ProjectStore, project_id: str, parent: str 
         must_be_dir=True,
         allow_empty=True,
     )
+    root = Path(store.get_project_data_root(project_id)).expanduser().resolve()
+
+    def visible(path: Path) -> bool:
+        return not path.name.startswith(".") and path.is_dir() and path.resolve().is_relative_to(root)
+
     folders: list[dict[str, Any]] = []
     for child in sorted(parent_path.iterdir(), key=lambda item: item.name.lower()):
-        if not child.is_dir() or child.name.startswith("."):
+        if not visible(child):
             continue
         relative = PurePosixPath(parent_rel, child.name).as_posix() if parent_rel else child.name
         try:
-            has_children = any(
-                grandchild.is_dir() and not grandchild.name.startswith(".") for grandchild in child.iterdir()
-            )
+            has_children = any(visible(grandchild) for grandchild in child.iterdir())
         except OSError:
             has_children = False
         folders.append({"name": child.name, "path": relative, "has_children": has_children})
@@ -346,9 +349,19 @@ def import_project_participant_table(
         manifest: DataManifest | None = None
         if manifest_path.exists():
             try:
-                manifest = DataManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
-            except (ValueError, OSError):
-                manifest = None
+                document = json.loads(manifest_path.read_text(encoding="utf-8"))
+                if isinstance(document, dict) and "runs" in document:
+                    from fnirs_flow.data.manifest import SubjectSessionRun
+                    from fnirs_flow.data.processed_hb_models import DataManifest as ProcessedManifest
+
+                    processed = ProcessedManifest.model_validate(document)
+                    manifest = DataManifest(subject_session_runs=[
+                        SubjectSessionRun(subject=row.subject_id) for row in processed.runs if row.analysis_included
+                    ])
+                else:
+                    manifest = DataManifest.model_validate(document)
+            except (ValueError, OSError) as exc:
+                raise ValueError("Cannot match participants against an unreadable data manifest.") from exc
         column_role_map = ColumnRoleMap(
             id_column=id_column,
             include_column=include_column,
@@ -408,8 +421,8 @@ def load_data_manifest(compiled_dir: Path) -> dict[str, Any] | None:
     for path in (compiled_dir / "data_manifest.json", compiled_dir.parent / "data_manifest.json"):
         if path.exists():
             try:
-                result: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
-                return result
-            except (json.JSONDecodeError, OSError):
+                result = json.loads(path.read_text(encoding="utf-8"))
+                return result if isinstance(result, dict) else None
+            except (ValueError, OSError):
                 return None
     return None

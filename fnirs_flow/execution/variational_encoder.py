@@ -6,19 +6,17 @@ from typing import Any
 
 import numpy as np
 
-from fnirs_flow.execution.scientific_inference import positive_count
+from fnirs_flow.execution.scientific_inference import positive_count, positive_float32_parameter, random_seed
 
 
 def fit_variational_encoder(x: np.ndarray, holdout: np.ndarray | None, parameters: dict[str, Any]) -> dict[str, Any]:
-    beta = float(parameters.get("beta", 1.0))
-    rate = float(parameters.get("learning_rate", 1e-3))
-    if not np.isfinite([beta, rate]).all() or beta <= 0 or rate <= 0:
-        raise ValueError("VAE beta and learning_rate must be finite and positive.")
+    beta = positive_float32_parameter(parameters.get("beta", 1.0), name="beta")
+    rate = positive_float32_parameter(parameters.get("learning_rate", 1e-3), name="learning_rate")
     latent = positive_count(parameters.get("latent_dim", 4), name="latent_dim")
     hidden = positive_count(parameters.get("hidden_size", 32), name="hidden_size")
     epochs = positive_count(parameters.get("epochs", 1), name="epochs")
     batch_size = positive_count(parameters.get("batch_size", 16), name="batch_size")
-    seed = int(parameters.get("random_state", 0))
+    seed = random_seed(parameters.get("random_state", 0))
     feature_count = int(np.prod(x.shape[1:]))
     if latent >= feature_count:
         raise ValueError("VAE latent_dim must be smaller than the input feature dimension.")
@@ -29,13 +27,15 @@ def fit_variational_encoder(x: np.ndarray, holdout: np.ndarray | None, parameter
     except ImportError:
         raise ImportError("Deep-learning MethodAtoms require fnirs-flow[deep-learning]") from None
 
-    training = x.reshape(len(x), feature_count)
+    # Fit moments and restore units in float64. Only the normalized
+    # tensors passed through the network require its float32 dtype.
+    training = x.reshape(len(x), feature_count).astype(float)
     mean = training.mean(axis=0)
     scale = training.std(axis=0)
     scale[scale == 0] = 1
     test = x if holdout is None else holdout
-    training_tensor = torch.tensor((training - mean) / scale)
-    test_tensor = torch.tensor((test.reshape(len(test), feature_count) - mean) / scale)
+    training_tensor = torch.tensor((training - mean) / scale, dtype=torch.float32)
+    test_tensor = torch.tensor((test.reshape(len(test), feature_count) - mean) / scale, dtype=torch.float32)
 
     def kl_divergence(mu, log_variance):
         return 0.5 * (mu.square() + log_variance.exp() - 1 - log_variance).sum(dim=1).mean()

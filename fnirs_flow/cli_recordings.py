@@ -121,7 +121,10 @@ def _convert(args, source: Path, out: Path, key: str) -> dict:
     sidecars = sidecar_hashes()
     source_hash = file_hash(source)
     signal, geometry = read_matlab_nirs(source, position_unit=args.position_unit)
-    if sidecars != sidecar_hashes() or source_hash != signal.metadata["source_sha256"]:
+    if (
+        sidecars != sidecar_hashes() or source_hash != signal.metadata["source_sha256"]
+        or source_hash != file_hash(source)
+    ):
         raise ValueError("NIRS_SOURCE_CHANGED: recording or companions changed during conversion")
     settings = {}
     for definition in args.duration:

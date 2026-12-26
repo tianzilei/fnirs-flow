@@ -333,6 +333,13 @@ def _admission_flag(value: Any, *, field: str) -> bool:
     )
 
 
+def _evidence_payload(request: EvidenceObjectWriteRequest, evidence_id: str) -> dict[str, Any]:
+    payload = dict(request.payload)
+    if payload.setdefault("evidence_id", evidence_id) != evidence_id:
+        raise HTTPException(status_code=422, detail={"reason_code": "evidence_id_mismatch"})
+    return payload
+
+
 @router.post("/{evidence_id}/admission")
 async def admission(
     evidence_id: str,
@@ -344,15 +351,19 @@ async def admission(
     if request.object_id != evidence_id:
         raise HTTPException(status_code=422, detail={"reason_code": "object_id_mismatch"})
     principal = _principal(actor_id)
-    payload = dict(request.payload)
-    payload.setdefault("evidence_id", evidence_id)
+    payload = _evidence_payload(request, evidence_id)
     # Admission is fail-closed.  A positive decision must carry all
     # auditable prerequisites; otherwise preserve the record as non-admitted
     # with stable reason codes for the remediation queue.
     blocking: list[str] = []
-    admitted = _admission_flag(payload.get("admitted"), field="admitted")
+    # Store normalized booleans. A nonempty string such as "false" is
+    # truthy in downstream Python and JavaScript consumers.
+    admitted = payload["admitted"] = _admission_flag(payload.get("admitted"), field="admitted")
+    for flag in ("source_valid", "withdrawn_or_corrected"):
+        if flag in payload:
+            payload[flag] = _admission_flag(payload[flag], field=flag)
     if admitted:
-        if not _admission_flag(payload.get("source_valid"), field="source_valid"):
+        if not payload.get("source_valid"):
             blocking.append(EvidenceAdmissionReasonCode.INVALID_SOURCE.value)
         for field, reason in (
             ("source_locator", EvidenceAdmissionReasonCode.MISSING_SOURCE_LOCATOR),
@@ -361,13 +372,14 @@ async def admission(
             ("target_object_id", EvidenceAdmissionReasonCode.UNBOUND_TARGET),
             ("study_id", EvidenceAdmissionReasonCode.MISSING_STUDY_ID),
         ):
-            if not payload.get(field):
+            value = payload.get(field)
+            if not value or (isinstance(value, str) and not value.strip()):
                 blocking.append(reason.value)
         if payload.get("direction") not in {"supports", "opposes", "neutral"}:
             blocking.append(EvidenceAdmissionReasonCode.UNREVIEWED_DIRECTION.value)
         if payload.get("extraction_review_status") not in {"reviewed", "accepted"}:
             blocking.append(EvidenceAdmissionReasonCode.EXTRACTION_NOT_REVIEWED.value)
-        if _admission_flag(payload.get("withdrawn_or_corrected"), field="withdrawn_or_corrected"):
+        if payload.get("withdrawn_or_corrected"):
             blocking.append(EvidenceAdmissionReasonCode.WITHDRAWN_OR_CORRECTED.value)
         if blocking:
             raise HTTPException(
@@ -415,8 +427,7 @@ async def appraisal(
     if request.object_id != evidence_id:
         raise HTTPException(status_code=422, detail={"reason_code": "object_id_mismatch"})
     principal = _principal(actor_id)
-    payload = dict(request.payload)
-    payload.setdefault("evidence_id", evidence_id)
+    payload = _evidence_payload(request, evidence_id)
 
     def perform() -> dict[str, Any]:
         try:
@@ -554,15 +565,15 @@ async def review_claim(
         # lacking an extractor identity remain reviewable, but an explicit
         # self-review is rejected to preserve separation of duties.
         extractor_id = payload.get("extractor_id") or payload.get("extracted_by")
-        reviewed_by = tuple(str(item) for item in payload.get("reviewed_by", ()))
-        if extractor_id and str(extractor_id) == request.reviewer_id and not reviewed_by:
+        reviewed_by = {str(item).strip() for item in payload.get("reviewed_by", ()) if str(item).strip()}
+        if extractor_id and str(extractor_id).strip() == principal and not reviewed_by - {principal}:
             raise HTTPException(status_code=422, detail={"reason_code": "reviewer_independence_required"})
         previous_status = payload.get("extraction_review_status", "not_reviewed")
         payload["extraction_review_status"] = "reviewed" if request.decision == "accepted" else request.decision
-        payload["reviewed_by"] = tuple(sorted(set((*reviewed_by, request.reviewer_id))))
+        payload["reviewed_by"] = tuple(sorted(reviewed_by | {principal}))
         payload["review_rationale"] = request.rationale
         payload["review_record"] = {
-            "reviewer_id": request.reviewer_id,
+            "reviewer_id": principal,
             "decision": request.decision,
             "previous_status": previous_status,
             "new_status": payload["extraction_review_status"],

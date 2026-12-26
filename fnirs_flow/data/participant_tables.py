@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal
 
@@ -190,12 +191,19 @@ def _coerce_cell(value: str) -> Any:
         return False
     if lowered in {"nan", "na", "n/a", "null", "none"}:
         return ""
+    if stripped.lstrip("+-").isdecimal() and stripped.count("-") + stripped.count("+") <= 1:
+        return int(stripped)
     try:
         number = float(stripped)
     except ValueError:
         return stripped
-    if math.isfinite(number) and number.is_integer() and "." not in stripped:
-        return int(number)
+    if not math.isfinite(number):
+        raise ValueError("Participant table contains a non-finite numeric value")
+    exact = Decimal(stripped)
+    if number == 0 and exact:
+        raise ValueError("Participant table numeric value is outside floating-point range")
+    if number.is_integer() and "." not in stripped and exact == exact.to_integral_value():
+        return int(exact)
     return number
 
 
@@ -205,6 +213,10 @@ def _is_included(row: dict[str, Any], include_column: str) -> bool:
     value = row.get(include_column)
     if isinstance(value, bool):
         return value
+    if isinstance(value, (int, float)):
+        if value not in (0, 1):
+            raise ValueError("Numeric participant inclusion flags must be zero or one")
+        return value == 1
     return str(value).strip().lower() in {"1", "true", "yes", "y", "include", "included"}
 
 
@@ -274,8 +286,12 @@ def read_participant_table(
             raise ValueError(
                 f"Participant table has too many columns ({len(fieldnames)}, max {max_columns})"
             )
+        if not fieldnames or any(not name.strip() for name in fieldnames) or len(set(fieldnames)) != len(fieldnames):
+            raise ValueError("Participant table requires non-empty, unique column names")
         rows = []
         for index, row in enumerate(reader, start=1):
+            if None in row or None in row.values():
+                raise ValueError(f"Participant table row {index + 1} does not match the header width")
             if index > max_rows:
                 raise ValueError(
                     f"Participant table has too many rows (max {max_rows})"
@@ -310,7 +326,7 @@ def manifest_subject_ids(manifest: DataManifest | dict[str, Any]) -> list[str]:
     data = manifest.model_dump() if isinstance(manifest, DataManifest) else manifest
     subjects: list[str] = []
     for run in data.get("subject_session_runs", []):
-        subject = str(run.get("subject", "")).strip()
+        subject = "" if run.get("subject") is None else str(run["subject"]).strip()
         if not subject:
             continue
         subject_id = subject if subject.startswith("sub-") else f"sub-{subject}"
@@ -477,6 +493,8 @@ def join_participant_metadata(
 ) -> dict[str, Any]:
     roles = table.column_role_map
     metadata_by_id = {str(row.get(roles.id_column, "")).strip(): row for row in table.rows}
+    if "" in metadata_by_id or len(metadata_by_id) != len(table.rows):
+        raise ValueError("Participant joins require nonempty, unique participant IDs")
     annotated: list[dict[str, Any]] = []
     unmatched_results: list[str] = []
     for row in subject_rows:
@@ -550,6 +568,15 @@ def project_covariate_matrix(table: ParticipantTable, covariate_columns: list[st
     return {"type": "CovariateMatrix", "columns": covariate_columns, "rows": rows}
 
 
+def _finite_measurement(value: Any, column: str) -> float:
+    if value is None or isinstance(value, bool):
+        raise ValueError(f"COVARIATE_MISSING_VALUES: expected a finite number for {column}")
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"COVARIATE_MISSING_VALUES: expected a finite number for {column}")
+    return number
+
+
 def project_dpf_inputs(
     table: ParticipantTable,
     *,
@@ -566,9 +593,17 @@ def project_dpf_inputs(
         age = row.get(age_column, "")
         if age == "":
             raise ValueError(f"COVARIATE_MISSING_VALUES: missing {age_column}")
-        projected = {"participant_id": row.get(roles.id_column), "age_years": float(age)}
+        years = _finite_measurement(age, age_column)
+        if years < 0:
+            raise ValueError("COVARIATE_MISSING_VALUES: age must be nonnegative")
+        projected = {"participant_id": row.get(roles.id_column), "age_years": years}
         for column in wavelength_columns or []:
-            projected[column] = row.get(column, "")
+            if column in projected or column not in row or row[column] == "":
+                raise ValueError(f"COVARIATE_MISSING_VALUES: invalid wavelength column {column}")
+            wavelength = _finite_measurement(row[column], column)
+            if wavelength <= 0:
+                raise ValueError("COVARIATE_MISSING_VALUES: wavelength must be positive")
+            projected[column] = wavelength
         rows.append(projected)
     return {"type": "DPFInput", "age_column": age_column, "wavelength_columns": wavelength_columns or [], "rows": rows}
 
@@ -591,7 +626,7 @@ def project_outcome_vector(
         value = row.get(outcome_column, "")
         if value == "":
             raise ValueError(f"COVARIATE_MISSING_VALUES: missing {outcome_column}")
-        rows.append({"participant_id": row.get(roles.id_column), "value": float(value)})
+        rows.append({"participant_id": row.get(roles.id_column), "value": _finite_measurement(value, outcome_column)})
     return {
         "type": "OutcomeVector",
         "outcome_column": outcome_column,

@@ -5,9 +5,12 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from fractions import Fraction
 from typing import Any, Literal
 
 import numpy as np
+
+from fnirs_flow.data.tabular import numeric_cell, parse_finite_float
 
 __all__ = [
     "GroupContrastSpec",
@@ -163,6 +166,15 @@ def _treatment_interaction_columns(
     return column_names, matrix
 
 
+def _scaled_design(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Equilibrate columns by exact powers of two before rank checks and fitting."""
+    if not np.isfinite(x).all():
+        raise ValueError("GROUP_GLM_NONFINITE: invalid design matrix")
+    _, exponent = np.frexp(np.max(np.abs(x), axis=0, initial=0.0))
+    scale = np.ldexp(1.0, exponent - 1)
+    return x / scale, scale
+
+
 def build_group_design_matrix(
     analysis_rows: list[dict[str, Any]],
     *,
@@ -188,7 +200,7 @@ def build_group_design_matrix(
 
     column_names: list[str] = []
     matrix: list[list[float]] = []
-    if design_type == "one_sample_t":
+    if design_type in {"one_sample_t", "multiple_regression"}:
         column_names = ["intercept"]
         matrix = [[1.0] for _ in included]
     elif design_type == "two_sample_t":
@@ -199,23 +211,6 @@ def build_group_design_matrix(
         for row in included:
             level = _required_level(row, group_column)
             matrix.append([1.0 if level == item else 0.0 for item in levels])
-    elif design_type == "multiple_regression":
-        column_names = ["intercept", *[f"{column}_centered" for column in covariates]]
-        means: dict[str, float] = {}
-        for column in covariates:
-            values = [float(row[column]) for row in included if row.get(column, "") != ""]
-            if not values:
-                raise ValueError(f"COVARIATE_MISSING_VALUES: no numeric values for {column}")
-            if float(np.var(values)) == 0.0:
-                raise ValueError(f"DESIGN_MATRIX_RANK_DEFICIENT: zero variance covariate {column}")
-            means[column] = float(np.mean(values))
-        for row in included:
-            vector = [1.0]
-            for column in covariates:
-                if row.get(column, "") == "":
-                    raise ValueError(f"COVARIATE_MISSING_VALUES: missing {column}")
-                vector.append(float(row[column]) - means[column])
-            matrix.append(vector)
     elif design_type == "paired_t":
         observed = set(_ordered_levels(included, condition_column))
         if paired_levels is None:
@@ -231,8 +226,6 @@ def build_group_design_matrix(
         for row in included:
             pair_id = _required_level(row, pair_id_column)
             level = _required_level(row, condition_column)
-            if not pair_id or not level:
-                raise ValueError("PAIRING_INCOMPLETE: missing pair id or condition value")
             key = (pair_id, *(str(row.get(name, "")) for name in feature_fields))
             level_rows = rows_by_pair.setdefault(key, {})
             if level in level_rows:
@@ -243,7 +236,7 @@ def build_group_design_matrix(
             if set(level_rows) != set(paired_levels):
                 raise ValueError(f"PAIRING_INCOMPLETE: pair {pair_id} does not contain both levels")
             first, second = paired_levels
-            diff = float(level_rows[second][response_column]) - float(level_rows[first][response_column])
+            diff = numeric_cell(level_rows[second][response_column]) - numeric_cell(level_rows[first][response_column])
             paired_rows.append(
                 {
                     **level_rows[second],
@@ -313,18 +306,29 @@ def build_group_design_matrix(
     else:
         raise ValueError(f"Unsupported group design type: {design_type}")
 
-    if covariates and design_type != "multiple_regression":
-        for column in covariates:
-            values = [float(row[column]) for row in included if row.get(column, "") != ""]
-            if len(values) != len(included):
-                raise ValueError(f"COVARIATE_MISSING_VALUES: missing {column}")
-            mean = float(np.mean(values))
-            column_names.append(f"{column}_centered")
-            for index, row in enumerate(included):
-                matrix[index].append(float(row[column]) - mean)
+    for column in covariates:
+        if any(row.get(column) in (None, "") for row in included):
+            raise ValueError(f"COVARIATE_MISSING_VALUES: missing {column}")
+        values = np.asarray([numeric_cell(row[column]) for row in included])
+        # Test equality directly. Squaring deviations can underflow to zero
+        # or overflow even when every centered value is representable.
+        if not np.isfinite(values).all():
+            raise ValueError("GROUP_GLM_NONFINITE: invalid design matrix")
+        if np.all(values == values[0]):
+            raise ValueError(f"DESIGN_MATRIX_RANK_DEFICIENT: zero variance covariate {column}")
+        # A representable observation can straddle an unrepresentable
+        # mean. Round the centered differences, not the shared baseline.
+        exact = [Fraction(float(value)) for value in values]
+        center = sum(exact, Fraction()) / len(exact)
+        column_names.append(f"{column}_centered")
+        for index, value in enumerate(exact):
+            try:
+                matrix[index].append(float(value - center))
+            except OverflowError as exc:
+                raise ValueError("GROUP_GLM_NONFINITE: centered covariate exceeds numeric range") from exc
 
     array = np.asarray(matrix, dtype=float)
-    rank = int(np.linalg.matrix_rank(array))
+    rank = int(np.linalg.matrix_rank(_scaled_design(array)[0]))
     if rank < array.shape[1]:
         raise ValueError("DESIGN_MATRIX_RANK_DEFICIENT: design matrix is not full rank")
     condition_number = float(np.linalg.cond(array)) if array.size else 0.0
@@ -349,7 +353,9 @@ def compile_contrast_expression(expression: str, column_names: list[str]) -> lis
     expr = expression.strip()
     if not expr:
         raise ValueError("CONTRAST_NOT_ESTIMABLE: empty contrast expression")
-    weights = [0.0 for _ in column_names]
+    # Sum decimal terms exactly, then round once. A tiny cancellation
+    # residual would otherwise become a nonzero, estimable hypothesis.
+    totals = [Fraction() for _ in column_names]
     pattern = re.compile(r"([+-]?)\s*(?:(\d+(?:\.\d+)?)\s*\*\s*)?([A-Za-z_][A-Za-z0-9_\[\].:-]*)")
     position = 0
     matched = False
@@ -362,13 +368,18 @@ def compile_contrast_expression(expression: str, column_names: list[str]) -> lis
             raise ValueError(f"CONTRAST_NOT_ESTIMABLE: missing operator before '{name}'")
         if name not in column_names:
             raise ValueError(f"CONTRAST_NOT_ESTIMABLE: unknown design column '{name}'")
-        sign = -1.0 if sign_text == "-" else 1.0
-        scalar = float(scalar_text) if scalar_text else 1.0
-        weights[column_names.index(name)] += sign * scalar
+        scalar = Fraction(scalar_text or "1")
+        totals[column_names.index(name)] += -scalar if sign_text == "-" else scalar
         position = match.end()
         matched = True
     if not matched or expr[position:].strip():
         raise ValueError(f"CONTRAST_NOT_ESTIMABLE: unsupported contrast expression '{expression}'")
+    try:
+        weights = [float(total) for total in totals]
+    except OverflowError as exc:
+        raise ValueError("CONTRAST_NOT_ESTIMABLE: contrast coefficient overflow") from exc
+    if any(total and value == 0 for total, value in zip(totals, weights, strict=True)):
+        raise ValueError("CONTRAST_NOT_ESTIMABLE: contrast coefficient underflow")
     if all(value == 0.0 for value in weights):
         raise ValueError("CONTRAST_NOT_ESTIMABLE: contrast weights are all zero")
     return weights
@@ -404,7 +415,7 @@ def compile_group_contrasts(
             if expression:
                 weights = compile_contrast_expression(expression, column_names)
             elif isinstance(raw_weights, list):
-                weights = [float(value) for value in raw_weights]
+                weights = [parse_finite_float(value, nonfinite_message="Non-finite T weight") for value in raw_weights]
                 if len(weights) != len(column_names):
                     raise ValueError("CONTRAST_NOT_ESTIMABLE: contrast weight length does not match design columns")
             else:
@@ -425,7 +436,7 @@ def compile_group_contrasts(
                 for row in raw_matrix:
                     if not isinstance(row, list):
                         raise ValueError("CONTRAST_NOT_ESTIMABLE: F contrast matrix rows must be lists")
-                    weights = [float(value) for value in row]
+                    weights = [parse_finite_float(value, nonfinite_message="Non-finite F weight") for value in row]
                     if len(weights) != len(column_names):
                         raise ValueError("CONTRAST_NOT_ESTIMABLE: F contrast row length does not match design columns")
                     matrix.append(weights)
@@ -507,6 +518,15 @@ def _benjamini_hochberg(p_values: list[float]) -> list[float]:
     return [float(min(1.0, value)) for value in adjusted]
 
 
+def validate_permutation_settings(permutation_count: int, random_seed: int, permutation_chunk_size: int) -> None:
+    for name, value, minimum in (
+        ("permutation_count", permutation_count, 0), ("random_seed", random_seed, 0),
+        ("permutation_chunk_size", permutation_chunk_size, 1),
+    ):
+        if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < minimum:
+            raise ValueError(f"{name} must be an integer >= {minimum}.")
+
+
 def fit_group_glm(
     design: GroupDesignResult,
     *,
@@ -530,8 +550,7 @@ def fit_group_glm(
     """
     from scipy import stats
 
-    if permutation_count < 0:
-        raise ValueError("permutation_count must be nonnegative.")
+    validate_permutation_settings(permutation_count, random_seed, permutation_chunk_size)
     if permutation_count and covariance.lower() != "ols":
         raise ValueError("Group permutation inference currently requires OLS covariance.")
     if correction_method not in {"fdr_bh", "none"}:
@@ -556,11 +575,16 @@ def fit_group_glm(
     permutation_streams = iter(np.random.SeedSequence(random_seed).spawn(stream_count))
     for feature_key, indexed_rows in sorted_features:
         indices = [index for index, _ in indexed_rows]
-        y = np.asarray([float(row[response_column]) for _, row in indexed_rows], dtype=float)
+        y = np.asarray([numeric_cell(row[response_column]) for _, row in indexed_rows], dtype=float)
         x_feature = x[indices, :]
         if not np.isfinite(x_feature).all() or not np.isfinite(y).all():
             raise ValueError(f"GROUP_GLM_NONFINITE: {feature_key}")
-        rank_x = int(np.linalg.matrix_rank(x_feature)) if indices else 0
+        # X / scale = U S V'. Fit and test in the orthonormal coordinates
+        # U' y so neither covariance estimation nor permutations form X'X.
+        scaled, column_scale = _scaled_design(x_feature)
+        u, singular, vt = np.linalg.svd(scaled, full_matrices=False)
+        cutoff = max(scaled.shape) * np.finfo(float).eps * singular.max(initial=0.0)
+        rank_x = int(np.sum(singular > cutoff))
         df = len(indices) - rank_x
         feature = {column: value for column, value in zip(feature_columns, feature_key, strict=True) if value}
         if len(indices) <= x.shape[1]:
@@ -576,16 +600,35 @@ def fit_group_glm(
         if permutation_count:
             if not all(units) or len(set(units)) != len(y):
                 raise ValueError("Group permutation requires one observation per identified participant and feature.")
-        x_pinv = np.linalg.pinv(x_feature)
-        beta_hat = x_pinv @ y
-        residuals = y - x_feature @ beta_hat
-        mse = float((residuals.T @ residuals) / df)
-        xtx_inv = np.linalg.pinv(x_feature.T @ x_feature)
-        cov_beta = _estimate_cov_beta(
-            x_feature,
+        response_scale = float(np.max(np.abs(y))) or 1.0
+        y = y / response_scale
+        projected = u.T @ y
+        residuals = y - u @ projected
+        residual_norm = float(np.linalg.norm(residuals))
+        tolerance = np.finfo(float).eps * max(32.0, 8.0 * np.sqrt(len(y)))
+        if residual_norm <= tolerance * np.linalg.norm(y):
+            excluded_features.append({
+                **feature, "n_observations": len(indices), "design_rank": rank_x,
+                "n_design_columns": x.shape[1], "degrees_of_freedom": df,
+                "reason": "zero_residual_variance",
+            })
+            continue
+        basis = vt.T / singular
+        # Combine powers of two before restoring the original physical units.
+        mantissa, exponent = np.frexp(response_scale)
+        shift = exponent - (np.frexp(column_scale)[1] - 1)
+        try:
+            with np.errstate(over="raise"):
+                beta_hat = np.ldexp((basis @ projected) * mantissa, shift)
+        except FloatingPointError as exc:
+            raise ValueError(f"GROUP_GLM_NONFINITE: {feature_key}") from exc
+        if not np.isfinite(beta_hat).all():
+            raise ValueError(f"GROUP_GLM_NONFINITE: {feature_key}")
+        sigma = residual_norm / np.sqrt(df)
+        influence = _covariance_factor(
+            u,
             residuals,
-            mse,
-            xtx_inv,
+            sigma,
             covariance=covariance,
             cluster_labels=[str(row.get(cluster_column, "")) for _, row in indexed_rows],
         )
@@ -593,30 +636,33 @@ def fit_group_glm(
             feature["paired_contrast"] = str(indexed_rows[0][1]["paired_contrast"])
         for column, value in zip(design.column_names, beta_hat, strict=True):
             coefficients.append({**feature, "term": column, "estimate": float(value), "degrees_of_freedom": df})
-        pooled_sd = float(np.sqrt(mse)) if mse > 0 else 0.0
+        pooled_sd = sigma * response_scale
         for spec in contrast_specs:
             permutation_rng = np.random.default_rng(next(permutation_streams))
             if spec.contrast_type == "F":
                 matrix = np.asarray(spec.weight_matrix or [], dtype=float)
                 if matrix.ndim != 2 or matrix.shape[1] != x_feature.shape[1] or not np.isfinite(matrix).all():
                     raise ValueError(f"CONTRAST_NOT_ESTIMABLE: {spec.name} has wrong F contrast shape")
-                cbeta = matrix @ beta_hat
-                middle = matrix @ cov_beta @ matrix.T
-                rank_c = int(np.linalg.matrix_rank(matrix))
-                if rank_c == 0 or np.linalg.matrix_rank(middle) != rank_c:
+                hypothesis = _hypothesis_basis(matrix / column_scale, basis, spec.name)
+                rank_c = len(hypothesis)
+                # Minimum-norm solve of A z = b yields b' (A A')^-1 b
+                # without squaring the condition number of A.
+                z, _, rank, _ = np.linalg.lstsq(hypothesis @ influence, hypothesis @ projected, rcond=None)
+                if rank != rank_c or not np.isfinite(z).all():
                     raise ValueError(f"CONTRAST_NOT_ESTIMABLE: {spec.name} has singular contrast covariance")
-                f_value = float((cbeta.T @ np.linalg.pinv(middle) @ cbeta) / rank_c)
+                rms = float(np.hypot.reduce(z / np.sqrt(rank_c)))
+                f_value = rms * rms
+                if not np.isfinite(f_value):
+                    raise ValueError(f"CONTRAST_NOT_ESTIMABLE: {spec.name} exceeds numeric range")
                 p_value = float(stats.f.sf(f_value, rank_c, df))
                 permutation_p = _permutation_glm_p_value(
-                    x_feature,
+                    u,
                     y,
-                    matrix,
+                    hypothesis,
                     observed=f_value,
                     df=df,
                     n_permutations=permutation_count,
                     rng=permutation_rng,
-                    x_pinv=x_pinv,
-                    xtx_inv=xtx_inv,
                     chunk_size=permutation_chunk_size,
                     cancel_check=cancel_check,
                 )
@@ -654,28 +700,30 @@ def fit_group_glm(
                     }
                 )
                 continue
-            if spec.weights is None:
-                continue
+            if spec.contrast_type != "T" or spec.weights is None:
+                raise ValueError(f"CONTRAST_NOT_ESTIMABLE: invalid T contrast {spec.name}")
             weights = np.asarray(spec.weights, dtype=float)
             if weights.shape != (x_feature.shape[1],) or not np.isfinite(weights).all():
                 raise ValueError(f"CONTRAST_NOT_ESTIMABLE: {spec.name} has wrong length")
-            estimate = float(weights @ beta_hat)
-            variance = float(weights @ cov_beta @ weights.T)
-            if variance <= 0:
+            direction = (weights / column_scale) @ basis
+            estimate = float(direction @ projected) * response_scale
+            # hypot rescales before squaring. A direct norm can lose an
+            # otherwise valid contrast when covariate units are very large or small.
+            standard_error = float(np.hypot.reduce(direction @ influence)) * response_scale
+            if not np.isfinite([estimate, standard_error]).all() or standard_error <= 0:
                 raise ValueError(f"CONTRAST_NOT_ESTIMABLE: {spec.name} has non-positive variance")
-            standard_error = float(np.sqrt(variance))
             t_value = estimate / standard_error
+            if not np.isfinite(t_value):
+                raise ValueError(f"CONTRAST_NOT_ESTIMABLE: {spec.name} exceeds numeric range")
             p_value = float(2.0 * stats.t.sf(abs(t_value), df))
             permutation_p = _permutation_glm_p_value(
-                x_feature,
+                u,
                 y,
-                weights[None, :],
-                observed=float(t_value) ** 2,
+                (direction / np.hypot.reduce(direction))[None, :],
+                observed=t_value * t_value if permutation_count else 0.0,
                 df=df,
                 n_permutations=permutation_count,
                 rng=permutation_rng,
-                x_pinv=x_pinv,
-                xtx_inv=xtx_inv,
                 chunk_size=permutation_chunk_size,
                 cancel_check=cancel_check,
             )
@@ -753,75 +801,81 @@ def fit_group_glm(
     )
 
 
-def _estimate_cov_beta(
-    x: np.ndarray,
+def _hypothesis_basis(matrix: np.ndarray, basis: np.ndarray, name: str) -> np.ndarray:
+    """Represent the joint null by orthonormal rows in fitted coordinates."""
+    scales = np.max(np.abs(matrix), axis=1)
+    if not np.isfinite(scales).all() or not np.any(scales):
+        raise ValueError(f"CONTRAST_NOT_ESTIMABLE: {name} has invalid F weights")
+    rows = matrix[scales > 0] / scales[scales > 0, None]
+    rank = int(np.linalg.matrix_rank(rows))
+    _, singular, vt = np.linalg.svd(rows @ basis, full_matrices=False)
+    if singular[rank - 1] <= singular[0] * max(rows.shape) * np.finfo(float).eps:
+        raise ValueError(f"CONTRAST_NOT_ESTIMABLE: {name} has singular contrast covariance")
+    directions: np.ndarray = vt[:rank]
+    return directions
+
+
+def _covariance_factor(
+    u: np.ndarray,
     residuals: np.ndarray,
-    mse: float,
-    xtx_inv: np.ndarray,
+    sigma: float,
     *,
     covariance: str,
     cluster_labels: list[str],
 ) -> np.ndarray:
+    """Return A with covariance A A' for the orthonormal fit U' y."""
     covariance = covariance.lower()
     if covariance == "ols":
-        return mse * xtx_inv
+        return sigma * np.eye(u.shape[1])
     if covariance in {"hc0", "heteroscedastic", "robust"}:
-        meat: np.ndarray = x.T @ np.diag(residuals ** 2) @ x
-        result_robust: np.ndarray = xtx_inv @ meat @ xtx_inv
-        return result_robust
+        scores_hc0: np.ndarray = u.T * residuals
+        return scores_hc0
     if covariance in {"cluster", "cluster_robust"}:
-        clusters = sorted({label for label in cluster_labels if label})
+        clusters, codes = np.unique(cluster_labels, return_inverse=True)
         if len(clusters) < 2 or not all(cluster_labels):
             raise ValueError("Cluster covariance requires a cluster ID on every row and at least two clusters.")
-        meat = np.zeros((x.shape[1], x.shape[1]), dtype=float)
-        for cluster in clusters:
-            selector = np.asarray([label == cluster for label in cluster_labels], dtype=bool)
-            xg = x[selector, :]
-            eg = residuals[selector]
-            score: np.ndarray = xg.T @ eg
-            meat += np.outer(score, score)
-        result_cluster: np.ndarray = xtx_inv @ meat @ xtx_inv
-        return result_cluster
+        scores = np.zeros((len(clusters), u.shape[1]))
+        np.add.at(scores, codes, u * residuals[:, None])
+        return scores.T
     raise ValueError(f"Unsupported covariance estimator: {covariance}")
 
 
 def _permutation_glm_p_value(
-    x: np.ndarray,
+    u: np.ndarray,
     y: np.ndarray,
-    matrix: np.ndarray,
+    hypothesis: np.ndarray,
     *,
     observed: float,
     df: int,
     n_permutations: int,
     rng: np.random.Generator,
-    x_pinv: np.ndarray,
-    xtx_inv: np.ndarray,
     chunk_size: int,
     cancel_check: Any | None,
 ) -> float | str:
     """Use the same OLS F statistic on Freedman–Lane residual permutations."""
     if not n_permutations:
         return ""
-    from scipy.linalg import null_space
+    # The null projection removes exactly the tested directions from the
+    # full projection. No second rank cutoff or reduced pseudoinverse.
+    def fit_null(values: np.ndarray) -> np.ndarray:
+        projected = u.T @ values
+        fitted: np.ndarray = u @ (projected - hypothesis.T @ (hypothesis @ projected))
+        return fitted
 
-    reduced = x @ null_space(matrix)
-    reduced_pinv = np.linalg.pinv(reduced)
-    if not np.allclose(reduced @ (reduced_pinv @ np.ones(len(y))), 1):
+    if not np.allclose(fit_null(np.ones(len(y))), 1, rtol=0, atol=1e-10):
         raise ValueError("Row permutations require the reduced model to retain the intercept.")
-    fitted_under_null = reduced @ (reduced_pinv @ y)
+    fitted_under_null = fit_null(y)
     residuals_under_null = y - fitted_under_null
-    rank = np.linalg.matrix_rank(matrix)
-    contrast_precision = np.linalg.pinv(matrix @ xtx_inv @ matrix.T)
     exceed = 0
     for index in range(n_permutations):
         if index % max(1, chunk_size) == 0 and cancel_check is not None and cancel_check():
             raise RuntimeError("Permutation computation cancelled")
         shuffled = fitted_under_null + rng.permutation(residuals_under_null)
-        beta = x_pinv @ shuffled
-        residuals = shuffled - x @ beta
+        projected = u.T @ shuffled
+        residuals = shuffled - u @ projected
         mse = float((residuals.T @ residuals) / df)
-        cbeta = matrix @ beta
-        numerator = float(cbeta.T @ contrast_precision @ cbeta) / rank
+        cbeta = hypothesis @ projected
+        numerator = float(cbeta @ cbeta) / len(hypothesis)
         statistic = numerator / mse if mse > 0 else np.inf if numerator > 0 else 0.0
         exceed += statistic >= observed - 1e-12 * abs(observed)
     return float((exceed + 1) / (n_permutations + 1))
@@ -840,9 +894,11 @@ def summarize_cluster_inference(
     intentionally auditable and conservative, not a replacement for spatial
     adjacency-aware permutation engines.
     """
+    if isinstance(alpha, bool) or not 0 < alpha <= 1:
+        raise ValueError("Cluster alpha must be in (0, 1].")
     significant = [
         row for row in contrast_rows
-        if row.get("p_value", "") != "" and float(row["p_value"]) <= alpha
+        if row.get("p_value", "") != "" and _probability(row["p_value"]) <= alpha
     ]
     grouped: dict[tuple[str, ...], list[dict[str, Any]]] = {}
     for row in significant:
@@ -858,29 +914,35 @@ def summarize_cluster_inference(
 
     clusters: list[dict[str, Any]] = []
     for (source_atom_id, contrast_name, roi, *_), rows in sorted(grouped.items()):
-        sortable: list[tuple[int | None, dict[str, Any]]] = []
+        # Only a single ordinal in the same label family defines a
+        # sequence. Source-detector pairs need real spatial adjacency.
+        sortable: list[tuple[str, str, int | None, dict[str, Any]]] = []
         for row in rows:
             label = str(row.get(adjacency_column, ""))
-            match = re.search(r"\d+", label)
-            sortable.append((int(match.group(0)) if match else None, row))
-        sortable.sort(
-            key=lambda item: (
-                item[0] is None,
-                item[0] if item[0] is not None else str(item[1].get(adjacency_column, "")),
-            )
-        )
+            match = re.fullmatch(r"(\D*)(\d+)(\D*)", label)
+            if match:
+                sortable.append((match[1], match[3], int(match[2]), row))
+            else:
+                sortable.append((label, "", None, row))
+        sortable.sort(key=lambda item: (item[2] is None, item[0], item[1], item[2]))
         current: list[dict[str, Any]] = []
-        previous_index: int | None = None
-        for index_value, row in sortable:
-            adjacent = index_value is not None and previous_index is not None and index_value == previous_index + 1
-            if current and not adjacent:
+        previous: tuple[str, str, int] | None = None
+        for prefix, suffix, index, row in sortable:
+            if current and (index is None or previous != (prefix, suffix, index - 1)):
                 clusters.append(_cluster_summary_row(source_atom_id, contrast_name, roi, current, adjacency_column))
                 current = []
             current.append(row)
-            previous_index = index_value
-        if current:
-            clusters.append(_cluster_summary_row(source_atom_id, contrast_name, roi, current, adjacency_column))
+            previous = (prefix, suffix, index) if index is not None else None
+        # Each group was created by appending a row, so the final cluster is nonempty.
+        clusters.append(_cluster_summary_row(source_atom_id, contrast_name, roi, current, adjacency_column))
     return clusters
+
+
+def _probability(value: Any) -> float:
+    probability = numeric_cell(value)
+    if not 0 <= probability <= 1:
+        raise ValueError("Cluster probabilities must be in [0, 1].")
+    return probability
 
 
 def _cluster_summary_row(
@@ -892,7 +954,7 @@ def _cluster_summary_row(
 ) -> dict[str, Any]:
     p_values = [float(row["p_value"]) for row in rows]
     permutation_values = [
-        float(row["permutation_p_value"])
+        _probability(row["permutation_p_value"])
         for row in rows
         if row.get("permutation_p_value") not in (None, "")
     ]

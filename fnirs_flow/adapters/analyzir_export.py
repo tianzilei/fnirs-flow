@@ -13,7 +13,13 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from fnirs_flow.adapters.export_parameters import export_parameters
+from fnirs_flow.adapters.export_parameters import (
+    block_range,
+    export_parameters,
+    pathlength_factors,
+    pipeline_number,
+    spline_frame_size,
+)
 
 
 class AnalyzIRStep(BaseModel):
@@ -169,12 +175,9 @@ def _r_literal(value: Any) -> str:
 def _r_number(value: Any, name: str) -> str:
     """Render a required numeric R argument, rejecting non-numeric input."""
     try:
-        number = float(value)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"R parameter {name} must be numeric, got {value!r}") from exc
-    if not math.isfinite(number):
-        raise ValueError(f"R parameter {name} must be finite, got {value!r}")
-    return repr(number)
+        return repr(pipeline_number(value))
+    except ValueError as exc:
+        raise ValueError(f"R parameter {name} must be numeric and finite, got {value!r}") from exc
 
 
 _R_ARGUMENT_NAME = re.compile(r"[A-Za-z_.][A-Za-z0-9_.]*")
@@ -210,10 +213,10 @@ def _r_spline_params(params: dict[str, Any]) -> str:
     """Generate R parameter string for spline motion correction."""
     p = params.get("threshold", params.get("p", 0.99))
     frame = params.get("spline_segments", params.get("FrameSize", 10))
-    weight = params.get("Weight", 5)
+    weight = params.get("weight", params.get("Weight", 5))
     return (
         f"p={_r_number(p, 'threshold')}, "
-        f"FrameSize={_r_number(frame, 'spline_segments')}, "
+        f"FrameSize={_r_number(spline_frame_size(frame), 'spline_segments')}, "
         f"Weight={_r_number(weight, 'Weight')}"
     )
 
@@ -232,8 +235,8 @@ def _r_cbsi_params(params: dict[str, Any]) -> str:
 
 def _r_bll_params(params: dict[str, Any]) -> str:
     """Generate R parameter string for Beer-Lambert law."""
-    ppf = params.get("ppf", 6.0)
-    values = ppf if isinstance(ppf, (list, tuple)) else [ppf, ppf]
+    ppf = params.get("ppf")
+    values = pathlength_factors(params.get("DPF", 6.0) if ppf is None else ppf)
     return "DPF=c(" + ", ".join(_r_number(value, "ppf") for value in values) + ")"
 
 
@@ -245,13 +248,8 @@ def _r_sci_params(params: dict[str, Any]) -> str:
 
 def _r_block_avg_params(params: dict[str, Any]) -> str:
     """Generate R parameter string for block averaging."""
-    baseline = params.get("baseline_window", [-5, 0])
-    response = params.get("response_window", [0, 20])
-    if not isinstance(baseline, (list, tuple)) or not isinstance(response, (list, tuple)):
-        raise ValueError("baseline_window and response_window must be two-value sequences")
-    if len(baseline) != 2 or len(response) != 2:
-        raise ValueError("baseline_window and response_window must contain exactly two values")
-    return f"tRange=c({_r_number(baseline[0], 'baseline_window')}, {_r_number(response[1], 'response_window')})"
+    start, end = block_range(params)
+    return f"tRange=c({start!r}, {end!r})"
 
 
 R_PARAM_MAPPERS: dict[str, Any] = {

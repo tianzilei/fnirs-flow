@@ -37,6 +37,8 @@ def _signal(schema: str, path: str | None) -> Any:
         if schema == "RawData" or (schema == "HaemoglobinData" and kinds & {"hbo", "hbr"}):
             return raw
         if "fnirs_od" not in kinds:
+            if "fnirs_cw_amplitude" not in kinds:
+                raise ValueError(f"Cannot derive {schema} from the recorded channel types.")
             raw = mne.preprocessing.nirs.optical_density(raw, verbose=False)
         if schema == "HaemoglobinData":
             return mne.preprocessing.nirs.beer_lambert_law(raw)
@@ -98,10 +100,12 @@ def run_trial(content: str, path: str | None, directory: Path) -> dict[str, Any]
                 raise ValueError("Return a dictionary keyed by the declared output ports.")
         for output in template.output_ports:
             data = value.get(output.name) if isinstance(value, dict) else value
-            if data is None and not output.required:
+            if data is None:
+                if output.required:
+                    raise ValueError(f"Missing required output {output.name}.")
                 continue
             if output.port_schema in {"RawData", "OpticalDensityData", "HaemoglobinData"}:
-                if data is None or not hasattr(data, "get_channel_types") or not getattr(data, "n_times", 0):
+                if not hasattr(data, "get_channel_types") or not getattr(data, "n_times", 0):
                     raise ValueError(f"Output {output.name} needs an MNE signal for {output.port_schema}.")
                 kinds = set(data.get_channel_types())
                 if ((output.port_schema == "OpticalDensityData" and "fnirs_od" not in kinds)
@@ -116,8 +120,8 @@ def run_trial(content: str, path: str | None, directory: Path) -> dict[str, Any]
 
 def main() -> None:
     directory = Path.cwd()
-    payload = json.loads(sys.stdin.buffer.read())
     try:
+        payload = json.loads(sys.stdin.buffer.read())
         result = run_trial(payload["content"], payload["path"], directory)
     except BaseException as exc:
         frames = [f for f in traceback.extract_tb(exc.__traceback__) if f.filename == "atom.py"]

@@ -266,14 +266,15 @@ class ExecutionService:
             events_path = state.get("events_path", "")
             if events_path:
                 raw_obj = state.get("raw")
-                sfreq = 10.0  # default
+                # Retain the legacy event-only clock when no recording was
+                # supplied. A recording must always carry its own sampling rate.
+                sfreq = 10.0
                 if isinstance(raw_obj, WorkerValue) and isinstance(raw_obj.preview, dict):
-                    sfreq = raw_obj.preview.get("sampling_rate_hz", sfreq)
-                elif raw_obj is not None and hasattr(raw_obj, "info"):
-                    try:
-                        sfreq = raw_obj.info.get("sfreq", 10.0)
-                    except (AttributeError, TypeError):
-                        pass
+                    sfreq = raw_obj.preview.get("sampling_rate_hz", np.nan)
+                elif raw_obj is not None:
+                    sfreq = getattr(raw_obj, "info", {}).get("sfreq", np.nan)
+                if isinstance(sfreq, (bool, np.bool_)) or not isinstance(sfreq, (int, float, np.floating, np.integer)):
+                    raise ValueError("Expected a numeric recording sampling frequency.")
                 audit: list[BidsEventAudit] | None = (
                     [] if self.atom_observer is not None and operation == "build_design_matrix" else None
                 )
@@ -343,11 +344,9 @@ class ExecutionService:
     def _normalize_contrasts(contrasts: Any, glm_result: Any) -> list[Any]:
         """Accept legacy string contrasts and convert them to adapter-ready specs."""
         if not isinstance(contrasts, list):
-            return []
+            raise ValueError("Expected a list of contrasts.")
         if not isinstance(glm_result, dict):
             return contrasts
-        n_conditions = int(glm_result.get("n_conditions", 0) or 0)
-        n_regressors = int(glm_result.get("n_regressors", n_conditions) or n_conditions)
         conditions = [str(item) for item in glm_result.get("conditions", [])]
         normalized: list[dict[str, Any]] = []
         for item in contrasts:
@@ -357,17 +356,19 @@ class ExecutionService:
                     normalized_item["conditions"] = conditions
                 normalized.append(normalized_item)
                 continue
-            label = str(item)
-            weights = [0.0] * n_regressors
-            if ">" in label and conditions:
-                left, right = [part.strip() for part in label.split(">", 1)]
-                if left in conditions:
-                    weights[conditions.index(left)] = 1.0
-                if right in conditions:
-                    weights[conditions.index(right)] = -1.0
-            elif n_conditions:
-                weights[0] = 1.0
-            normalized.append({"name": label.replace(" ", "_") or "contrast", "weights": weights})
+            if not isinstance(item, str):
+                raise ValueError("Expected a contrast specification or a condition label.")
+            label = item.strip()
+            names = [part.strip() for part in label.split(">")]
+            if (len(names) > 2 or len(set(names)) != len(names)
+                    or any(not name or conditions.count(name) != 1 for name in names)):
+                raise ValueError(f"Unknown or ambiguous contrast conditions: {label!r}")
+            # The fitted design may put nuisance regressors before the task
+            # columns. Let the adapter resolve named weights in design order.
+            weights = [0.0] * len(conditions)
+            for name, sign in zip(names, (1.0, -1.0), strict=False):
+                weights[conditions.index(name)] = sign
+            normalized.append({"name": label.replace(" ", "_"), "weights": weights, "conditions": conditions})
         return normalized
 
     def _parse_bids_events_tsv(

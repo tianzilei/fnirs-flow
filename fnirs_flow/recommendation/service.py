@@ -84,6 +84,13 @@ def build_shadow_decision(
     )
 
 
+def _execution_for(candidate_id: str, execution: tuple[ExecutionFeasibility, ...]) -> ExecutionStatus:
+    statuses = {item.candidate_id: item.status for item in execution}
+    if len(statuses) != len(execution):
+        raise ValueError("Duplicate execution status for the same candidate")
+    return statuses.get(candidate_id, ExecutionStatus.READY)
+
+
 def build_evidence_decision(
     *,
     scenario: str,
@@ -104,10 +111,11 @@ def build_evidence_decision(
     ordered = order_method_fit(candidates)
     chosen = ordered[0] if ordered else MethodFit(candidate_id="", status="excluded", reasons=("no candidates",))
     conflict = any(item.strength.value == "conflicting" for item in syntheses)
+    selected_status = _execution_for(chosen.candidate_id, execution)
     tier, status = apply_policy(
         source_mode=SourceMode.EVIDENCE_DRIVEN,
         method_fit=chosen,
-        execution_status=(execution[0].status if execution else ExecutionStatus.READY),
+        execution_status=selected_status,
         evidence_ready=evidence_ready,
         has_conflict=conflict,
     )
@@ -122,7 +130,7 @@ def build_evidence_decision(
         execution=execution,
         tier=tier,
         decision_status=status,
-        execution_status=execution[0].status if execution else ExecutionStatus.READY,
+        execution_status=selected_status,
         source_mode=SourceMode.EVIDENCE_DRIVEN,
         reasons=reasons or ("evidence slot is not calibrated for best recommendation",),
         required_user_confirmation=True,
@@ -156,7 +164,7 @@ def build_automated_evidence_decision(
         manifest = store.verify_snapshot(snapshot_id)
         if manifest.status != "published" or manifest.slot_id not in {None, slot_id}:
             raise ValueError("automated_evidence_snapshot_not_eligible")
-        release_gate_passed = manifest.release_gate_passed
+        release_gate_passed = release_gate_passed and manifest.release_gate_passed
     enabled = (
         release_gate_passed and independent_fnirs_benchmark and evidence_store is not None
         and manifest is not None and manifest.release_metrics_sha256 is not None
@@ -165,9 +173,7 @@ def build_automated_evidence_decision(
     ordered = order_method_fit(candidates)
     chosen = ordered[0] if ordered else MethodFit(candidate_id="", status="excluded", reasons=("no candidates",))
     conflict = any(item.strength.value == "conflicting" for item in syntheses)
-    execution_by_candidate = {item.candidate_id: item for item in execution}
-    selected_execution = execution_by_candidate.get(chosen.candidate_id)
-    selected_status = selected_execution.status if selected_execution else ExecutionStatus.READY
+    selected_status = _execution_for(chosen.candidate_id, execution)
     mode = SourceMode.AUTOMATED_EVIDENCE if enabled else SourceMode.SHADOW
     tier, status = apply_policy(
         source_mode=mode, method_fit=chosen,

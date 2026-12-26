@@ -15,6 +15,7 @@ from fnirs_flow.execution.scientific_connectivity import (
 from fnirs_flow.execution.scientific_inference import (
     finite_vector,
     positive_count,
+    random_seed,
 )
 from fnirs_flow.execution.scientific_inputs import ScientificInputs, _array, _read_table, _replace_raw
 
@@ -129,12 +130,33 @@ def bandpass(call: ScientificInputs) -> Any:
     p = call.parameters
     from scipy.signal import butter, sosfiltfilt
 
-    sfreq = float(
-        getattr(getattr(raw, "info", {}), "get", lambda *_: p.get("sfreq", 1.0))("sfreq", p.get("sfreq", 1.0))
+    from fnirs_flow.execution.scientific_connectivity import frequency_band
+
+    sfreq = sampling_rate(raw, p.get("sfreq"))
+    low, high = frequency_band(
+        p.get("l_freq", p.get("low_hz", 0.01)), p.get("h_freq", p.get("high_hz", 0.2)), sfreq
     )
-    low, high = p.get("l_freq", p.get("low_hz", 0.01)), p.get("h_freq", p.get("high_hz", 0.2))
-    sos = butter(int(p.get("order", 4)), [low / (sfreq / 2), high / (sfreq / 2)], btype="band", output="sos")
-    return _replace_raw(raw, np.vstack([sosfiltfilt(sos, c) for c in _array(raw)]))
+    order = positive_count(p.get("order", 4), name="order")
+    data = _array(raw)
+    if data.ndim != 2 or not data.size or not np.isfinite(data).all():
+        raise ValueError("Bandpass filtering requires finite channel-by-time samples.")
+    sos = butter(order, [low, high], fs=sfreq, btype="band", output="sos")
+    # Scaling by powers of two protects both padding and the filter states.
+    powers = np.frexp(np.max(np.abs(data), axis=1, keepdims=True))[1]
+    filtered = sosfiltfilt(sos, np.ldexp(data, -powers), axis=-1)
+    with np.errstate(over="ignore"):
+        restored = np.ldexp(filtered, powers)
+    if not np.isfinite(restored).all():
+        raise ValueError("Filtered samples exceed the numeric range.")
+    result = _replace_raw(raw, restored)
+    if hasattr(result, "info"):
+        lower = max(low, result.info.get("highpass") or 0.0)
+        upper = min(high, result.info.get("lowpass") or sfreq / 2)
+        if lower >= upper:
+            raise ValueError("Requested band does not overlap the recording pass band.")
+        with result.info._unlock():
+            result.info["highpass"], result.info["lowpass"] = lower, upper
+    return result
 
 
 def detrend_or_spectrum(call: ScientificInputs) -> Any:
@@ -152,14 +174,17 @@ def detrend_or_spectrum(call: ScientificInputs) -> Any:
         return _replace_raw(raw, detrend(data, axis=-1, type=p.get("type", "linear")))
     fs = sampling_rate(raw, p.get("sfreq"))
     low, high = frequency_band(p.get("fmin", 0.01), p.get("fmax", 0.1), fs)
-    frequency, power = periodogram(data, fs=fs, scaling="spectrum", axis=-1)
+    powers = np.frexp(np.max(np.abs(data), axis=-1, keepdims=True))[1]
+    normalized = np.ldexp(data, -powers)
+    normalized -= normalized[..., :1].copy()
+    frequency, power = periodogram(normalized, fs=fs, scaling="spectrum", axis=-1)
     band = (low <= frequency) & (frequency <= high)
     spectrum = np.sqrt(power)
     denominator = spectrum[..., frequency > 0].sum(axis=-1)
     if not band.any() or np.any(denominator == 0):
         raise ValueError("ALFF and fALFF require resolved band bins and nonzero spectral amplitude.")
     return {
-        "alff": spectrum[..., band].mean(axis=-1).tolist(),
+        "alff": np.ldexp(spectrum[..., band].mean(axis=-1), powers[..., 0]).tolist(),
         "falff": (spectrum[..., band].sum(axis=-1) / denominator).tolist(),
         "band_hz": [low, high], "sfreq_hz": fs, "method": "periodogram_amplitude",
     }
@@ -193,7 +218,7 @@ def denoise_components(call: ScientificInputs) -> Any:
         return _replace_raw(raw, model.inverse_transform(model.transform(data.T)).T)
     if p.get("algorithm", "fastica") != "fastica":
         raise ValueError("ICA denoising supports FastICA with explicitly selected components.")
-    model = FastICA(n_components=n, random_state=int(p.get("random_state", 0)), whiten="unit-variance")
+    model = FastICA(n_components=n, random_state=random_seed(p.get("random_state", 0)), whiten="unit-variance")
     components = model.fit_transform(data.T)
     exclude = p.get("exclude_components")
     if (
@@ -239,6 +264,16 @@ def kalman_filter(call: ScientificInputs) -> Any:
     ))
 
 
+def _channel_deviations(data: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    powers = np.frexp(np.max(np.abs(data), axis=1, keepdims=True))[1]
+    shifted = np.ldexp(data, -powers)
+    shifted -= shifted[:, :1].copy()
+    spread = shifted.std(axis=1, keepdims=True)
+    centered = shifted - shifted.mean(axis=1, keepdims=True)
+    z = np.divide(np.abs(centered), spread, where=spread > 0, out=np.zeros_like(data))
+    return z, spread == 0
+
+
 def correct_signal(call: ScientificInputs) -> Any:
     op = call.operation_id
     raw = call.observations
@@ -246,24 +281,21 @@ def correct_signal(call: ScientificInputs) -> Any:
     inputs = call.inputs
     data = _array(raw)
     if op in {"cbsi", "cbsi_correction"}:
-        if data.ndim != 2 or data.shape[0] < 2 or data.shape[0] % 2 or not np.isfinite(data).all():
+        if data.ndim != 2 or not data.size or data.shape[0] % 2 or not np.isfinite(data).all():
             raise ValueError("CBSI requires finite paired HbO/HbR channels.")
         types = raw.get_channel_types() if hasattr(raw, "get_channel_types") else p.get("chromophores")
         if types is None or list(types) != ["hbo", "hbr"] * (len(data) // 2):
             raise ValueError("CBSI requires HbO followed by HbR for every channel pair.")
-        spread = data.std(axis=1)
-        if np.any(spread == 0):
+        if np.any(np.all(data == data[:, :1], axis=1)):
             raise ValueError("CBSI is undefined for a resting chromophore with zero variance.")
         if hasattr(raw, "ch_names"):
             pairs = [name.rsplit(" ", 1)[0] for name in raw.ch_names]
             if pairs[::2] != pairs[1::2]:
                 raise ValueError("CBSI requires matching optode identities within each HbO/HbR pair.")
-        out = data.copy()
-        for idx in range(0, data.shape[0], 2):
-            hbo, hbr = data[idx], data[idx + 1]
-            alpha = spread[idx] / spread[idx + 1]
-            out[idx] = (hbo - alpha * hbr) / 2
-            out[idx + 1] = -out[idx] / max(alpha, np.finfo(float).eps)
+        from fnirs_flow.adapters.mne_nirs_preprocessing import cbsi_motion_correction
+
+        out = np.empty_like(data)
+        out[::2], out[1::2] = cbsi_motion_correction(data[::2], data[1::2])
         return _replace_raw(raw, out)
     if op == "block_rejection":
         threshold = float(p.get("threshold", 5.0))
@@ -275,10 +307,7 @@ def correct_signal(call: ScientificInputs) -> Any:
             or (blocks[:, 1] > data.shape[1]).any() or (blocks[1:, 0] < blocks[:-1, 1]).any()
         ):
             raise ValueError("Block rejection requires finite signals and ordered nonoverlapping sample ranges.")
-        spread = data.std(axis=-1, keepdims=True)
-        z = np.divide(
-            abs(data - data.mean(axis=-1, keepdims=True)), spread, where=spread > 0, out=np.zeros_like(data),
-        )
+        z, _ = _channel_deviations(data)
         bad_samples = np.any(z >= threshold, axis=0)
         return {"blocks": blocks.tolist(), "keep_mask": [
             not bad_samples[start:stop].any() for start, stop in blocks
@@ -330,11 +359,21 @@ def regress_nuisance(call: ScientificInputs) -> Any:
     if (data.ndim != 2 or nuisance.ndim != 2 or nuisance.shape[1] != data.shape[1]
             or not np.isfinite(data).all() or not np.isfinite(nuisance).all()):
         raise ValueError("Nuisance channels must align to every finite signal sample.")
-    z = np.column_stack([nuisance.T, np.ones(data.shape[1])])
+    if not nuisance.size or not data.size:
+        raise ValueError("Nuisance regression requires nonempty signals and regressors.")
+    powers = np.frexp(np.max(np.abs(nuisance), axis=1, keepdims=True))[1]
+    shifted = np.ldexp(nuisance, -powers)
+    shifted -= shifted[:, :1].copy()
+    shifted -= shifted.mean(axis=1, keepdims=True)
+    powers = np.frexp(np.max(np.abs(shifted), axis=1, keepdims=True))[1]
+    z = np.column_stack([np.ldexp(shifted, -powers).T, np.ones(data.shape[1])])
     if len(z) <= z.shape[1] or np.linalg.matrix_rank(z) != z.shape[1]:
         raise ValueError("Nuisance regression requires an identifiable design with residual degrees of freedom.")
-    beta = np.linalg.lstsq(z, data.T, rcond=None)[0]
-    return _replace_raw(raw, (data.T - z @ beta).T)
+    powers = np.frexp(np.max(np.abs(data), axis=1, keepdims=True))[1]
+    signals = np.ldexp(data, -powers)
+    signals -= signals[:, :1].copy()
+    beta = np.linalg.lstsq(z, signals.T, rcond=None)[0]
+    return _replace_raw(raw, np.ldexp(signals - (z @ beta).T, powers))
 
 
 def dpf(call: ScientificInputs) -> Any:
@@ -352,16 +391,13 @@ def dpf(call: ScientificInputs) -> Any:
 
 
 def convert_mbll(call: ScientificInputs) -> Any:
-    raw = call.observations
+    from fnirs_flow.acquisition.mbll import scale_wavelength_rows
+
     p = call.parameters
-    data = _array(raw)
-    pathlength = float(p.get("pathlength_cm", p.get("distance_cm", 3.0)))
-    if data.ndim != 2:
-        raise ValueError("mbll_conversion requires wavelength/channel by observation data")
-    coeff = np.asarray(p.get("extinction_coefficients", [1.486, 2.526]), dtype=float)
-    if coeff.size != data.shape[0]:
-        coeff = np.resize(coeff, data.shape[0])
-    return data / np.maximum(coeff[:, None] * pathlength, np.finfo(float).eps)
+    return scale_wavelength_rows(
+        _array(call.observations), p.get("pathlength_cm", p.get("distance_cm", 3.0)),
+        p.get("extinction_coefficients", [1.486, 2.526]),
+    )
 
 
 def register_mni(call: ScientificInputs) -> Any:
@@ -413,10 +449,8 @@ def detect_artifacts(call: ScientificInputs) -> Any:
         raise ValueError("Artifact detection requires channels by time and a positive z-score threshold.")
     if not np.isfinite(data).all():
         raise ValueError("Use explicit missing-data handling before z-score artifact detection.")
-    center = data.mean(axis=1, keepdims=True)
-    spread = data.std(axis=1, keepdims=True)
-    z = np.divide(np.abs(data - center), spread, where=spread > 0, out=np.zeros_like(data))
-    mask = (z > threshold) | (spread == 0)
+    z, flat = _channel_deviations(data)
+    mask = (z > threshold) | flat
     return {"artifact_mask": mask, "threshold": threshold, "method": "channel_zscore"}
 
 

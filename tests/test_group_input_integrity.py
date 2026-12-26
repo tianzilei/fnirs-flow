@@ -182,3 +182,51 @@ def test_retained_revision_restores_complete_participant_table(tmp_path):
     restored = load_participant_table_from_artifacts(reopened.get_output_dir(pid) / "compiled")
     assert restored.rows == original.rows
     assert participant_fingerprint(restored) == participant_fingerprint(original)
+
+
+def test_channel_roi_and_model_agree_after_repeated_runs(tmp_path):
+    import csv
+
+    table = tmp_path / "participants.tsv"
+    table.write_text("participant_id\nsub-01\n")
+    write_participant_table_artifacts(read_participant_table(table), tmp_path / "compiled")
+    runs = []
+    for idx, beta in enumerate([1e16, 1., -1e16]):
+        run = _run(1, idx + 1)
+        run.roi_results = [{"roi": "motor", "task_beta_mean": beta}]
+        run.channel_results = [{"channel": "CH1", "task_beta": beta}]
+        runs.append(run)
+    for order in [runs, runs[::-1]]:
+        generate_group_summary(order, tmp_path)
+        directory = tmp_path / "derivatives/group"
+        for name in ["channel_group_summary", "group_summary"]:
+            result = json.loads((directory / (name + ".json")).read_text())["summaries"]
+            assert len(result) == 1 and result[0]["n_subjects"] == 1
+            assert result[0]["mean_beta"] == 1 / 3
+        with (directory / "analysis_table.csv").open() as f:
+            row, = csv.DictReader(f)
+        assert float(row["beta"]) == 1 / 3
+
+
+@pytest.mark.parametrize("scale", [1e-200, 1e200])
+def test_channel_sample_sd_preserves_measurement_units(tmp_path, scale):
+    runs = [_run(i + 1) for i in range(3)]
+    for i, run in enumerate(runs):
+        run.roi_results = []
+        run.channel_results = [dict(channel="CH1", task_beta=scale * (i - 1))]
+    generate_group_summary(runs, tmp_path)
+    path = tmp_path / "derivatives/group/channel_group_summary.json"
+    row, = json.loads(path.read_text())["summaries"]
+    assert row["std_beta"] == scale
+    assert row["mean_beta"] == 0.
+
+
+@pytest.mark.parametrize("values", [[float("nan")], ["1e-999"], [-1.7e308, 1.7e308]])
+def test_invalid_channel_summary_never_emits_bad_results(tmp_path, values):
+    runs = [_run(i + 1) for i in range(len(values))]
+    for run, value in zip(runs, values, strict=True):
+        run.roi_results = []
+        run.channel_results = [dict(channel="CH1", task_beta=value)]
+    with pytest.raises(ValueError):
+        generate_group_summary(runs, tmp_path)
+    assert not list((tmp_path / "derivatives/group").glob("channel_group_summary.*"))

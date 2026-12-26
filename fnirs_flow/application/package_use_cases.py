@@ -22,6 +22,7 @@ from fnirs_flow.application.models import (
 )
 from fnirs_flow.execution.dag_payload import execution_atoms
 from fnirs_flow.exporters.package_policy import EXPORT_PROFILE, validate_export_profile
+from fnirs_flow.flow.canonical_json import canonical_json_bytes
 from fnirs_flow.flow.snapshots import ProjectSnapshot as Snapshot
 from fnirs_flow.infrastructure.canonical_json import canonical_json_sha256
 from fnirs_flow.infrastructure.filesystem import remove_macos_metadata_paths
@@ -255,8 +256,9 @@ def _export_workspace_package(
 
     if snapshot_id is None:
         current_flow = store.get_flow(project_id) or {}
+        current_json = canonical_json_bytes(current_flow)
         selected_snapshot = next(
-            (snapshot for snapshot in reversed(snapshots) if snapshot.get("flow") == current_flow),
+            (row for row in reversed(snapshots) if canonical_json_bytes(row.get("flow")) == current_json),
             None,
         )
         if selected_snapshot is None:

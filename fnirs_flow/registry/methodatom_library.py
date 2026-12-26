@@ -73,11 +73,11 @@ def _method_name(row: dict[str, str]) -> str:
 
 
 def _evidence_refs(row: dict[str, str]) -> list[str]:
-    refs = _safe_json(row.get("evidence_refs", ""), [])
+    refs = _safe_json(row.get("evidence_refs", ""), None)
     if isinstance(refs, list):
         return [str(ref) for ref in refs]
-    ref = row.get("evidence_refs", "").strip()
-    return [ref] if ref else []
+    ref = (refs if isinstance(refs, str) else row.get("evidence_refs", "")).strip()
+    return [item.strip() for item in ref.split("|") if item.strip()]
 
 
 def _load_evidence_link_refs(csv_path: str | Path) -> tuple[dict, dict, dict]:

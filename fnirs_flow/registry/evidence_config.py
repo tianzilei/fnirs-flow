@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from fnirs_flow.registry.acquisition_presets import (
     BUILTIN_ACQUISITION_PRESETS,
@@ -44,14 +44,14 @@ ANALYSIS_PRESET_BY_SCENARIO: dict[str, str] = {
 }
 
 
-class AcquisitionConfig(BaseModel):
+class AcquisitionConfig(BaseModel, allow_inf_nan=False):
     """Acquisition configuration derived from literature."""
 
     device_brand_model: str = ""
     wavelengths_nm: list[int] = Field(default_factory=lambda: [760, 850])
     source_detector_distance_mm: int | None = 30
     short_channel_distance_mm: int | None = 8
-    sampling_rate_hz: float = 10.0
+    sampling_rate_hz: float = Field(default=10.0, gt=0)
     # Shimadzu OMM metadata.  These fields are deliberately separate from
     # ``wavelengths_nm``: the values shown in the OMM AnalysisInfo "Applied
     # Voltage" table are source drive voltages, not optical wavelengths.
@@ -70,7 +70,7 @@ class AcquisitionConfig(BaseModel):
     hb_calculation_coefficients: dict[str, Any] = Field(default_factory=dict)
 
 
-class PreprocessingConfig(BaseModel):
+class PreprocessingConfig(BaseModel, allow_inf_nan=False):
     """Preprocessing configuration derived from literature."""
 
     sequence: list[str] = Field(
@@ -81,7 +81,7 @@ class PreprocessingConfig(BaseModel):
             "beer_lambert_law",
         ]
     )
-    filter_l_freq: float = 0.01
+    filter_l_freq: float = Field(default=0.01, ge=0)
     filter_h_freq: float = 0.2
     filter_method: str = "fir"
     motion_correction_method: str = "tddr"
@@ -89,19 +89,31 @@ class PreprocessingConfig(BaseModel):
     short_channel_regression: bool = False
     short_channel_threshold: float = 0.01
 
+    @model_validator(mode="after")
+    def validate_band(self) -> PreprocessingConfig:
+        if self.filter_h_freq <= self.filter_l_freq:
+            raise ValueError("Filter frequencies must be strictly increasing")
+        return self
 
-class QCConfig(BaseModel):
+
+class QCConfig(BaseModel, allow_inf_nan=False):
     """QC configuration derived from literature."""
 
-    sci_threshold: float = 0.8
-    cv_threshold: float = 0.15
+    sci_threshold: float = Field(default=0.8, ge=-1, le=1)
+    cv_threshold: float = Field(default=0.15, ge=0)
     snr_threshold: float = 2.0
-    sd_distance_min_mm: float = 10.0
+    sd_distance_min_mm: float = Field(default=10.0, ge=0)
     sd_distance_max_mm: float = 50.0
-    max_bad_channel_percentage: float = 30.0
+    max_bad_channel_percentage: float = Field(default=30.0, ge=0, le=100)
+
+    @model_validator(mode="after")
+    def validate_distances(self) -> QCConfig:
+        if self.sd_distance_max_mm < self.sd_distance_min_mm:
+            raise ValueError("Maximum distance cannot be less than minimum distance")
+        return self
 
 
-class AnalysisConfig(BaseModel):
+class AnalysisConfig(BaseModel, allow_inf_nan=False):
     """Analysis configuration derived from literature."""
 
     scenario: str = "task"
@@ -112,7 +124,13 @@ class AnalysisConfig(BaseModel):
     fisher_z_transform: bool = True
     frequency_band: list[float] = Field(default_factory=lambda: [0.01, 0.1])
     multiple_comparison_method: str = "fdr"
-    multiple_comparison_alpha: float = 0.05
+    multiple_comparison_alpha: float = Field(default=0.05, gt=0, lt=1)
+
+    @model_validator(mode="after")
+    def validate_band(self) -> AnalysisConfig:
+        if len(self.frequency_band) != 2 or not 0 <= self.frequency_band[0] < self.frequency_band[1]:
+            raise ValueError("Analysis frequency band requires two increasing nonnegative frequencies")
+        return self
 
 
 class MLConfig(BaseModel):
@@ -120,7 +138,7 @@ class MLConfig(BaseModel):
 
     split_strategy: str = "subject_wise"
     cv_scheme: str = "leave_one_out"
-    cv_folds: int = 5
+    cv_folds: int = Field(default=5, ge=2, strict=True)
     nested_cv: bool = True
     preprocessing_in_fold: bool = True
     validation_unit: str = "subject"

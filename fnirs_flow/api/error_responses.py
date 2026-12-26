@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any, cast
 
 from fastapi import FastAPI, HTTPException, Request
@@ -83,7 +84,10 @@ async def task_http_error_handler(request: Request, error: Exception) -> Respons
     if not _is_task_request(request) or len(response.body) < _TASK_ERROR_BYTES:
         return response
     source: dict[str, Any] = exc.detail if isinstance(exc.detail, dict) else {}
-    detail = {field: source[field] for field in ("code", "stage", "recoverable", "current_revision") if field in source}
+    detail = {
+        field: source[field] for field in ("code", "stage", "recoverable", "current_revision")
+        if field in source and len(json.dumps(source[field], ensure_ascii=False).encode()) <= 512
+    }
     detail["message"] = "The service omitted the oversized diagnostic."
     if "next_request" in source:
         detail["next_request"] = source["next_request"]

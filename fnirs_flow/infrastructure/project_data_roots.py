@@ -18,9 +18,9 @@ class ProjectDataRootStore:
     def _load(self) -> dict[str, str]:
         try:
             data = json.loads(self._roots_file.read_text(encoding="utf-8"))
-            roots = data.get("roots", {})
+            roots = data.get("roots", {}) if isinstance(data, dict) else {}
             if isinstance(roots, dict):
-                return {str(key): str(value) for key, value in roots.items()}
+                return {key: value for key, value in roots.items() if isinstance(value, str) and value.strip()}
         except (json.JSONDecodeError, OSError):
             pass
         return {}

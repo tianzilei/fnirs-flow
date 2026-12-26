@@ -6,11 +6,13 @@ from typing import Any
 
 import numpy as np
 
+from fnirs_flow.analysis.numerics import finite_mean
 from fnirs_flow.execution.scientific_connectivity import (
     fisher_z,
     magnitude_squared_coherence,
     phase_locking,
     sampling_rate,
+    scaled_signals,
     varying_signals,
 )
 from fnirs_flow.execution.scientific_inference import (
@@ -72,22 +74,23 @@ def roi_or_laterality(call: ScientificInputs) -> Any:
                 or len(set(indices)) != len(indices)
             ):
                 raise ValueError(f"ROI {name!r} must identify unique existing channel indices.")
-            roi_series[name] = data[indices].mean(axis=0)
+            roi_series[name] = np.apply_along_axis(finite_mean, 0, data[list(indices)])
         return roi_series
     if p.get("left") is None or p.get("right") is None:
         raise ValueError("Laterality requires explicitly aggregated left and right values.")
     left, right = float(p["left"]), float(p["right"])
-    denom = left + right
-    if not np.isfinite([left, right, denom]).all() or min(left, right) < 0 or denom == 0:
+    scale = max(left, right)
+    if not np.isfinite([left, right]).all() or min(left, right) < 0 or scale == 0:
         raise ValueError("This laterality index requires nonnegative values with a positive sum.")
-    return {"laterality_index": (left - right) / denom, "left": left, "right": right}
+    index = ((left - right) / scale) / (left / scale + right / scale)
+    return {"laterality_index": index, "left": left, "right": right}
 
 
 def correlate(call: ScientificInputs) -> Any:
     raw = call.observations
     from fnirs_flow.execution.network_inference_extensions import distinct_labels
 
-    signals = varying_signals(_array(raw))
+    signals = scaled_signals(_array(raw))
     matrix = np.corrcoef(signals)
     if isinstance(raw, dict) and "parcels" in raw:
         labels, kind = raw["parcels"], raw["chromophore"]
@@ -142,7 +145,7 @@ def granger(call: ScientificInputs) -> Any:
     p = call.parameters
     from statsmodels.api import OLS
 
-    data = varying_signals(_array(raw))
+    data = scaled_signals(_array(raw))
     lag = positive_count(p.get("max_lag"), name="max_lag")
     if data.shape[0] != 2 or data.shape[1] <= 3 * lag + 1:
         raise ValueError("Granger testing requires two signals and enough observations for all specified lags.")
@@ -165,7 +168,7 @@ def granger(call: ScientificInputs) -> Any:
 
 def cross_correlation(call: ScientificInputs) -> Any:
     raw = call.observations
-    data = varying_signals(_array(raw))
+    data = scaled_signals(_array(raw))
     if data.shape[0] != 2:
         raise ValueError("Select exactly two signals for cross-correlation.")
     a, b = data - data.mean(axis=1, keepdims=True)

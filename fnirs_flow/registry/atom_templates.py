@@ -9,6 +9,9 @@ but are discouraged for new code.
 
 from __future__ import annotations
 
+from threading import RLock
+
+from fnirs_flow.flow.canonical_json import canonical_json_bytes
 from fnirs_flow.registry import methodatom_library
 from fnirs_flow.registry.node_library import MethodAtomLibrary, MethodAtomTemplate
 
@@ -26,6 +29,7 @@ ALL_ATOM_TEMPLATES = [*HANDWRITTEN_ATOM_TEMPLATES, *LITERATURE_METHOD_ATOM_TEMPL
 ALL_METHOD_ATOM_TEMPLATES = ALL_ATOM_TEMPLATES
 LOCAL_METHOD_ATOM_TEMPLATES: list[MethodAtomTemplate] = []
 _LOCAL_LIBRARY_STATE: dict[str, object] | None = None
+_LOCAL_LIBRARY_ERRORS: list[str] = []
 
 # A shared dispatcher alone is insufficient: for example, notch and band-pass
 # filters use the same dispatcher but represent different methods.
@@ -76,11 +80,12 @@ def _merge_compatible_operation_templates(
             consolidated.append(template)
             continue
         # A matching operation cannot substitute for the template contract.
-        canonical_definition = canonical.model_dump(exclude=descriptive_fields)
+        canonical_definition = canonical.model_dump(mode="json", exclude=descriptive_fields)
         canonical_metadata = canonical_definition["metadata"]
         for field in ("merged_template_variants", "merged_template_ids"):
             canonical_metadata.pop(field, None)
-        if canonical_definition != template.model_dump(exclude=descriptive_fields):
+        variant_definition = template.model_dump(mode="json", exclude=descriptive_fields)
+        if canonical_json_bytes(canonical_definition) != canonical_json_bytes(variant_definition):
             consolidated.append(template)
             continue
         # Preserve a complete definition snapshot for evidence/audit views.
@@ -132,7 +137,21 @@ def method_atom_catalog(
     return consolidated, aliases, selectable
 
 
+_catalog_lock = RLock()
+
+
 def refresh_method_atom_templates(
+    *,
+    force: bool = False,
+    write_state: bool = True,
+    local_atom_dir: str | None = None,
+) -> dict[str, object]:
+    """Publish a consistent snapshot even when imports and readers overlap."""
+    with _catalog_lock:
+        return _refresh_templates(force=force, write_state=write_state, local_atom_dir=local_atom_dir)
+
+
+def _refresh_templates(
     *,
     force: bool = False,
     write_state: bool = True,
@@ -181,6 +200,7 @@ def refresh_method_atom_templates(
         # Always publish the successfully parsed subset: a single broken file
         # must not keep stale templates (or hide the valid ones) after an edit.
         LOCAL_METHOD_ATOM_TEMPLATES[:] = local_templates
+        _LOCAL_LIBRARY_ERRORS[:] = local_errors
         _LOCAL_LIBRARY_STATE = local_state
     raw_combined = [
         *HANDWRITTEN_ATOM_TEMPLATES,
@@ -207,7 +227,7 @@ def refresh_method_atom_templates(
         "handwritten_templates": len(HANDWRITTEN_ATOM_TEMPLATES),
         "local_templates": len(LOCAL_METHOD_ATOM_TEMPLATES),
         "local_changed": local_changed,
-        "local_errors": local_errors,
+        "local_errors": list(_LOCAL_LIBRARY_ERRORS),
         "source_templates": len(raw_combined),
         "merged_templates": len(merged_template_ids),
         "merged_template_ids": merged_template_ids,
@@ -218,7 +238,8 @@ def refresh_method_atom_templates(
 
 def create_method_atom_library() -> MethodAtomLibrary:
     """Create a MethodAtomLibrary with all built-in atom templates."""
-    refresh_method_atom_templates()
-    library = MethodAtomLibrary()
-    library.register_many(ALL_METHOD_ATOM_TEMPLATES)
+    with _catalog_lock:
+        refresh_method_atom_templates()
+        library = MethodAtomLibrary()
+        library.register_many(ALL_METHOD_ATOM_TEMPLATES)
     return library

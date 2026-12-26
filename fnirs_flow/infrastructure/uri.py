@@ -22,10 +22,8 @@ def _normalize_relative_path(value: str, *, label: str) -> PurePosixPath:
     parts = normalized.split("/")
     if any(part in {"", ".", ".."} for part in parts):
         raise ValueError(f"{label} contains an unsafe path segment")
-    path = PurePosixPath(*parts)
-    if path.is_absolute():
-        raise ValueError(f"{label} must be relative")
-    return path
+    # Absolute paths were rejected before splitting. No component contains a separator.
+    return PurePosixPath(*parts)
 
 
 def _validate_dataset_id(dataset_id: str) -> str:

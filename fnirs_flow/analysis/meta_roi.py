@@ -8,6 +8,7 @@ import pandas as pd
 from .meta_reference import SPACE, XYZ, Features, StudysetRef, file_hash, fingerprint, positive
 
 NFRI = "NIRS-SPM_v4_r1_NFRI_17"
+MAX_INFERENCE_CELLS = 64_000_000
 
 
 def _mask_hits(path, xyz):
@@ -29,10 +30,11 @@ def _mask_hits(path, xyz):
     # floating-point errors on macOS for finite N x 3 arrays under NumPy 2.
     inverse = np.linalg.inv(img.affine)
     indices = np.einsum("ij,nj->ni", inverse[:3, :3], xyz) + inverse[:3, 3]
-    ijk = np.rint(indices).astype(int)
+    # Check bounds in floating point before casting distant points to integer.
+    ijk = np.rint(indices)
     valid = ((ijk >= 0) & (ijk < np.array(img.shape))).all(axis=1)
     hits = np.zeros(len(xyz), bool)
-    hits[valid] = data[tuple(ijk[valid].T)].astype(bool)
+    hits[valid] = data[tuple(ijk[valid].astype(np.intp).T)].astype(bool)
     return hits, dict(
         mask_sha256=file_hash(path),
         affine=img.affine.tolist(),
@@ -106,8 +108,6 @@ def select(ref: StudysetRef, params, registration=None, mask=None):
 
 
 def decode(ref: StudysetRef, selection, features: Features, params):
-    from nimare.decode.discrete import neurosynth_decode
-
     if ref.digest != selection.get("reference_sha256") or ref.digest != features.digest:
         raise ValueError("Reference mismatch between selection, studyset and annotations.")
     hit, other = selection["selected"], selection["background"]
@@ -194,7 +194,7 @@ def decode(ref: StudysetRef, selection, features: Features, params):
         audit.update(prior=prior, correction=correction, family="one ROI, separate forward and reverse families")
         if eligible.any():
             # Only the retained binary columns enter the dense NiMARE interface.
-            if len(order) * int(eligible.sum()) > 64_000_000:
+            if len(order) * int(eligible.sum()) > MAX_INFERENCE_CELLS:
                 raise ValueError("Inference matrix exceeds 64 million cells. Restrict the vocabulary.")
             terms = np.asarray(features.terms)[eligible].tolist()
             binary = pd.DataFrame(matrix[:, eligible].toarray(), columns=terms)
@@ -202,6 +202,8 @@ def decode(ref: StudysetRef, selection, features: Features, params):
             tokens = [f"t{i}" for i in range(len(terms))]
             binary.columns = tokens
             binary.insert(0, "id", order)
+            from nimare.decode.discrete import neurosynth_decode
+
             result = neurosynth_decode(
                 ref.points,
                 binary,

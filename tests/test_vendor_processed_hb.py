@@ -102,6 +102,18 @@ def test_malformed_channel_tables_fail_closed(tmp_path, mutator, message):
         parse_vendor_processed_hb(path)
 
 
+def test_small_nonzero_concentrations_are_not_flat_zero(tmp_path):
+    path = tmp_path / "small_RE.TXT"
+    _write(path)
+    lines = path.read_text().splitlines()
+    for i in range(-4, 0):
+        fields = lines[i].split("\t")
+        lines[i] = "\t".join(fields[:4] + [f"{value}e-10" for value in fields[4:]])
+    path.write_text("\n".join(lines) + "\n")
+    recording, _ = parse_vendor_processed_hb(path)
+    np.testing.assert_allclose(recording.hbo[0], np.arange(1, 5) * 1e-10, atol=0)
+
+
 def test_all_zero_signal_fails_closed(tmp_path):
     path = tmp_path / "zero_RE.TXT"
     _write(path)

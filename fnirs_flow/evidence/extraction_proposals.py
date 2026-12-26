@@ -32,15 +32,21 @@ class TargetType(str, Enum):
 
 
 class NumericValue(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, allow_inf_nan=False)
 
     raw: str
     value: float | None = None
     unit: str | None = None
     lower: float | None = None
     upper: float | None = None
-    uncertainty: float | None = None
+    uncertainty: float | None = Field(default=None, ge=0)
     context: str = ""
+
+    @model_validator(mode="after")
+    def validate_bounds(self) -> NumericValue:
+        if self.lower is not None and self.upper is not None and self.lower > self.upper:
+            raise ValueError("numeric_lower_exceeds_upper")
+        return self
 
 
 class ExtractionProposal(BaseModel):
@@ -78,7 +84,7 @@ class ExtractionProposal(BaseModel):
 
 
 CRITICAL_FIELDS = (
-    "claim_type", "subject", "predicate", "object", "numeric", "direction",
+    "claim_type", "subject", "predicate", "object", "numeric", "direction", "qualifiers", "quote",
     "target_type", "target_id", "study_id", "dataset_id", "locator",
 )
 
@@ -95,7 +101,9 @@ def normalized_critical_fields(proposal: ExtractionProposal) -> dict[str, Any]:
 def validate_extractor_independence(a: ExtractionProposal, b: ExtractionProposal) -> None:
     if a.extractor_lane is not ExtractorLane.A or b.extractor_lane is not ExtractorLane.B:
         raise ValueError("extractor_lanes_must_be_a_and_b")
-    if a.model_family == b.model_family:
+    if a.proposal_id == b.proposal_id or a.extractor_run_id == b.extractor_run_id:
+        raise ValueError("extractors_not_independent:identity")
+    if not a.model_family or not b.model_family or a.model_family.casefold() == b.model_family.casefold():
         raise ValueError("extractors_not_independent:model_family")
     if a.segment_id != b.segment_id or a.source_version_id != b.source_version_id:
         raise ValueError("extractors_received_different_source_segment")

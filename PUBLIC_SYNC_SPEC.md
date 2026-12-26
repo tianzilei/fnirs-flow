@@ -96,7 +96,7 @@ Included content:
   `docs/specs/fnirs_flow_public_api.md`, `docs/specs/fnirs_flow_harness.md`,
   `docs/specs/method_atom_parameter_ui_contract.md`,
   `docs/specs/research_atoms.md`, `docs/specs/native_recordings_and_hb.md`,
-  `docs/specs/nimare_roi.md`,
+  `docs/specs/nimare_roi.md`, `docs/specs/numerical_reproducibility.md`,
   `docs/specs/package_profile_spec.md`,
   `docs/specs/mvp_task_glm_acceptance_checklist.md`, and
   `docs/specs/vendor_processed_hb_analysis.md`
@@ -124,7 +124,10 @@ Excluded content must never be present in the public repository:
   The Kernel reader and paired QC tests use synthetic inputs in the public
   tree. The ROI decoding tests use small examples from the optional
   dependency. Recording-specific comparisons and full reference database
-  benchmarks stay in development.
+  benchmarks stay in development. Public regression tests can exercise user-supplied
+  reference files, the public tapping dataset and separately installed toolboxes.
+  Only the checks and reusable test helpers are distributed. MethodAtom tests with
+  no private inventory dependency are included.
 - Development CI governance tests; the public repository owns and validates
   its preserved `.github/` policy independently
 - `legacy/`, `outputs/`
@@ -210,6 +213,12 @@ public verification surface.
   added by broadening directory copies.
 - Any new dependency has corresponding license/notice coverage in
   `THIRD_PARTY_NOTICES.md`.
+- Review calculation and result changes against the
+  [numerical reproducibility specification](docs/specs/numerical_reproducibility.md).
+  For each affected [regression](docs/specs/numerical_reproducibility.md#regression-requirements-by-change),
+  identify the test, expected value or error, and saved output to verify.
+  Include the shared tests with the fix. Keep real-data checks in each
+  repository and machine settings, recordings and test outputs local.
 - Any claim about test counts, backend support, datasets, or limitations is
   current and supported by the latest validation run.
 - Documentation, comments, and docstrings in public files have been reviewed for
@@ -249,8 +258,23 @@ Run the [public validation commands](docs/README.md#validation-baseline)
 in the candidate tree. The release checks include the Python suite, the
 locked WebUI install and tests, and package content verification.
 
-When time or environment constraints prevent the full suite, record the skipped
-checks and the reason in the release notes or handoff.
+Apply the [independent acceptance run](docs/specs/numerical_reproducibility.md#independent-acceptance-run)
+to the development source and the generated public candidate separately.
+Run `python -m pytest` from each root. Match the retained test IDs, including
+the public edition's 72 migrated reference cases, and reconcile the raw
+coverage counts for each tree. Keep the two reports separate.
+
+Check the four Python suites in the regression table against the last accepted
+case IDs. The 2026-12-26 review added 89 shared cases per edition. Reconcile
+renames and splits by behavior and assertion. An unchanged total can conceal
+a dropped case. Verify that the linked WebUI tests also ship, run the affected
+scenarios in both trees and compare the packaged assets with the locked build.
+A missing shared case, weaker assertion or unexplained output difference
+blocks acceptance even when the manifest hashes and coverage totals match.
+
+Record any incomplete check and its cause in the handoff. Missing dependencies,
+unavailable data, skipped tests or an incomplete report leave Python acceptance
+open until the affected edition passes a fresh full run.
 
 ## Required Markdown Review
 
@@ -263,6 +287,9 @@ Required files to review:
   instructions, project structure, capability claims, and test-count claims
 - `docs/README.md`: `Last updated` date, public documentation index, validation
   baseline, and public release contents
+- `docs/specs/numerical_reproducibility.md` must link to tests present in the
+  public tree and describe any changed input rules, tolerances, reference
+  expectations and [rerun decisions](docs/specs/numerical_reproducibility.md#assess-earlier-results).
 - `CHANGELOG.md`: release entry, validation evidence, breaking changes, known
   limitations, and migration notes
 - `PUBLIC_RELEASE.md`: regenerate with the sync script and check its release
@@ -296,4 +323,5 @@ Commit or push the public repository only when:
 - `git status --short` contains only intentional release changes.
 - The public repository can be understood without access to the private
   development repository.
-- Any incomplete validation is explicitly documented.
+- Both editions meet the independent Python acceptance requirements. Document
+  the scope and status of the remaining release checks separately.

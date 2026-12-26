@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sys
+from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -103,7 +104,7 @@ class ProvenanceRecord:
         record: dict[str, Any] = {
             "step_id": step_id,
             "timestamp": datetime.now(timezone.utc).isoformat(),
-            "parameters": parameters,
+            "parameters": deepcopy(parameters),
             "python_version": sys.version,
         }
         if self._commit_id:

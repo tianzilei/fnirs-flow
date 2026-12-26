@@ -13,6 +13,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from tests.data_paths import DATA_ROOT
+
 cedalion = pytest.importorskip("cedalion")
 xr = pytest.importorskip("xarray")
 
@@ -31,8 +33,7 @@ from fnirs_flow.flow.models import FlowEdge, FlowGraph
 from fnirs_flow.registry.atom_templates import create_method_atom_library
 
 pytestmark = pytest.mark.cedalion
-_ROOT = Path(__file__).resolve().parents[1]
-_TAPPING = Path(os.getenv("FNIRS_RESEARCH_TAPPING_DIR", _ROOT / "Sample/BIDS-NIRS-Tapping-master"))
+_TAPPING = Path(os.getenv("FNIRS_RESEARCH_TAPPING_DIR", DATA_ROOT / "Sample/BIDS-NIRS-Tapping-master"))
 _PATH = _TAPPING / "sub-01/nirs/sub-01_task-tapping_nirs.snirf"
 _CASES = {
     "cedalion_snirf_reader": "snirf_reader",

@@ -45,3 +45,8 @@ test('processed Hb numeric text uses the same formatting without coercing missin
     assert.equal(formatResultValue('residual_rms', value), value);
   }
 });
+
+test('numeric results outside the display range retain their original text', () => {
+  assert.equal(formatResultValue('beta', '1e-999'), '1e-999');
+  assert.equal(formatResultValue('beta', '9007199254740993'), '9007199254740993');
+});

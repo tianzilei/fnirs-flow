@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 from hashlib import sha256
 from io import BytesIO
 from math import prod
@@ -15,6 +16,13 @@ from fnirs_flow.execution.project_inputs import array_reference
 from fnirs_flow.flow.research_parameters import STRUCTURED, typed_parameters
 
 _MAX_BYTES = 512 * 1024**2
+
+
+def _finite_number(token: str) -> float:
+    value = float(token)
+    if not np.isfinite(value) or (value == 0 and Decimal(token)):
+        raise ValueError("Use finite JSON numbers within the supported range.")
+    return value
 
 
 def load_research_parameters(parameters: dict[str, Any]) -> dict[str, Any]:
@@ -40,7 +48,7 @@ def load_research_parameters(parameters: dict[str, Any]) -> dict[str, Any]:
         if remaining < 0 or sha256(data).hexdigest() != digest:
             raise ValueError("array_file SHA-256 mismatch. Check the source before changing the digest.")
         if path.suffix == ".json":
-            obj = json.loads(data)
+            obj = json.loads(data, parse_float=_finite_number, parse_constant=_finite_number)
             if not isinstance(obj, (dict, list)):
                 raise ValueError("Expected a JSON array or object.")
             return obj

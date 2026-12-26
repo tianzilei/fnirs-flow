@@ -207,11 +207,14 @@ def resolve_builtin_parameters(
         durations = parameters["durations"]
         if not isinstance(durations, (tuple, list)) or not durations:
             raise ValueError("Supply a list of template durations in seconds")
+        numeric_fields = ("min_score", "min_fraction", "min_separation_s", "baseline_s")
         try:
+            if any(isinstance(v, bool) for v in (*durations, *(parameters[k] for k in numeric_fields))):
+                raise TypeError
             parameters["durations"] = [float(d) for d in durations]
-            for name in ("min_score", "min_fraction", "min_separation_s", "baseline_s"):
+            for name in numeric_fields:
                 parameters[name] = float(parameters[name])
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError("Numeric Hb template durations and thresholds required") from exc
         values = [*parameters["durations"], parameters["min_separation_s"], parameters["baseline_s"]]
         if (any(not isfinite(value) or value < 0 for value in values)

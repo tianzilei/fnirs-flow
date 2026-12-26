@@ -82,7 +82,10 @@ def _compiled_seal(compiled: Path) -> str:
 
 def first_level_dag(dag: dict[str, Any]) -> dict[str, Any]:
     """Keep the dependency closure for QC and first-level channel results."""
-    atoms = {str(atom["atom_id"]): atom for atom in execution_atoms(dag)}
+    rows = execution_atoms(dag)
+    atoms = {str(atom["atom_id"]): atom for atom in rows}
+    if len(atoms) != len(rows):
+        raise ValueError("The preview graph has duplicate Atom IDs.")
     edges = dag.get("edges", [])
     incoming: dict[str, list[str]] = {}
     for edge in edges:
@@ -145,10 +148,12 @@ def prepare_task_preview(store: ProjectStore, project_id: str, record_id: str) -
     input_seal = guided_input_seal(raw, events)
     if input_seal != flow.metadata.checklist[_GUIDE].get("input_seal"):
         raise ValueError("The bound recording or event table changed. Save and check the choices again.")
-    if not validate_project_execution(store, project_id):
-        raise ValueError("Validate and compile the saved task before starting a preview.")
     compiled = store.get_output_dir(project_id) / "compiled"
-    dag = first_level_dag(json.loads((compiled / "execution_dag.json").read_text(encoding="utf-8")))
+    # Diagnose the saved choices before the general compiler digest check.
+    try:
+        dag = first_level_dag(json.loads((compiled / "execution_dag.json").read_text(encoding="utf-8")))
+    except FileNotFoundError as exc:
+        raise ValueError("Validate and compile the saved task before starting a preview.") from exc
     atoms = {atom["atom_id"]: atom for atom in execution_atoms(dag)}
     if (atoms["design_matrix"]["parameters"].get("conditions") != conditions
             or atoms["estimate_contrast"]["parameters"].get("contrasts") != [guided_contrast(choice, conditions)]):
@@ -161,6 +166,8 @@ def prepare_task_preview(store: ProjectStore, project_id: str, record_id: str) -
         raise ValueError("The preview path differs from the confirmed short-channel choice.")
     if short_params is not None and atoms[GUIDED_SHORT_CHANNEL_ID]["parameters"] != short_params:
         raise ValueError("Compiled short-channel regression differs from the saved choice. Prepare again.")
+    if not validate_project_execution(store, project_id):
+        raise ValueError("Validate and compile the saved task before starting a preview.")
     return TaskPreviewScope(
         record_id=record_id, revision=state.revision, input_seal=input_seal, compiled_seal=_compiled_seal(compiled),
         positive=choice.positive, negative=choice.negative, short_channel=choice.short_channel,
@@ -229,6 +236,8 @@ def execute_task_preview(
 
     if cancel_check():
         raise ExecutionCancelledError("Preview cancelled")
+    if result.run_id != scope.record_id:
+        raise ValueError("The preview returned a different recording.")
     _, current_raw, current_events = selected_guided_record(store, project_id, state.dataset_id, scope.record_id)
     if guided_input_seal(current_raw, current_events) != scope.input_seal:
         raise ValueError("The data changed during the preview. Check the task and run it again.")

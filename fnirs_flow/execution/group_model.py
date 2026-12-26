@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from fnirs_flow.data.group_analysis import build_group_design_matrix, default_group_contrasts, fit_group_glm
+from fnirs_flow.data.group_analysis import (
+    build_group_design_matrix,
+    default_group_contrasts,
+    fit_group_glm,
+    validate_permutation_settings,
+)
 
 
 def clear_group_model_outputs(group_dir: Path) -> None:
@@ -59,13 +65,19 @@ def write_group_model_outputs(
     pair_id_column = str(group_config.get("pair_id_column", "participant_id"))
     covariance = str(group_config.get("covariance", "ols"))
     cluster_column = str(group_config.get("cluster_column", "participant_id"))
-    permutation_count = int(group_config.get("permutation_count", 0) or 0)
-    random_seed = int(group_config.get("random_seed", 0) or 0)
+    permutation_count = group_config.get("permutation_count", 0)
+    random_seed = group_config.get("random_seed", 0)
+    chunk_size = group_config.get("permutation_chunk_size", 256)
     sensitivity_branches = group_config.get("sensitivity_branches", [])
-    cluster_inference = bool(group_config.get("cluster_inference", False))
-    cluster_alpha = float(group_config.get("cluster_alpha", 0.05) or 0.05)
+    cluster_inference = group_config.get("cluster_inference", False)
+    cluster_alpha = group_config.get("cluster_alpha", 0.05)
     cluster_adjacency_column = str(group_config.get("cluster_adjacency_column", "channel"))
     try:
+        validate_permutation_settings(permutation_count, random_seed, chunk_size)
+        if not isinstance(cluster_inference, bool):
+            raise ValueError("cluster_inference must be a boolean.")
+        if type(cluster_alpha) not in (float, int) or not 0 < cluster_alpha <= 1:
+            raise ValueError("cluster_alpha must be in (0, 1].")
         design = build_group_design_matrix(
             analysis_rows,
             design_type=design_type,
@@ -138,7 +150,7 @@ def write_group_model_outputs(
             cluster_column=cluster_column,
             permutation_count=permutation_count,
             random_seed=random_seed,
-            permutation_chunk_size=int(group_config.get("permutation_chunk_size", 256) or 256),
+            permutation_chunk_size=chunk_size,
             cancel_check=cancel_check,
             sensitivity_branches=sensitivity_branches if isinstance(sensitivity_branches, list) else [],
         )
@@ -230,6 +242,8 @@ def _write_contrast_effects_svg(path: Path, rows: list[dict[str, Any]], *, limit
         try:
             value = float(raw_value)
         except (TypeError, ValueError):
+            continue
+        if not math.isfinite(value):
             continue
         label_parts = [
             str(row.get("roi") or row.get("channel") or row.get("source_atom_id") or "feature"),

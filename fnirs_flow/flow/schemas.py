@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import math
+import re
+import sys
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
@@ -44,15 +47,20 @@ PROCESSED_HB_V130_OPERATIONS = {
 
 
 def _missing_values(value: Any, prefix: str = "") -> list[str]:
-    missing: list[str] = []
     if isinstance(value, dict):
-        for key, item in value.items():
-            path = f"{prefix}.{key}" if prefix else str(key)
-            if item is None or item == "" or item == "TBD":
-                missing.append(path)
-            elif isinstance(item, dict):
-                missing.extend(_missing_values(item, path))
-    return missing
+        return [
+            path for key, item in value.items()
+            for path in _missing_values(item, f"{prefix}.{key}" if prefix else str(key))
+        ]
+    if isinstance(value, list):
+        return [
+            path for index, item in enumerate(value)
+            for path in _missing_values(item, f"{prefix}[{index}]")
+        ]
+    if (value is None or isinstance(value, str) and value.strip().casefold() in {"", "tbd"}
+            or isinstance(value, float) and not math.isfinite(value)):
+        return [prefix]
+    return []
 
 
 def _validate_processed_hb_contract(flow_dict: dict[str, Any], operations: set[str]) -> list[str]:
@@ -98,7 +106,9 @@ def _validate_processed_hb_contract(flow_dict: dict[str, Any], operations: set[s
         weights = (
             contract.get("design", {}).get("fir_0_30_weights", []) if isinstance(contract.get("design"), dict) else []
         )
-        if not isinstance(weights, list) or len(weights) != 3 or not all(isinstance(v, int | float) for v in weights):
+        if (not isinstance(weights, list) or len(weights) != 3
+                or not all(type(v) in (float, int) and abs(v) <= sys.float_info.max for v in weights)
+                or not any(weights)):
             errors.append("confirmatory processed-Hb requires three frozen FIR 0-30 s weights")
     models = contract.get("design", {}).get("models", []) if isinstance(contract.get("design"), dict) else []
     if not isinstance(models, list):
@@ -113,7 +123,8 @@ def _validate_processed_hb_contract(flow_dict: dict[str, Any], operations: set[s
         errors.append("saturated M1-M5 and deterministic trend columns cannot coexist in one model")
     roi = contract.get("roi_mapping")
     if "roi_output" in operations and not (
-        isinstance(roi, dict) and roi.get("mapping_id") and roi.get("version") and roi.get("sha256")
+        isinstance(roi, dict) and roi.get("mapping_id") and roi.get("version")
+        and re.fullmatch(r"[0-9a-fA-F]{64}", str(roi.get("sha256", "")))
     ):
         errors.append("processed-Hb ROI output requires a versioned mapping_id and SHA-256")
     return errors

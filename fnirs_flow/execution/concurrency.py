@@ -95,7 +95,7 @@ def resolve_concurrency(settings: Settings, *, run_count: int) -> EffectiveConcu
                 fallback_reason = "cpu_budget"
         warning = (
             "Requested job_workers * run_workers * blas_threads exceeds logical CPUs; "
-            f"effective run_workers reduced to {run_workers}."
+            f"effective run_workers = {run_workers}."
         )
         warnings.warn(warning, RuntimeWarning, stacklevel=2)
 

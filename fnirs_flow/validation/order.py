@@ -149,10 +149,8 @@ def validate_atom_order_contracts(flow: FlowGraph) -> list[RiskItem]:
 
         source_category = _category_value(source)
         target_category = _category_value(target)
-        source_rank = CATEGORY_ORDER.get(source_category)
-        target_rank = CATEGORY_ORDER.get(target_category)
-        if source_rank is None or target_rank is None:
-            continue
+        source_rank = CATEGORY_ORDER[source_category]
+        target_rank = CATEGORY_ORDER[target_category]
 
         source_contract = _metadata_contract(source)
         target_contract = _metadata_contract(target)

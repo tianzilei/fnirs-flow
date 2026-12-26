@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from .signals import file_hash
+from .spatial import _channel_rows
 
 REFERENCES = (
     "Nz",
@@ -67,7 +68,7 @@ def read_digitize(path, *, format="auto", source_unit="format", source_frame="un
 
     def add(label, xyz, role):
         xyz = np.asarray(xyz, dtype=float)
-        if xyz.shape != (3,) or not np.isfinite(xyz).all():
+        if not str(label or "").strip() or xyz.shape != (3,) or not np.isfinite(xyz).all():
             raise ValueError(f"DIGITIZE_POINT_INVALID: {label}")
         points.append({"label": label, "xyz_original": xyz.tolist(), "role": role})
 
@@ -120,6 +121,8 @@ def read_digitize(path, *, format="auto", source_unit="format", source_frame="un
         for sensor in np.atleast_1d(document.get("Channel", [])):
             xyz = np.asarray(sensor["Loc"], dtype=float)
             if xyz.size:
+                if xyz.shape != (3,) and (xyz.ndim != 2 or xyz.shape[0] != 3):
+                    raise ValueError("BRAINSTORM_CHANNEL_LOCATION_AMBIGUOUS: expected 3 by N positions")
                 locations = xyz.reshape(3, -1)
                 label = str(sensor["Name"])
                 if str(sensor.get("Type", "")).upper() == "NIRS" and locations.shape[1] == 2:
@@ -141,6 +144,8 @@ def read_digitize(path, *, format="auto", source_unit="format", source_frame="un
             head = {}
         xyz = np.asarray(head.get("Loc", []), dtype=float)
         if xyz.size:
+            if xyz.shape != (3,) and (xyz.ndim != 2 or xyz.shape[0] != 3):
+                raise ValueError("BRAINSTORM_HEADPOINTS_FORMAT: expected 3 by N positions")
             labels = np.atleast_1d(head["Label"])
             types = np.atleast_1d(head["Type"])
             for label, role, pos in zip(labels, types, xyz.reshape(3, -1).T, strict=True):
@@ -158,6 +163,8 @@ def read_digitize(path, *, format="auto", source_unit="format", source_frame="un
         format_unit = "m"
     elif kind == "text":
         text = source.read_text(encoding="utf-8-sig")
+        if not text.strip():
+            raise ValueError("DIGITIZE_EMPTY")
         dialect = csv.Sniffer().sniff(text[:4096], delimiters=",\t;")
         for row in csv.DictReader(text.splitlines(), dialect=dialect):
             add(row["label"], [row[axis] for axis in "xyz"], row.get("role", "sensor"))
@@ -201,13 +208,21 @@ def build_geometry(
         raise ValueError("DISTANCE_SOURCE_UNSUPPORTED")
     if channel_position_method not in {"midpoint", "digitized"}:
         raise ValueError("CHANNEL_POSITION_METHOD_UNSUPPORTED")
+    channels = _channel_rows(channels)
     pointset = points or {"points": [], "source_frame": "unknown"}
+    if pointset.get("unit", "mm") != "mm":
+        raise ValueError("GEOMETRY_UNIT_REQUIRED: convert points to mm before constructing geometry")
     if pointset["source_frame"] == "mni":
         raise ValueError("GEOMETRY_SUBJECT_FRAME_REQUIRED: physical geometry cannot be inferred from MNI points")
     mappings = {}
     if point_mapping_path:
         with Path(point_mapping_path).open(encoding="utf-8-sig", newline="") as stream:
-            mappings = {row["label"]: row["optode_id"] for row in csv.DictReader(stream)}
+            for row in csv.DictReader(stream):
+                label = (row.get("label") or "").strip()
+                optode = (row.get("optode_id") or "").strip()
+                if not label or not optode or label in mappings:
+                    raise ValueError("GEOMETRY_POINT_MAPPING: nonempty IDs and unique labels required")
+                mappings[label] = optode
     optode_ids = {c[k] for c in channels for k in ("source_id", "detector_id")}
     by_optode = {}
     references = defaultdict(list)
@@ -217,16 +232,19 @@ def build_geometry(
         label = mappings.get(point["label"], point["label"])
         if point["role"] == "hpi":
             continue
+        xyz = np.asarray(point["xyz_mm"], dtype=float)
+        if xyz.shape != (3,) or not np.isfinite(xyz).all():
+            raise ValueError(f"DIGITIZE_POINT_INVALID: {label}")
         if label in optode_ids and point["role"] != "reference":
             if label in by_optode:
                 raise ValueError(f"GEOMETRY_DUPLICATE_OPTODE: {label}")
-            by_optode[label] = point["xyz_mm"]
+            by_optode[label] = xyz.tolist()
         elif label.upper().startswith("CH") and point["role"] != "headshape":
             if label in direct_channels:
                 raise ValueError(f"GEOMETRY_DUPLICATE_CHANNEL: {label}")
-            direct_channels[label] = point["xyz_mm"]
+            direct_channels[label] = xyz.tolist()
         elif reference_label(label) in selected_refs and point["role"] != "headshape":
-            references[reference_label(label)].append(point["xyz_mm"])
+            references[reference_label(label)].append(xyz.tolist())
     if references and not fiducial_convention:
         raise ValueError("FIDUCIAL_CONVENTION_REQUIRED: record the anatomical landmark convention")
     distances = {}
@@ -317,9 +335,13 @@ def pathlength_factors(
     waves = np.asarray(wavelengths, dtype=float)
     if not source or factor_kind not in {"DPF", "PPF"}:
         raise ValueError("PATH_FACTOR_SOURCE_REQUIRED")
+    if (waves.ndim != 1 or not waves.size or not np.isfinite(waves).all()
+            or np.any(waves <= 0) or len(np.unique(waves)) != len(waves)):
+        raise ValueError("PATH_FACTOR_WAVELENGTHS: unique positive finite wavelengths required")
     if mode == "scholkmann_wolf_frontal":
         if (
             age_years is None
+            or isinstance(age_years, (bool, np.bool_))
             or not np.isfinite(age_years)
             or not 0 <= age_years <= 50
             or region not in {"frontal", "frontotemporal"}
@@ -329,8 +351,10 @@ def pathlength_factors(
             raise ValueError("DPF_MODEL_APPLICABILITY: explicit age, region and supported wavelengths required")
         factors = 223.3 + 0.05624 * age_years**0.8493 - 5.723e-7 * waves**3 + 0.001245 * waves**2 - 0.9025 * waves
     elif mode == "manual":
+        if any(isinstance(v, (bool, np.bool_)) for v in np.asarray(values, dtype=object).flat):
+            raise ValueError("PATH_FACTOR_VALUES: boolean path factors are invalid")
         factors = np.atleast_1d(np.asarray(values, dtype=float))
-        if len(factors) == 1:
+        if factors.shape == (1,):
             factors = np.repeat(factors, len(waves))
     else:
         raise ValueError("PATH_FACTOR_MODEL_UNSUPPORTED")

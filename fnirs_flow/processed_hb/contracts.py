@@ -8,12 +8,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from fnirs_flow.data.tabular import parse_finite_float
+from fnirs_flow.data.tabular import inclusion_flag, numeric_cell, parse_finite_float
 from fnirs_flow.data.tabular import read_delimited_rows as read_table
 
 
 def parse_bool(value: Any) -> bool:
-    return str(value).strip().lower() in {"1", "true", "yes", "y"}
+    return inclusion_flag(value)
 
 
 @dataclass(frozen=True)
@@ -61,10 +61,10 @@ def load_frozen_records(
         if not fnirs_id or not paired_id:
             continue
         pair_id = f"{paired_id}::{fnirs_id}"
-        if fnirs_id in seen_fnirs or pair_id in seen_pairs:
+        if fnirs_id in seen_fnirs or paired_id in seen_pairs:
             raise ValueError(f"frozen population is not one-to-one at {pair_id}")
         seen_fnirs.add(fnirs_id)
-        seen_pairs.add(pair_id)
+        seen_pairs.add(paired_id)
         provenance = provenance_by_id.get(fnirs_id)
         if provenance is None:
             # A reviewed record match does not imply that the processed-Hb
@@ -73,13 +73,16 @@ def load_frozen_records(
             continue
         signal_path = row.get("fnirs_signal_path", "").strip() or provenance.get("fnirs_signal_path", "").strip()
         signal_sha = row.get("fnirs_signal_sha256", "").strip() or provenance.get("sha256", "").strip()
+        recorded_sha = provenance.get("sha256", "").strip()
+        if recorded_sha and recorded_sha.casefold() != signal_sha.casefold():
+            raise ValueError(f"{fnirs_id}: conflicting signal digests")
         if not signal_path:
             raise ValueError(f"{fnirs_id}: processed-Hb signal path is blank")
         if not signal_sha:
             raise ValueError(f"{fnirs_id}: processed-Hb SHA-256 is required")
         if not re.fullmatch(r"[0-9a-fA-F]{64}", signal_sha):
             raise ValueError(f"{fnirs_id}: processed-Hb SHA-256 must contain 64 hexadecimal characters")
-        if provenance.get("export_stage") not in {"", "vendor_processed_hb_composite"}:
+        if provenance.get("export_stage", "") not in {"", "vendor_processed_hb_composite"}:
             raise ValueError(f"{fnirs_id}: unsupported export_stage {provenance.get('export_stage')!r}")
         records.append(
             FrozenRecord(
@@ -152,12 +155,15 @@ def audit_events(
     last_time_s: float,
     tolerance_s: float = 1e-6,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    if (not all(math.isfinite(v) for v in (first_time_s, last_time_s, tolerance_s))
+            or first_time_s > last_time_s or tolerance_s < 0):
+        raise ValueError("Invalid signal coverage or tolerance")
     audit: list[dict[str, Any]] = []
     accepted: list[dict[str, Any]] = []
     for row in rows:
-        onset = float(row["onset"])
-        duration = float(row["duration"])
-        if not math.isfinite(onset) or not math.isfinite(duration):
+        onset = numeric_cell(row["onset"])
+        duration = numeric_cell(row["duration"])
+        if not math.isfinite(onset) or not math.isfinite(duration) or not math.isfinite(onset + duration):
             raise ValueError(f"event {row.get('window_id', '')!r} has non-finite onset or duration")
         eligible = parse_bool(row.get("event_eligible"))
         duplicate_of = row.get("duplicate_of_window", "").strip()

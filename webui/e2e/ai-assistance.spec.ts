@@ -59,6 +59,14 @@ test('AI Atom advice previews parameter changes and applies only after confirmat
     },
   };
   await installProjectApi(page, flowState);
+  // Enum choices and defaults change which fields are eligible for advice.
+  // Hold the catalog until the inspector has opened.
+  let releaseCatalog!: () => void;
+  const catalog = new Promise<void>(resolve => { releaseCatalog = resolve; });
+  await page.route(/\/api\/atom-templates\?include_legacy=true$/, async route => {
+    await catalog;
+    await route.fallback();
+  });
   await page.route('**/api/projects/p1/ai/atom-parameters', (route) => {
     expect(route.request().postDataJSON()).toMatchObject({
       template_id: 'bandpass_filter', current_values: { l_freq: 0.01, h_freq: 0.2 }, sampling_rate_hz: 10,
@@ -69,7 +77,13 @@ test('AI Atom advice previews parameter changes and applies only after confirmat
   });
 
   await page.goto('/projects/p1/flow');
-  await page.getByRole('button', { name: /preprocessing bandpass/ }).click();
+  try {
+    await page.getByRole('button', { name: /preprocessing bandpass/ }).click();
+    await expect(page.getByRole('button', { name: 'Close inspector' })).toBeVisible();
+    await expect(page.getByText('AI parameter suggestions', { exact: true })).toHaveCount(0);
+  } finally {
+    releaseCatalog();
+  }
   await page.getByText('AI parameter suggestions', { exact: true }).click();
   const disclosure = page.getByText('Requesting suggestions sends');
   await expect(disclosure).toBeVisible();

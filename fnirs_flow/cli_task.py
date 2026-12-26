@@ -653,8 +653,9 @@ def _export_after_status(
         or not isinstance(result, dict)
         or not isinstance(scope, str) or not scope.startswith("formal:") or not scope.removeprefix("formal:")
         or (not guided and status_url != f"/api/projects/{project_id}/attempts/{run_id}")
-        or type(total) is not int or total <= 0 or result.get("successful") != total
-        or result.get("failed") != 0 or result.get("failure_ids") != []
+        or type(total) is not int or total <= 0
+        or type(result.get("successful")) is not int or result["successful"] != total
+        or type(result.get("failed")) is not int or result["failed"] != 0 or result.get("failure_ids") != []
         or status.get("next_request") != run_export_request(project_id, run_id, guided=guided)
     ):
         return {"export_status": "unverified"}
@@ -1022,6 +1023,12 @@ def _run_guided_action(
         server_wait = min(offered_wait, 5) if type(offered_wait) is int and offered_wait > 0 else 0
         if direct is not None:
             result = direct
+        elif args.action == "create_project" and creation_supported:
+            if method != "POST" or path not in {"/api/guided-task/projects", "/api/projects"}:
+                raise ValueError("Keyed project creation requires the advertised creation route.")
+            if body is None or not isinstance(body.get("name"), str) or not isinstance(body.get("data_root"), str):
+                raise ValueError("Provide a project name and data root before creating a project.")
+            result = _create_with_recovery(client, path, body, args.creation_key or uuid4().hex)
         elif method == "GET":
             result = _read_action(client, args, values, path, server_wait=server_wait)
         elif (args.action in _SUBMISSION_ACTIONS and method == "POST" and args.project_id and body
@@ -1043,12 +1050,6 @@ def _run_guided_action(
         elif (args.action == "export_formal" and method == "POST" and args.project_id and body
                 and isinstance(body.get("run_id"), str) and body["run_id"]):
             result = _export_with_recovery(client, args.project_id, path, body)
-        elif args.action == "create_project" and creation_supported:
-            if method != "POST" or path not in {"/api/guided-task/projects", "/api/projects"}:
-                raise ValueError("Keyed project creation requires the advertised creation route.")
-            if body is None or not isinstance(body.get("name"), str) or not isinstance(body.get("data_root"), str):
-                raise ValueError("Provide a project name and data root before creating a project.")
-            result = _create_with_recovery(client, path, body, args.creation_key or uuid4().hex)
         else:
             result = client.request(method, path, body)
         if (

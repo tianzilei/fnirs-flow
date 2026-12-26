@@ -10,7 +10,7 @@ import numpy as np
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
 
-from fnirs_flow.execution.scientific_inference import positive_count
+from fnirs_flow.execution.scientific_inference import positive_count, random_seed
 from fnirs_flow.execution.scientific_ml import checked_groups
 
 
@@ -32,8 +32,12 @@ def network_based_statistic(
         or networks.shape[1] != networks.shape[2]
         or networks.shape[1] < 2
         or not np.isfinite(networks).all()
-        or not np.allclose(networks, networks.swapaxes(1, 2))
     ):
+        raise ValueError("NBS requires finite symmetric participant × node × node matrices.")
+    # Test symmetry in relative units, even for subnormal edge weights.
+    unit = np.frexp(np.maximum(np.abs(networks), np.abs(networks.swapaxes(1, 2))))[1]
+    normalized = np.ldexp(networks, -unit)
+    if not np.allclose(normalized, normalized.swapaxes(1, 2), atol=0.0):
         raise ValueError("NBS requires finite symmetric participant × node × node matrices.")
     subjects = checked_groups(subject_ids, len(networks))
     if len(np.unique(subjects)) != len(subjects):
@@ -49,6 +53,10 @@ def network_based_statistic(
     permutations = positive_count(n_permutations, name="n_permutations")
     row, column = np.triu_indices(networks.shape[1], k=1)
     values = networks[:, row, column]
+    # A single scale and origin for each edge are shared by every assignment.
+    powers = np.frexp(np.max(np.abs(values), axis=0))[1]
+    values = np.ldexp(values, -powers)
+    values -= values[0].copy()
     observed = labels == levels[0]
     components = _components(values, observed, row, column, networks.shape[1], threshold, alternative)
 
@@ -64,7 +72,7 @@ def network_based_statistic(
             raise ValueError("The exact NBS permutation count exceeds n_permutations.")
         null_extents = [max_extent(selected) for selected in combinations(range(len(labels)), size)]
     else:
-        rng = np.random.default_rng(random_state)
+        rng = np.random.default_rng(random_seed(random_state))
         null_extents = [max_extent(rng.choice(len(labels), size=size, replace=False)) for _ in range(permutations)]
     null = np.asarray(null_extents)
     correction = 0 if exact else 1

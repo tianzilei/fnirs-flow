@@ -68,6 +68,8 @@ def _load_map(root: Path, entry: dict, contrast: np.ndarray, maximum: int, view:
         document = loadmat(BytesIO(source), variable_names=names, squeeze_me=False)
         if any(name not in document for name in names):
             raise ValueError(f"{key} is missing required NIRS-SPM fields.")
+        if any(np.iscomplexobj(document[name]) for name in names):
+            raise ValueError("NIRS-SPM maps must be real-valued.")
         matrices.append({name: np.asarray(document[name], dtype=float) for name in names})
     beta, cov = matrices
     mask = beta["index_mask"].ravel()
@@ -80,13 +82,22 @@ def _load_map(root: Path, entry: dict, contrast: np.ndarray, maximum: int, view:
         or not np.array_equal(mask, cov["index_mask"].ravel())
         or cov["interp_var"].size != len(mask) or np.any(cov["interp_var"] < 0)
         or len(df) != 2 or df[1] <= 0
-        or xcor.shape != (len(contrast), len(contrast)) or not np.allclose(xcor, xcor.T)
+        or xcor.shape != (len(contrast), len(contrast))
         or not all(np.isfinite(data).all() for row in matrices for data in row.values())
-        or float(contrast @ xcor @ contrast) <= 0
     ):
         raise ValueError("NIRS-SPM subject masks, coefficients, variances or degrees of freedom disagree.")
-    if np.linalg.eigvalsh(xcor)[0] < -1e-10 * max(float(np.linalg.norm(xcor)), 1.0):
+    # Fixed absolute tolerances would accept indefinite or asymmetric
+    # covariance matrices when concentrations are expressed in small units.
+    scale = float(np.max(np.abs(xcor))) or 1.0
+    relative = xcor / scale
+    if not np.allclose(relative, relative.T, atol=1e-12, rtol=1e-10):
+        raise ValueError("The NIRS-SPM subject coefficient covariance must be symmetric.")
+    if np.linalg.eigvalsh(relative)[0] < -1e-10 * np.linalg.norm(relative):
         raise ValueError("The NIRS-SPM subject coefficient covariance must be positive semidefinite.")
+    with np.errstate(over="ignore", invalid="ignore"):
+        variance = float(np.einsum("i,ij,j->", contrast, xcor, contrast))
+    if not np.isfinite(variance) or variance <= 0:
+        raise ValueError("NIRS-SPM contrast variance must be finite and positive.")
     for row in (beta, cov):
         row["index_mask"] = mask.astype(int)[None, :]
     cov["interp_var"], cov["df"] = cov["interp_var"].reshape(1, -1), df[None, :]
@@ -132,10 +143,13 @@ def nirs_spm_group(parameters):
     fingerprints = [item[2] for item in maps]
     if len({_workspace_file(base, row["covariance_path"]).resolve() for row in subjects}) != len(maps):
         raise ValueError("NIRS-SPM group inference requires a separate covariance file per subject.")
-    beta_signatures = {
-        sha256(beta["index_mask"].tobytes() + np.ascontiguousarray(beta["interp_beta"]).tobytes()).hexdigest()
-        for beta, _, _ in maps
-    }
+    beta_signatures = set()
+    for beta, _, _ in maps:
+        # Pixel order and the sign bit of zero do not identify participants.
+        indices = beta["index_mask"].ravel()
+        order = np.argsort(indices)
+        values = beta["interp_beta"][:, order] + 0.0
+        beta_signatures.add(sha256(indices[order].tobytes() + values.tobytes()).hexdigest())
     if len(beta_signatures) != len(maps):
         raise ValueError("NIRS-SPM group inference cannot reuse an identical subject beta map.")
     pixels = set(maps[0][0]["index_mask"].ravel())

@@ -4,7 +4,6 @@ import csv
 import hashlib
 import json
 from copy import deepcopy
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -12,6 +11,7 @@ from scipy.io import loadmat, savemat
 
 from fnirs_flow.acquisition.anatomy import ATLASES, label_channels, write_anatomical_labels
 from fnirs_flow.acquisition.reference_data import resolve_nirsspm_reference_dir
+from tests.data_paths import DATA_ROOT
 
 
 @pytest.fixture(params=["direct", "github_mirror"])
@@ -159,7 +159,7 @@ def test_standalone_handler_reads_saved_json_and_records_hash(reference_dir, tmp
 
 
 def test_original_reference_data_matches_source_formula_for_58_sample_channels():
-    root = resolve_nirsspm_reference_dir(Path(__file__).resolve().parents[1] / "References/NIRS_SPM_v4_r1")
+    root = resolve_nirsspm_reference_dir(DATA_ROOT / "References/NIRS_SPM_v4_r1")
     if not (root / "nfri_functions/mat/XYZABLT.mat").exists():
         pytest.skip("external NIRS-SPM reference data are not distributed")
     table = loadmat(root / "nfri_functions/mat/XYZABLT.mat")["XYZABLT"]

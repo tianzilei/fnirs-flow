@@ -19,7 +19,8 @@ Those packages remain governed by their own licenses.
 
 Dependency license checks were generated from the 2026-07-14 release-candidate
 environment. The direct runtime and optional dependencies declared by
-the project include Pydantic, JSON Schema, FastAPI, Uvicorn, HTTPX2,
+the project include Pydantic, packaging (Apache-2.0 OR BSD-2-Clause),
+JSON Schema, FastAPI, opentelemetry-api, Uvicorn, HTTPX2,
 MNE, MNE-NIRS, MNE-BIDS,
 NumPy, SciPy, h5py (BSD-3-Clause), scikit-learn, PyWavelets, PyTorch, NetworkX, statsmodels,
 pandas (BSD-3-Clause), neuroCombat (MIT), csaps (MIT),

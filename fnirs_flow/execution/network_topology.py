@@ -11,7 +11,7 @@ from math import comb
 
 import numpy as np
 
-from fnirs_flow.execution.scientific_connectivity import varying_signals
+from fnirs_flow.execution.scientific_connectivity import scaled_signals
 from fnirs_flow.execution.scientific_inputs import ScientificInputs, _array
 
 
@@ -37,8 +37,10 @@ def _signals(call):
             raise ValueError("Select chromophore hbo or hbr for a mixed recording.")
         keep = [i for i in np.flatnonzero(types == kind) if labels[i] not in raw.info.get("bads", [])]
         data, labels = data[keep], [labels[i] for i in keep]
-    varying_signals(data)
-    return (data - data.mean(axis=1, keepdims=True)) / data.std(axis=1, keepdims=True), labels
+    data = scaled_signals(data)
+    data -= data[:, :1]
+    data -= data.mean(axis=1, keepdims=True)
+    return data / data.std(axis=1, keepdims=True), labels
 
 
 def _limit(size):
@@ -157,9 +159,12 @@ _SIMPLEX_FIELDS = {"nodes", "frame_indices", "edges", "weights", "triples"}
 
 def _indexed(data):
     n = len(data["nodes"])
-    frames = data["frame_indices"]
-    if n < 3 or not len(frames):
+    frames = np.asarray(data["frame_indices"])
+    if n < 3 or frames.ndim != 1 or not len(frames):
         raise ValueError("Expected at least three nodes and one frame.")
+    if (frames.dtype.kind not in "iu" or frames[0] < 0 or np.any(frames[1:] <= frames[:-1])
+            or len(set(data["nodes"])) != n):
+        raise ValueError("Expected unique nodes and increasing zero-based frame indices.")
     _limit(len(frames) * (comb(n, 3) + comb(n, 2)))
     triples, boundary = _triplet_indices(n)
     edges = np.asarray(data["edges"], dtype=float)
@@ -248,6 +253,7 @@ def _checked_h1(data):
         or not frames.size
         or frames.dtype.kind not in "iu"
         or n < 3
+        or len(set(data["nodes"])) != n
         or frames[0] < 0
         or np.any(frames[1:] <= frames[:-1])
         or len(frames) != len(data["h1"])

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -99,16 +100,29 @@ def _unfrozen_preset_values(preset: dict[str, Any]) -> list[str]:
         if not isinstance(values, dict) or not values:
             missing.append(section)
             continue
-        missing.extend(f"{section}.{key}" for key, value in values.items() if value is None or value == "TBD")
+        missing.extend(
+            f"{section}.{key}" for key, value in values.items()
+            if value is None or value == "TBD" or (isinstance(value, float) and not math.isfinite(value))
+        )
     if preset.get("scientific_parameters_frozen") is not True:
         missing.append("scientific_parameters_frozen")
     if not preset.get("channel_annotation_path"):
         missing.append("channel_annotation_path")
-    if not isinstance(preset.get("expected_channel_count"), int) or preset["expected_channel_count"] <= 0:
+    if type(preset.get("expected_channel_count")) is not int or preset["expected_channel_count"] <= 0:
         missing.append("expected_channel_count")
-    if not preset.get("allowed_probe_roles"):
+    roles = preset.get("allowed_probe_roles")
+    if not isinstance(roles, list) or not roles or any(not isinstance(r, str) or not r.strip() for r in roles):
         missing.append("allowed_probe_roles")
-    return missing
+    gates = preset.get("qc_gates")
+    if isinstance(gates, dict):
+        for key in ("hbt_absolute_tolerance", "event_coverage_tolerance_s", "hbt_exceedance_fraction_max",
+                    "low_weight_fraction_max", "whitening_improvement_min"):
+            limit: Any = gates.get(key)
+            if (type(limit) not in (int, float) or not math.isfinite(limit)
+                    or (key != "whitening_improvement_min" and limit < 0)
+                    or (key.endswith("_fraction_max") and limit > 1)):
+                missing.append("qc_gates." + key)
+    return sorted(set(missing))
 
 
 @dataclass(frozen=True)

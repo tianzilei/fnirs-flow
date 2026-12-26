@@ -1,24 +1,25 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { expect, test } from '@playwright/test';
+import { expect } from '@playwright/test';
+import { test } from './support/localApi.ts';
 
 const origin = `http://127.0.0.1:${process.env.FNIRS_PLAYWRIGHT_BACKEND_PORT ?? '8000'}`;
 test.use({ baseURL: origin, viewport: { width: 1440, height: 900 } });
 test.skip(!process.env.FNIRS_GUIDED_TEST_DATA && process.env.FNIRS_REAL_E2E !== '1', 'Run with the real local API.');
 
-test('prefills the dataset ID, shares Checks across navigation and reload, and locates the affected node', async ({ page }, info) => {
+test('prefills the dataset ID, shares Checks across navigation and reload, and locates the affected node', async ({ page, localApi }, info) => {
   const dataset = join(process.env.FNIRS_PLAYWRIGHT_STATE_DIR!, `checks-${info.project.name}`);
   const recording = join(dataset, 'sub-01/nirs/sub-01_task-rest_nirs.snirf');
   await mkdir(dirname(recording), { recursive: true });
   await writeFile(recording, 'SNIRF filename fixture for discovery');
-  const created = await page.request.post('/api/projects', { data: { name: 'Validation and focus', data_root: dataset } });
+  const created = await localApi.post('/api/projects', { data: { name: 'Validation and focus', data_root: dataset } });
   expect(created.ok(), await created.text()).toBe(true);
   const { id } = await created.json();
   const api = `/api/projects/${id}`;
-  const discovered = await page.request.post(`${api}/discover-data?dataset_id=project-local-data`);
+  const discovered = await localApi.post(`${api}/discover-data?dataset_id=project-local-data`);
   expect(discovered.ok(), await discovered.text()).toBe(true);
-  const current = await page.request.get(`${api}/flow`);
-  const saved = await page.request.put(`${api}/flow`, {
+  const current = await localApi.get(`${api}/flow`);
+  const saved = await localApi.put(`${api}/flow`, {
     headers: { 'If-Match': current.headers().etag },
     data: {
       flow: {
@@ -74,18 +75,18 @@ test('prefills the dataset ID, shares Checks across navigation and reload, and l
 
   await toolbar.getByRole('link', { name: 'View checks' }).click();
   await expect(queue).toBeVisible();
-  const revision = (await (await page.request.get(api)).json()).revision;
+  const revision = (await (await localApi.get(api)).json()).revision;
   await page.reload();
   await expect(queue).toBeVisible();
   expect(submissions).toBe(1);
-  expect((await (await page.request.get(api)).json()).revision).toBe(revision);
-  const reopened = await (await page.request.get(`${api}/flow`)).json();
+  expect((await (await localApi.get(api)).json()).revision).toBe(revision);
+  const reopened = await (await localApi.get(`${api}/flow`)).json();
   expect(reopened.flow_atoms.find((atom: { id: string }) => atom.id === 'dataset-first').config.dataset_id)
     .toBe('manual-dataset-id');
 });
 
-test('keeps Checks updating across consecutive fixes and saves only when requested', async ({ page }) => {
-  const created = await page.request.post('/api/projects', { data: { name: 'Continuous Checks' } });
+test('keeps Checks updating across consecutive fixes and saves only when requested', async ({ page, localApi }) => {
+  const created = await localApi.post('/api/projects', { data: { name: 'Continuous Checks' } });
   expect(created.ok(), await created.text()).toBe(true);
   const { id } = await created.json();
   const api = `/api/projects/${id}`;
@@ -95,8 +96,8 @@ test('keeps Checks updating across consecutive fixes and saves only when request
   for (const node of flow.nodes) {
     if (['filtering', 'qc_metrics'].includes(node.id)) node.status = 'not_configured';
   }
-  const current = await page.request.get(`${api}/flow`);
-  const saved = await page.request.put(`${api}/flow`, {
+  const current = await localApi.get(`${api}/flow`);
+  const saved = await localApi.put(`${api}/flow`, {
     headers: { 'If-Match': current.headers().etag },
     data: { flow },
   });
@@ -111,7 +112,7 @@ test('keeps Checks updating across consecutive fixes and saves only when request
   const confirm = page.locator('.inspection-panel').getByRole('button', { name: 'Confirm settings' });
   await expect(filterIssue).toBeVisible();
   await expect(qcIssue).toBeVisible();
-  const validationRevision = (await (await page.request.get(api)).json()).revision;
+  const validationRevision = (await (await localApi.get(api)).json()).revision;
 
   let releasePreview!: () => void;
   const waitForPreviousReport = new Promise<void>((resolve) => { releasePreview = resolve; });
@@ -137,28 +138,28 @@ test('keeps Checks updating across consecutive fixes and saves only when request
   await expect(page.getByRole('heading', { name: 'Flow passed validation' })).toBeVisible();
   await expect(queue).toHaveCount(0);
   await expect(page.getByText('Checks reflect your current draft. Save the Flow to keep this report.')).toBeVisible();
-  expect((await (await page.request.get(api)).json()).revision).toBe(validationRevision);
+  expect((await (await localApi.get(api)).json()).revision).toBe(validationRevision);
 
   await page.locator('.flow-toolbar').getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByText('Flow saved', { exact: true })).toBeVisible();
-  expect((await (await page.request.get(api)).json()).revision).toBe(validationRevision + 1);
+  expect((await (await localApi.get(api)).json()).revision).toBe(validationRevision + 1);
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Flow passed validation' })).toBeVisible();
   await expect(queue).toHaveCount(0);
 });
 
-test('Study Design selects recorded conditions and saves multiple named contrasts', async ({ page }, info) => {
+test('Study Design selects recorded conditions and saves multiple named contrasts', async ({ page, localApi }, info) => {
   const dataset = join(process.env.FNIRS_PLAYWRIGHT_STATE_DIR!, `study-design-${info.project.name}`);
   const recording = join(dataset, 'sub-01/nirs/sub-01_task-tapping_nirs.snirf');
   await mkdir(dirname(recording), { recursive: true });
   await writeFile(recording, 'SNIRF filename fixture for discovery');
   await writeFile(join(dirname(recording), 'sub-01_task-tapping_events.tsv'),
     'onset\tduration\ttrial_type\n0\t5\tTapping/Right\n10\t5\tControl\n20\t5\tTapping/Left\n30\t5\t15.0\n');
-  const created = await page.request.post('/api/projects', { data: { name: 'Study Design editor', data_root: dataset } });
+  const created = await localApi.post('/api/projects', { data: { name: 'Study Design editor', data_root: dataset } });
   expect(created.ok(), await created.text()).toBe(true);
   const { id } = await created.json();
   const api = `/api/projects/${id}`;
-  const discovery = await page.request.post(`${api}/discover-data?dataset_id=project-local-data`);
+  const discovery = await localApi.post(`${api}/discover-data?dataset_id=project-local-data`);
   expect(discovery.ok(), await discovery.text()).toBe(true);
 
   const fixture = new URL('../../configs/demo_task_glm_real.json', import.meta.url);
@@ -176,8 +177,8 @@ test('Study Design selects recorded conditions and saves multiple named contrast
     ports: [{ name: 'design_spec', direction: 'out', schema: 'DesignSpec', required: true }],
   });
   flow.nodes.find((node: { id: string }) => node.id === 'estimate_contrast').config.contrasts = stored.contrasts;
-  const current = await page.request.get(`${api}/flow`);
-  const saved = await page.request.put(`${api}/flow`, {
+  const current = await localApi.get(`${api}/flow`);
+  const saved = await localApi.put(`${api}/flow`, {
     headers: { 'If-Match': current.headers().etag }, data: { flow },
   });
   expect(saved.ok(), await saved.text()).toBe(true);
@@ -263,7 +264,7 @@ test('Study Design selects recorded conditions and saves multiple named contrast
   await expect(right).toHaveValue('0.5');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByText('Flow saved', { exact: true })).toBeVisible();
-  const result = await (await page.request.get(`${api}/flow`)).json();
+  const result = await (await localApi.get(`${api}/flow`)).json();
   const model = result.flow_atoms.find((atom: { id: string }) => atom.id === 'study-editor').config;
   expect(model.conditions).toEqual([...stored.conditions, { name: 'Tapping/Left' }]);
   expect(model.excluded_event_conditions).toEqual(['15.0']);
@@ -284,6 +285,6 @@ test('Study Design selects recorded conditions and saves multiple named contrast
   await expect(table.getByRole('spinbutton', { name: 'Weight for Control in contrast 2' })).toHaveValue('-1');
   await expect(left).toHaveValue('0.5');
   await expect(right).toHaveValue('0.5');
-  const compiled = await page.request.post(`${api}/compile`);
+  const compiled = await localApi.post(`${api}/compile`);
   expect(compiled.ok(), await compiled.text()).toBe(true);
 });

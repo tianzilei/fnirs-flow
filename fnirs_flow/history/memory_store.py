@@ -87,9 +87,7 @@ class MemoryHistoryStore:
             if cid in visited:
                 continue
             visited.add(cid)
-            commit = self._commits.get(cid)
-            if commit is None:
-                break
+            commit = self.get_commit(cid)
             if skipped < offset:
                 skipped += 1
             else:

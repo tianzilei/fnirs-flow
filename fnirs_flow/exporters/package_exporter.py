@@ -147,13 +147,15 @@ def _portable_relative_path(value: str, old_root: Path | None) -> str:
 def _portable_data_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
     """Return a package-safe manifest with no machine-local data paths."""
     portable = cast(dict[str, Any], json.loads(json.dumps(manifest)))
-    dataset_id = str(portable.get("dataset_id") or "dataset")
+    processed = portable.get("data_branch") == "vendor_processed_hb"
+    dataset_id = str(portable.get("dataset_id") or ("vendor-processed-hb" if processed else "dataset"))
+    portable["dataset_id"] = dataset_id
     old_root_text = str(portable.get("local_root", ""))
     old_root = Path(old_root_text) if old_root_text else None
     portable["local_root"] = ""
     portable["external_data_uri_prefix"] = f"external-data://{dataset_id}/"
     portable["requires_data_binding"] = True
-    if portable.get("data_branch") == "vendor_processed_hb":
+    if processed:
         frozen_uri_fields = {
             "signal_provenance_uri": "frozen_inputs/fnirs_signal_provenance.csv",
             "population_manifest_uri": "frozen_inputs/analysis_population_manifest.csv",
@@ -165,10 +167,15 @@ def _portable_data_manifest(manifest: dict[str, Any]) -> dict[str, Any]:
                 portable[field] = relative
         for run in portable.get("runs", []):
             run.pop("runtime_signal_path", None)
-            for field in ("signal_uri", "artifact_mask_uri"):
-                value = str(run.get(field, ""))
-                if value and not value.startswith("external-data://"):
-                    run[field] = str(create_external_data_uri("vendor-processed-hb", Path(value).name))
+            for field, checksum in (("signal_uri", "input_sha256"), ("artifact_mask_uri", "artifact_mask_sha256")):
+                value = str(run.get(field) or "")
+                if value:
+                    relative = _portable_relative_path(value, old_root)
+                    if not relative:
+                        if not Path(value).is_absolute() or not run.get(checksum):
+                            raise ValueError(f"Missing portable identity for {field}")
+                        relative = Path(value).name
+                    run[field] = str(create_external_data_uri(dataset_id, relative))
     access_instructions = str(portable.get("access_instructions", ""))
     if old_root_text and old_root_text in access_instructions:
         portable["access_instructions"] = (
@@ -466,6 +473,8 @@ def _write_package_members(
     table_path = scratch / "table.tmp"
     path_audit = scratch / "portability-audit.tmp"
     window_members: set[str] = set()
+    # Derive the receipt from the exact documents selected for this export.
+    exported_inputs: dict[str, dict[str, Any]] = {}
     mapping_member = "fnirs_re_channel_layout_mapping.csv"
     realized_mapping = (
         derivatives / "processed_hb_first_level" / "processed_hb_window_features"
@@ -611,6 +620,10 @@ def _write_package_members(
                 findings = find_absolute_path_records(source, content=content)
                 if findings:
                     raise ValueError(f"Package file contains a machine-local path: {arcname}: {findings[0]}")
+                if arcname in {"flow.json", "plan.json"}:
+                    if not isinstance(payload, dict):
+                        raise ValueError(f"Package member {arcname} must be a JSON object")
+                    exported_inputs[arcname] = payload
                 zf.writestr(arcname, content)
                 return
         findings = find_absolute_path_records(source)
@@ -773,11 +786,7 @@ def _write_package_members(
 
         selected_flow = selected_snapshot.get("flow", {}) if selected_snapshot else {}
         if not selected_flow:
-            flow_paths = sources("flow.json", "compiled") if run_scoped else sources("flow.json", "compiled", "")
-            for candidate in flow_paths:
-                if candidate.is_file():
-                    selected_flow = json.loads(candidate.read_text(encoding="utf-8"))
-                    break
+            selected_flow = exported_inputs.get("flow.json", {})
         generation = (selected_flow.get("metadata") or {}).get("ai_generation")
         parameter_records = []
         for atom in selected_flow.get("flow_atoms", []):
@@ -818,29 +827,24 @@ def _write_package_members(
             if participant_record:
                 relink_content["ai_participant_mapping"] = participant_record
 
-        plan_sources = sources("plan.json", "compiled") if run_scoped else sources("plan.json", "", "compiled")
-        for candidate in plan_sources:
-            if candidate.exists():
-                try:
-                    plan_data = json.loads(candidate.read_text(encoding="utf-8"))
-                    # Add backend information
-                    backend_info = {}
-                    for atom in plan_data.get("preprocessing_atoms", []) + plan_data.get("analysis_atoms", []):
-                        if atom.get("backend_id"):
-                            backend_id = atom["backend_id"]
-                            if backend_id not in backend_info:
-                                backend_info[backend_id] = {
-                                    "operations": [],
-                                    "version_spec": atom.get("backend_version_spec", ""),
-                                }
-                            backend_info[backend_id]["operations"].append(atom.get("operation", ""))
+        plan_data = exported_inputs.get("plan.json", {})
+        backend_info: dict[str, dict[str, Any]] = {}
+        atoms = plan_data.get("method_atoms") or [
+            atom for key in ("preprocessing_atoms", "analysis_atoms", "output_atoms")
+            for atom in (plan_data.get(key) or [])
+        ]
+        for atom in atoms:
+            if atom.get("backend_id"):
+                backend_id = atom["backend_id"]
+                if backend_id not in backend_info:
+                    backend_info[backend_id] = {
+                        "operations": [],
+                        "version_spec": atom.get("backend_version_spec", ""),
+                    }
+                backend_info[backend_id]["operations"].append(atom.get("operation", ""))
 
-                    if backend_info:
-                        relink_content["backends"] = backend_info
-
-                except (json.JSONDecodeError, KeyError):
-                    pass
-                break
+        if backend_info:
+            relink_content["backends"] = backend_info
 
         write_generated(zf, "RELINK_INSTRUCTIONS.json", json.dumps(relink_content, indent=2))
         if path_audit.is_file() and path_audit.stat().st_size:

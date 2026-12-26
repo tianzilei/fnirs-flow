@@ -381,7 +381,7 @@ class GroupExecutor:
                         combat_manifest,
                         site_field="site",
                         biological_covariates=combat_manifest["biological_covariates"],
-                        min_samples_per_site=int(params.get("min_samples_per_site", 5)),
+                        min_samples_per_site=params.get("min_samples_per_site", 5),
                     )
                     state["combat_preflight"] = preflight.model_dump()
                     result.output_handles = preflight.model_dump()
@@ -556,7 +556,7 @@ def extract_group_config(plan: dict[str, Any], dag: dict[str, Any]) -> dict[str,
             continue
         params = atom.get("parameters", {})
         if not isinstance(params, dict):
-            continue
+            raise ValueError(f"Expected group parameters for {operation} to be an object")
         if operation != "group_contrast":
             config.update(params)
             continue
@@ -584,16 +584,21 @@ def extract_group_config(plan: dict[str, Any], dag: dict[str, Any]) -> dict[str,
         values = config["group_covariates"]
         if isinstance(values, str):
             values = [v.strip() for v in values.split(",") if v.strip()]
-        if not isinstance(values, list) or config.get("covariates") not in (None, [], values):
+        if (not isinstance(values, list) or any(not isinstance(v, str) or not v.strip() for v in values)
+                or len(set(values)) != len(values) or config.get("covariates") not in (None, [], values)):
             raise ValueError("Invalid or conflicting group covariates")
         config["covariates"] = values
     model = config.get("model_type")
     if model not in (None, "", "fixed_effects", "mixed_effects"):
         raise ValueError(f"Unsupported group model_type: {model}")
     kind = config.get("contrast_type")
+    if isinstance(kind, str) and kind.upper() in ("T", "F"):
+        kind = config["contrast_type"] = kind.upper()
     requested = "mixed_effects" if model == "mixed_effects" else None
     if kind in ("T", "F"):
-        if not config.get("contrasts") or any(str(c.get("type", "T")).upper() != kind for c in config["contrasts"]):
+        specs = config.get("contrasts")
+        if (not isinstance(specs, list) or not specs
+                or any(not isinstance(c, dict) or str(c.get("type", "T")).upper() != kind for c in specs)):
             raise ValueError(f"Explicit {kind} group contrasts are required")
     elif kind:
         design = "multiple_regression" if kind == "regression" else kind

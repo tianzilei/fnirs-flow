@@ -1,6 +1,7 @@
 import { copyFile, mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
+import { test } from './support/localApi.ts';
 
 const origin = `http://127.0.0.1:${process.env.FNIRS_PLAYWRIGHT_BACKEND_PORT ?? '8000'}`;
 const sample = process.env.FNIRS_GUIDED_TEST_DATA;
@@ -44,14 +45,14 @@ async function toggleChannelWithoutShift(page: Page, panel: Locator, checkbox: L
   }
 }
 
-test('discovers CSV metadata and views all selected SNIRF channels on one page', async ({ page }, info) => {
+test('discovers CSV metadata and views all selected SNIRF channels on one page', async ({ page, localApi }, info) => {
   test.skip(!sample, 'Set FNIRS_GUIDED_TEST_DATA to the public BIDS-NIRS tapping example.');
   test.setTimeout(80000);
   const dataset = join(process.env.FNIRS_PLAYWRIGHT_STATE_DIR!, `raw-recording-fixture-${info.project.name}`);
   await mkdir(dirname(join(dataset, recording)), { recursive: true });
   await copyFile(join(sample!, recording), join(dataset, recording));
   await writeFile(join(dataset, 'participants.csv'), 'participant_id,include,group\nsub-01,1,"Control, site A"\n');
-  const project = await page.request.post('/api/projects', {
+  const project = await localApi.post('/api/projects', {
     data: { name: 'CSV and raw timeline', data_root: dataset },
   });
   expect(project.ok(), await project.text()).toBeTruthy();
@@ -83,7 +84,7 @@ test('discovers CSV metadata and views all selected SNIRF channels on one page',
   await page.getByRole('button', { name: 'Import table' }).click();
   await expect(page.getByRole('heading', { name: 'Participant matching' })).toBeVisible();
   await expect(page.getByText('Control, site A', { exact: true })).toBeVisible();
-  const revisionBeforeReload = (await (await page.request.get(`/api/projects/${id}`)).json()).revision;
+  const revisionBeforeReload = (await (await localApi.get(`/api/projects/${id}`)).json()).revision;
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Participant matching' })).toBeVisible();
   await expect(page.getByText('Control, site A', { exact: true })).toBeVisible();
@@ -92,7 +93,7 @@ test('discovers CSV metadata and views all selected SNIRF channels on one page',
   await expect(page.getByLabel('Include column', { exact: true })).toHaveValue('include');
   await advanced.click();
   await expect(page.getByLabel('Label column', { exact: true })).toHaveValue('group');
-  expect((await (await page.request.get(`/api/projects/${id}`)).json()).revision).toBe(revisionBeforeReload);
+  expect((await (await localApi.get(`/api/projects/${id}`)).json()).revision).toBe(revisionBeforeReload);
   await page.getByRole('button', { name: 'Participant matching', exact: true }).click();
   await page.getByRole('button', { name: 'Inspect raw recordings' }).press('Enter');
   const panel = page.getByRole('region', { name: 'Raw Recordings' });
@@ -281,7 +282,7 @@ test('discovers CSV metadata and views all selected SNIRF channels on one page',
     .toHaveCount(fixed.clusters[0].channels.length);
   await panel.getByRole('button', { name: 'Clear clusters' }).click();
   await clusterMethod.selectOption('auto');
-  const revision = (await (await page.request.get(`/api/projects/${id}`)).json()).revision;
+  const revision = (await (await localApi.get(`/api/projects/${id}`)).json()).revision;
   await panel.getByRole('button', { name: 'Full recording' }).click();
   await expect(later).toBeDisabled();
   await expect(start).toHaveValue('0');
@@ -297,7 +298,7 @@ test('discovers CSV metadata and views all selected SNIRF channels on one page',
   await trace.getByRole('textbox', { name: 'Annotation text' }).fill('\u5df2\u590d\u6838\u8fd0\u52a8\u4f2a\u5f71');
   await trace.getByRole('button', { name: 'Save annotation' }).press('Enter');
   await expect(savedAnnotations.getByText('\u5df2\u590d\u6838\u8fd0\u52a8\u4f2a\u5f71', { exact: true })).toBeVisible();
-  expect((await (await page.request.get(`/api/projects/${id}`)).json()).revision).toBe(revision);
+  expect((await (await localApi.get(`/api/projects/${id}`)).json()).revision).toBe(revision);
   await page.reload();
   await page.getByRole('button', { name: 'Inspect raw recordings', exact: true }).click();
   await panel.getByText('Channel settings · 1 selected', { exact: true }).click();

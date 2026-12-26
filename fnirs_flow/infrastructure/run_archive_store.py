@@ -58,6 +58,7 @@ def extract_run_archive(directory: Path, project_id: str, digest: str, target: P
                 output.write(chunk)
         if sha256_file(pinned) != digest:
             raise ProjectBundleError("Run archive SHA-256 does not match its project reference")
-        manifest = manager._extract_verified_to(pinned, project_id, target)
-        if manifest.get("reason") != "run_archive":
+        # Check the pinned file's role before extraction can replace existing data.
+        if manager.read_manifest(pinned).get("reason") != "run_archive":
             raise ProjectBundleError("The referenced file is not a run archive bundle")
+        manager._extract_verified_to(pinned, project_id, target)

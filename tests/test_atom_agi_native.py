@@ -11,6 +11,7 @@ from scipy import signal
 from fnirs_flow.adapters.mne_nirs_adapter import MneNirsAdapter
 from fnirs_flow.execution.operations import OperationContext, create_default_registry
 from fnirs_flow.execution.orchestrator_impl import ExecutionService
+from tests.data_paths import DATA_ROOT
 
 pytestmark = pytest.mark.full
 
@@ -56,7 +57,7 @@ def _run(registry, operation, raw=None, adapter=None, **config):
 
 def _recording():
     path = (
-        Path(__file__).resolve().parents[1]
+        DATA_ROOT
         / "Sample/BIDS-NIRS-Tapping-master"
         / "sub-01/nirs/sub-01_task-tapping_nirs.snirf"
     )

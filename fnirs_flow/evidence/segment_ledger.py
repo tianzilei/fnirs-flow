@@ -102,6 +102,8 @@ def make_segment(
 def replay_locator(source_text: str, segment: DocumentSegment) -> str:
     """Recompute a locator and require both exact text and checksum equality."""
     normalized = normalize_source_text(source_text)
+    if segment.locator.char_end > len(normalized):
+        raise ValueError("locator_out_of_bounds")
     observed = normalized[segment.locator.char_start:segment.locator.char_end]
     if hashlib.sha256(observed.encode()).hexdigest() != segment.normalized_text_sha256:
         raise ValueError("locator_text_hash_mismatch")

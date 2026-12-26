@@ -17,7 +17,9 @@ def apply_policy(
         return Tier.NOT_RECOMMENDED, DecisionStatus.EXCLUDED
     if execution_status is ExecutionStatus.BLOCKED:
         return None, DecisionStatus.NEEDS_INPUT
-    if source_mode in {SourceMode.EVIDENCE_DRIVEN, SourceMode.AUTOMATED_EVIDENCE} and not evidence_ready:
+    if method_fit.status == "needs_review" or (
+        source_mode in {SourceMode.EVIDENCE_DRIVEN, SourceMode.AUTOMATED_EVIDENCE} and not evidence_ready
+    ):
         return None, DecisionStatus.NEEDS_REVIEW
     if source_mode not in {SourceMode.EVIDENCE_DRIVEN, SourceMode.AUTOMATED_EVIDENCE}:
         return Tier.RECOMMENDED, DecisionStatus.ELIGIBLE

@@ -33,7 +33,7 @@ from fnirs_flow.ai.provider_config import (
     validate_provider_host,
 )
 from fnirs_flow.domain.ai_models import AIModelConfiguration
-from fnirs_flow.flow.operation_parameters import resolve_builtin_parameters
+from fnirs_flow.flow.operation_parameters import canonical_operation, resolve_builtin_parameters
 from fnirs_flow.registry.node_library import create_builtin_library
 from fnirs_flow.registry.node_templates import attach_common_parameter_options
 from fnirs_flow.validation.api import validate_flow
@@ -367,15 +367,16 @@ def generate_openai_compatible_flow(
     library = create_builtin_library()
     attach_common_parameter_options(library.all())
     fields = {}
-    if data_format != "vendor_processed_hb":
+    if data_format.casefold() != "vendor_processed_hb":
         for node in flow["flow_atoms"]:
-            if node["category"] in {"acquisition", "data_import"}:
+            if node["category"] in {"acquisition", "data_import", "data"}:
                 continue
             template = library.get(node["template_id"])
             if template:
                 values = node["config"]
-                if node["operation"] == "filtering":
-                    values = {key: value for key, value in values.items() if key not in FILTER_CUTOFFS}
+                if canonical_operation(node["operation"]) == "filtering":
+                    restricted = FILTER_CUTOFFS | {"freqs", "notch_widths"}
+                    values = {key: value for key, value in values.items() if key not in restricted}
                 if editable := parameter_context(template, values):
                     fields[node["id"]] = editable
     context = {
@@ -390,7 +391,8 @@ def generate_openai_compatible_flow(
         {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
     ]
     deadline = monotonic() + 120
-    for attempt in range(2):
+    repairing = False
+    while True:
         remaining = deadline - monotonic()
         if remaining < 1:
             raise AIProviderError("The AI draft provider deadline expired.")
@@ -398,7 +400,7 @@ def generate_openai_compatible_flow(
             endpoint=provider.endpoint, api_key=provider.api_key.get_secret_value(),
             timeout=min(options.timeout_seconds, int(remaining)), payload={
                 "model": model, "messages": messages,
-                "temperature": options.temperature if attempt == 0 else 0,
+                "temperature": 0 if repairing else options.temperature,
                 "max_tokens": options.max_tokens,
             },
         )
@@ -407,8 +409,9 @@ def generate_openai_compatible_flow(
             _flow_overrides(flow, fields, suggestion)
             break
         except ValueError as exc:
-            if attempt:
+            if repairing:
                 raise AIProviderError(f"The model could not produce a valid Flow suggestion. {exc}") from exc
+            repairing = True
             messages = [*messages, {"role": "user", "content": f"Repair your response: {exc}"}]
 
     report = validate_flow(flow)

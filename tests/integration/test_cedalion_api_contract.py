@@ -66,6 +66,20 @@ def test_data_contract_reads_recording_coordinates(recording):
     assert CedalionDataContract.get_sampling_frequency(recording) == pytest.approx(10)
 
 
+def test_unit_ppf_retains_measured_distance(recording):
+    steps.intensity_to_od(recording)
+    reference = steps.od_to_concentration(recording, [2, 4], output_key="control")["control"]
+    actual = steps.od_to_concentration(recording, {"850": 2, "760": 1})["conc"]
+    xr.testing.assert_allclose(actual, reference * 2)
+    assert actual.attrs["fnirs_flow_dpf"] == [1, 2]
+
+
+@pytest.mark.parametrize("ppf", [True, [1], [0, 1], np.nan, [1, np.inf], {760: 3}])
+def test_invalid_factors(recording, ppf):
+    with pytest.raises(RuntimeError, match="ppf"):
+        steps.od_to_concentration(steps.intensity_to_od(recording), ppf=ppf)
+
+
 def test_invalid_nonpositive_policy_fails_for_positive_data(recording):
     with pytest.raises(RuntimeError, match="nonpositive_policy"):
         steps.intensity_to_od(recording, nonpositive_policy="ignore")
@@ -109,6 +123,8 @@ def test_glm_design_and_fit_use_current_argument_order(recording):
     expected = hrf_regressors(ts, stim, basis) & drift_regressors(ts, 1)
     actual = steps.create_glm_design_matrix(stim, basis, 1, timeseries=ts)
     xr.testing.assert_identical(actual.common, expected.common)
+    without_drift = steps.create_glm_design_matrix(stim, basis, None, timeseries=ts)
+    xr.testing.assert_identical(without_drift.common, hrf_regressors(ts, stim, basis).common)
     fitted = steps.fit_glm(actual, ts, max_jobs=1)
     direct = fit(ts, expected, noise_model="ols", max_jobs=1)
     for result, reference in zip(fitted.values.flat, direct.values.flat, strict=True):
@@ -127,8 +143,12 @@ def test_spoc_matches_the_upstream_estimator():
     ts = cdc.build_timeseries(rng.normal(size=(2, 1000)), ["channel", "time"],
                               np.arange(1000) / 10, ["C1", "C2"], "V", "s")
     target = xr.DataArray(rng.normal(size=10), dims="time", coords={"time": np.arange(10) * 10})
-    expected = SPoC(n_comp=1).fit(ts.pint.dequantify(), target)
-    np.testing.assert_allclose(steps.spoc_decomposition(ts, target, n_components=1), expected)
+    expected = SPoC(n_comp=None).fit(ts.pint.dequantify(), target)
+    for count in (1, 2):
+        actual = steps.spoc_decomposition(ts, target, n_components=count)
+        assert actual.shape == (count,)
+        np.testing.assert_allclose(actual, expected[:count])
+        np.testing.assert_allclose(steps.spoc_decomposition(ts, target * 1e-240, n_components=count), actual)
 
 
 def test_artifact_wrapper_uses_explicit_event_timing(recording):
@@ -188,3 +208,47 @@ def test_manual_photogrammetry_accepts_digitized_points_and_rejects_unlabelled_m
     source.write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n")
     with pytest.raises(RuntimeError, match="digitized points"):
         adapter.photogrammetry_coregistration(source, head, method="fiducial_manual")
+
+
+@pytest.mark.parametrize("mode", ["wavelength", "distance"])
+def test_invalid_source_geometry(recording, monkeypatch, mode):
+    rec = recording
+    steps.intensity_to_od(rec)
+    if mode == "wavelength":
+        rec.set_timeseries("invalid", rec["od"].assign_coords(wavelength=("wavelength", [760.0, 760.0])))
+    else:
+        original = cedalion.nirs.cw.channel_distances
+        monkeypatch.setattr(cedalion.nirs.cw, "channel_distances", lambda *a, **kw: original(*a, **kw) * 0)
+    with pytest.raises(
+        RuntimeError, match="distinct positive wavelengths" if mode == "wavelength" else "source-detector distances"
+    ):
+        steps.od_to_concentration(rec, [6.0, 6.0], od_key="invalid" if mode == "wavelength" else "od")
+
+
+@pytest.mark.parametrize("method,n", [("ARC_EBM", 6), ("ARC_ERBM", 4)])
+def test_transposed_numpy_arrays(monkeypatch, method, n):
+    from importlib import import_module
+
+    module = import_module("cedalion.sigdecomp.multimodal." + method.lower())
+    reference = np.arange(n, dtype=float).reshape(1, -1)
+
+    def check(data, ref):
+        assert data.shape == (2, 6)
+        np.testing.assert_array_equal(ref, reference.T)
+        return np.eye(2)
+
+    monkeypatch.setattr(module, method.lower(), check)
+    signal = np.vstack([np.arange(6.0), np.arange(6.0) ** 2])
+    result = steps.multimodal_decomposition(signal, reference, method)
+    np.testing.assert_array_equal(result, np.eye(2))
+
+
+def test_nonpositive_samples_are_masked_and_counted(recording):
+    amplitude = recording.get_timeseries("amp").copy(deep=True)
+    amplitude.data.magnitude[0, 0, :2] = 0
+    recording.set_timeseries("masked_amp", amplitude)
+    steps.intensity_to_od(recording, amplitude_key="masked_amp", nonpositive_policy="nan")
+    density = recording.get_timeseries("od")
+    assert density.attrs["fnirs_flow_nonpositive_count"] == 2
+    assert np.isnan(density.data[0, 0, :2]).all()
+    assert np.isfinite(density.data[0, 0, 2:]).all()

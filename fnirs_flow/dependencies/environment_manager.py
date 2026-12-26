@@ -17,9 +17,8 @@ Implements §8.1 of the design document:
 
 from __future__ import annotations
 
-import json
 import logging
-import os
+import math
 import platform
 import shutil
 import sys
@@ -28,10 +27,11 @@ import time
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from pydantic import BaseModel, Field
 
+from fnirs_flow.infrastructure.concurrency import try_open_file_lock
 from fnirs_flow.infrastructure.filesystem import remove_macos_metadata_paths
 
 logger = logging.getLogger(__name__)
@@ -40,7 +40,7 @@ logger = logging.getLogger(__name__)
 def _validated_component(value: str, *, label: str) -> str:
     """Reject path components that could escape the environment cache root."""
     text = str(value)
-    if not text or text in {".", ".."} or "/" in text or "\\" in text or Path(text).is_absolute():
+    if not text or text.startswith(".") or "/" in text or "\\" in text or ":" in text:
         raise ValueError(f"invalid {label}: {text!r}")
     return text
 
@@ -80,58 +80,32 @@ class EnvironmentLock:
 
     def __init__(self, lock_path: Path) -> None:
         self._lock_path = lock_path
-        self._lock_fd: int | None = None
+        self._lease: BinaryIO | None = None
 
     def acquire(self, timeout: float = 300.0) -> bool:
-        """Acquire the lock with timeout.
-
-        Returns True if lock acquired, False if timeout.
-        """
-        start = time.time()
-        while time.time() - start < timeout:
-            try:
-                # Atomic lock creation
-                fd = os.open(
-                    str(self._lock_path),
-                    os.O_CREAT | os.O_EXCL | os.O_WRONLY,
-                    0o644,
-                )
-                os.write(fd, f"{os.getpid()}\n".encode())
-                self._lock_fd = fd
+        """Attempt immediately, then retry until the monotonic deadline."""
+        if self._lease is not None:
+            return False
+        deadline = time.monotonic() + timeout
+        while True:
+            self._lease = try_open_file_lock(self._lock_path)
+            if self._lease is not None:
                 return True
-            except FileExistsError:
-                # Lock exists, check if stale
-                if self._is_stale():
-                    try:
-                        self._lock_path.unlink()
-                    except FileNotFoundError:
-                        pass
-                time.sleep(0.1)
-        return False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(0.1, remaining))
 
     def release(self) -> None:
-        """Release the lock."""
-        if self._lock_fd is not None:
-            try:
-                os.close(self._lock_fd)
-            except OSError:
-                pass
-            self._lock_fd = None
-        try:
-            self._lock_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-
-    def _is_stale(self, stale_timeout: float = 600.0) -> bool:
-        """Check if lock is stale (older than timeout)."""
-        try:
-            mtime = self._lock_path.stat().st_mtime
-            return (time.time() - mtime) > stale_timeout
-        except FileNotFoundError:
-            return True
+        # Keep the lock file in place. Unlinking it would let the next owner
+        # lock an unrelated inode while a previous lease is still active.
+        if self._lease is not None:
+            self._lease.close()
+            self._lease = None
 
     def __enter__(self) -> EnvironmentLock:
-        self.acquire()
+        if not self.acquire():
+            raise TimeoutError(f"Environment lock busy: {self._lock_path}")
         return self
 
     def __exit__(self, *args: Any) -> None:
@@ -165,17 +139,36 @@ class EnvironmentManager:
 
     def _load_environments(self) -> None:
         """Load existing environment info from disk."""
-        for env_dir in self._cache_root.iterdir():
-            if not env_dir.is_dir():
-                continue
-            info_path = env_dir / "environment_info.json"
-            if info_path.exists():
+        for base, expected in (
+            (self._cache_root / ".quarantine", EnvironmentStatus.QUARANTINED),
+            (self._cache_root, EnvironmentStatus.READY),
+        ):
+            for info_path in base.glob("*/*/environment_info.json"):
+                folder = info_path.parent
+                if folder.name.startswith(".") or folder.parent.name.startswith(".") or info_path.is_symlink():
+                    continue
                 try:
-                    data = json.loads(info_path.read_text(encoding="utf-8"))
-                    info = EnvironmentInfo.model_validate(data)
-                    self._environments[info.environment_id] = info
-                except (json.JSONDecodeError, ValueError) as e:
+                    self._check_path(folder)
+                    info = EnvironmentInfo.model_validate_json(info_path.read_bytes())
+                    identity = self._compute_environment_id(folder.parent.name, folder.name)
+                    if (info.environment_id != identity or info.status != expected or
+                            (info.profile_id, info.environment_revision) != (folder.parent.name, folder.name)):
+                        raise ValueError("Environment identity or state does not match its location")
+                    info.path = str(folder)
+                    self._environments[identity] = info
+                except (OSError, ValueError) as e:
                     logger.warning("Failed to load environment info from %s: %s", info_path, e)
+
+    def _check_path(self, path: Path) -> None:
+        root = self._cache_root
+        if any((root / part).is_symlink() for part in (path.relative_to(root), *path.relative_to(root).parents)):
+            raise ValueError(f"environment path escapes cache root: {path}")
+
+    def staging_path(self, profile_id: str, environment_revision: str) -> Path:
+        path = self.get_environment_path(profile_id, environment_revision)
+        staging = path.with_name(f".staging-{environment_revision}")
+        self._check_path(staging)
+        return staging
 
     def _compute_environment_id(self, profile_id: str, environment_revision: str) -> str:
         """Compute unique environment ID."""
@@ -199,7 +192,8 @@ class EnvironmentManager:
         """Check if an environment exists and is ready."""
         env_id = self._compute_environment_id(profile_id, environment_revision)
         info = self._environments.get(env_id)
-        return info is not None and info.status == EnvironmentStatus.READY
+        return (info is not None and info.status == EnvironmentStatus.READY
+                and (Path(info.path) / "environment_info.json").is_file())
 
     def get_environment(self, profile_id: str, environment_revision: str) -> EnvironmentInfo | None:
         """Get environment info."""
@@ -227,8 +221,10 @@ class EnvironmentManager:
         env_path = self.get_environment_path(profile_id, environment_revision)
 
         # Create staging directory (not yet published)
-        staging_path = env_path.parent / f".staging-{environment_revision}"
-        staging_path.mkdir(parents=True, exist_ok=True)
+        staging_path = self.staging_path(profile_id, environment_revision)
+        if env_path.exists() or env_path.is_symlink():
+            raise FileExistsError(env_path)
+        staging_path.mkdir(parents=True, exist_ok=False)
 
         info = EnvironmentInfo(
             environment_id=env_id,
@@ -255,26 +251,21 @@ class EnvironmentManager:
         """
         env_id = self._compute_environment_id(profile_id, environment_revision)
         env_path = self.get_environment_path(profile_id, environment_revision)
-        staging_path = env_path.parent / f".staging-{environment_revision}"
-
-        if not staging_path.exists():
-            logger.error("Staging directory not found: %s", staging_path)
+        staging_path = self.staging_path(profile_id, environment_revision)
+        info = self._environments.get(env_id)
+        if (info is None or info.status != EnvironmentStatus.CREATING
+                or not staging_path.is_dir() or env_path.exists()):
+            logger.error("No publishable staging directory: %s", staging_path)
             return False
-
-        # Atomic rename
         try:
-            # Ensure parent exists
-            env_path.parent.mkdir(parents=True, exist_ok=True)
+            # Finalize the receipt before the directory becomes visible.
+            ready = info.model_copy(update={"status": EnvironmentStatus.READY,
+                                           "published_at": datetime.now(timezone.utc).isoformat()})
+            info_path = staging_path / "environment_info.json"
+            self._check_path(info_path)
+            info_path.write_text(ready.model_dump_json(indent=2), encoding="utf-8")
             staging_path.rename(env_path)
-
-            # Update status
-            info = self._environments.get(env_id)
-            if info:
-                info.status = EnvironmentStatus.READY
-                info.published_at = datetime.now(timezone.utc).isoformat()
-                info_path = env_path / "environment_info.json"
-                info_path.write_text(info.model_dump_json(indent=2), encoding="utf-8")
-
+            self._environments[env_id] = ready
             logger.info("Published environment: %s", env_path)
             return True
         except OSError as e:
@@ -288,8 +279,10 @@ class EnvironmentManager:
         """
         env_id = self._compute_environment_id(profile_id, environment_revision)
         env_path = self.get_environment_path(profile_id, environment_revision)
-        staging_path = env_path.parent / f".staging-{environment_revision}"
+        staging_path = self.staging_path(profile_id, environment_revision)
         quarantine_path = self.get_quarantine_path(profile_id, environment_revision)
+        self._check_path(quarantine_path)
+        self._check_path(env_path)
 
         # Move staging or env to quarantine
         source = staging_path if staging_path.exists() else env_path
@@ -304,6 +297,7 @@ class EnvironmentManager:
             info = self._environments.get(env_id)
             if info:
                 info.status = EnvironmentStatus.QUARANTINED
+                info.path = str(quarantine_path)
                 info.error = error
                 info_path = quarantine_path / "environment_info.json"
                 info_path.write_text(info.model_dump_json(indent=2), encoding="utf-8")
@@ -323,13 +317,12 @@ class EnvironmentManager:
         env_path = self.get_environment_path(profile_id, environment_revision)
         quarantine_path = self.get_quarantine_path(profile_id, environment_revision)
 
-        cache_root = self._cache_root.resolve()
-        for path in (env_path, quarantine_path):
-            if not path.resolve().is_relative_to(cache_root):
-                raise ValueError(f"environment path escapes cache root: {path}")
+        paths = (env_path, quarantine_path, self.staging_path(profile_id, environment_revision))
+        for path in paths:
+            self._check_path(path)
 
         removed = False
-        for path in [env_path, quarantine_path]:
+        for path in paths:
             if path.exists():
                 try:
                     remove_macos_metadata_paths(path)
@@ -351,38 +344,37 @@ class EnvironmentManager:
 
     def cleanup_stale(self, max_age_hours: float = 24.0) -> int:
         """Clean up stale staging and quarantine directories."""
+        if not math.isfinite(max_age_hours) or max_age_hours < 0:
+            raise ValueError("Maximum cache age must be finite and nonnegative")
         cleaned = 0
-        cutoff = time.time() - (max_age_hours * 3600)
-
-        # Clean staging directories
-        for profile_dir in self._cache_root.iterdir():
-            if not profile_dir.is_dir():
-                continue
-            for item in profile_dir.iterdir():
-                if item.name.startswith(".staging-"):
-                    if item.stat().st_mtime < cutoff:
-                        try:
-                            shutil.rmtree(item)
-                            cleaned += 1
-                            logger.info("Cleaned stale staging: %s", item)
-                        except OSError as e:
-                            logger.warning("Failed to clean %s: %s", item, e)
-
-        # Clean quarantine
-        quarantine_root = self._cache_root / ".quarantine"
-        if quarantine_root.exists():
-            for profile_dir in quarantine_root.iterdir():
-                if not profile_dir.is_dir():
+        cutoff = time.time() - max_age_hours * 3600
+        for base, pattern, status in (
+            (self._cache_root, "*/.staging-*", EnvironmentStatus.CREATING),
+            (self._cache_root / ".quarantine", "*/*", EnvironmentStatus.QUARANTINED),
+        ):
+            for item in base.glob(pattern):
+                if not item.is_dir() or item.parent.name.startswith("."):
                     continue
-                for item in profile_dir.iterdir():
-                    if item.stat().st_mtime < cutoff:
-                        try:
-                            shutil.rmtree(item)
-                            cleaned += 1
-                            logger.info("Cleaned stale quarantine: %s", item)
-                        except OSError as e:
-                            logger.warning("Failed to clean %s: %s", item, e)
-
+                profile = item.parent.name
+                revision = item.name.removeprefix(".staging-")
+                try:
+                    self._check_path(item)
+                    lock = self.get_lock(profile, revision)
+                    if not lock.acquire(timeout=0):
+                        continue
+                    try:
+                        if item.stat().st_mtime >= cutoff:
+                            continue
+                        shutil.rmtree(item)
+                        cleaned += 1
+                        identity = self._compute_environment_id(profile, revision)
+                        info = self._environments.get(identity)
+                        if info and info.status == status:
+                            del self._environments[identity]
+                    finally:
+                        lock.release()
+                except (OSError, ValueError) as e:
+                    logger.warning("Failed to clean %s: %s", item, e)
         return cleaned
 
     def get_lock(self, profile_id: str, environment_revision: str) -> EnvironmentLock:
@@ -390,9 +382,9 @@ class EnvironmentManager:
         profile = _validated_component(profile_id, label="profile_id")
         revision = _validated_component(environment_revision, label="environment_revision")
         lock_dir = self._cache_root / ".locks"
-        lock_dir.mkdir(parents=True, exist_ok=True)
-        lock_name = f"{profile}-{revision}.lock"
-        return EnvironmentLock(lock_dir / lock_name)
+        path = lock_dir / f"{len(profile)}-{profile}-{revision}.lock"
+        self._check_path(path)
+        return EnvironmentLock(path)
 
     def environment_revision_name(
         self,

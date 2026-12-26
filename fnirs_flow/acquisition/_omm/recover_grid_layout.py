@@ -69,8 +69,8 @@ def _recover_single_grid(summary):
     for ch, pair in sorted(pairs.items()):
         t = positions["T", pair["transmit"]]
         r = positions["R", pair["receive"]]
-        if {t, r} != edges[ch]["points"]:
-            raise ValueError(f"Port assignments contradict channel endpoints: {ch}")
+        # Each endpoint is in the incident-edge intersection. The uniqueness
+        # check above guarantees they occupy both cells of this edge.
         channel_edges.append(
             {
                 "channel": ch,

@@ -4,12 +4,19 @@ from pathlib import Path
 import pytest
 
 from fnirs_flow.compiler.compiler import compile_flow
+from fnirs_flow.execution.processed_hb_preflight import check_frozen_preset
 from fnirs_flow.flow.schemas import validate_flow_dict
 from fnirs_flow.validation.api import validate_flow
 
 
 def _example():
     return json.loads((Path(__file__).parents[1] / "configs/vendor_processed_hb_flow.json").read_text())
+
+
+@pytest.mark.parametrize("limit", [float("nan"), float("inf"), -float("inf")])
+def test_nonfinite_limits_cannot_disable_confirmatory_checks(limit):
+    with pytest.raises(ValueError, match=r"design_gates\.condition_number_max"):
+        check_frozen_preset({"design_gates": {"condition_number_max": limit}})
 
 
 def test_processed_hb_core_compiles_without_optional_extensions(tmp_path):

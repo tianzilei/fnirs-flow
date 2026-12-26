@@ -58,7 +58,9 @@ def _normalize_legacy_mne_solver(item: dict[str, Any]) -> None:
 def execution_atoms(payload: dict[str, Any]) -> list[dict[str, Any]]:
     """Return canonical atoms from current or legacy DAG JSON."""
     atoms = normalize_execution_dag_payload(payload).get("atoms", [])
-    return [atom for atom in atoms if isinstance(atom, dict)] if isinstance(atoms, list) else []
+    if not isinstance(atoms, list) or any(not isinstance(atom, dict) for atom in atoms):
+        raise ValueError("Expected a list of execution atom objects.")
+    return atoms
 
 
 def assert_atom_security(payload: dict[str, Any]) -> None:

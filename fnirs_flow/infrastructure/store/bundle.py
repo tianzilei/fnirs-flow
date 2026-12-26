@@ -164,9 +164,10 @@ class ProjectBundleMixin(StoreAccess):
             self.extract_retained_project(project_id, revision, tx.staging_dir)
             # Reload in-memory metadata from the extracted version
             meta_path = tx.staging_dir / "project.json"
-            if meta_path.exists():
-                self._projects[project_id] = json.loads(meta_path.read_text(encoding="utf-8"))
-                self._projects[project_id]["flow_version"] = uuid.uuid4().hex
+            if not meta_path.is_file():
+                raise ProjectBundleError("Retained revision is missing project.json")
+            self._projects[project_id] = json.loads(meta_path.read_text(encoding="utf-8"))
+            self._projects[project_id]["flow_version"] = uuid.uuid4().hex
             tx.commit()
 
         return self.get(project_id)

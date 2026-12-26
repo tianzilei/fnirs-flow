@@ -352,7 +352,10 @@ def nirs_spm_spatial_registration_projection(context):
         if not isfinite(limit) or limit <= 0:
             raise ValueError("MAX_REGISTRATION_RMS_MM: provide a positive finite fit threshold")
         rms = registration.get("reference_fit_rms_mm") or [registration.get("horn_fit", {}).get("rms_mm")]
-        if rms == [None] or max(rms) > limit:
+        from numbers import Real
+
+        if any(not isinstance(value, Real) or isinstance(value, bool) or not isfinite(value)
+               or not 0 <= value <= limit for value in rms):
             raise ValueError("REGISTRATION_FIT_OUTSIDE_TOLERANCE")
     result = {"projected_mni_channels": registration}
     atlases = p.get("atlases", [])

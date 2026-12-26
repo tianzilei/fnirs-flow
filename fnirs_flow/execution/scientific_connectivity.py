@@ -13,9 +13,16 @@ from fnirs_flow.execution.scientific_inference import positive_count
 def varying_signals(data: np.ndarray, *, minimum_channels: int = 2) -> np.ndarray:
     if not np.isrealobj(data) or data.ndim != 2 or data.shape[0] < minimum_channels or data.shape[1] < 3:
         raise ValueError("Provide a real channels-by-time matrix with at least three observations.")
-    if not np.isfinite(data).all() or np.any(np.ptp(data, axis=1) == 0):
+    if not np.isfinite(data).all() or np.any(np.all(data == data[:, :1], axis=1)):
         raise ValueError("Connectivity is undefined for constant or nonfinite signals.")
     return data
+
+
+def scaled_signals(data: np.ndarray) -> np.ndarray:
+    """Change units independently only for scale-invariant signal measures."""
+    x = varying_signals(data).astype(float, copy=False)
+    exponents = np.frexp(np.max(np.abs(x), axis=1, keepdims=True))[1]
+    return np.asarray(np.ldexp(x, -exponents))
 
 
 def sampling_rate(raw: Any, value: Any) -> float:
@@ -30,15 +37,15 @@ def sampling_rate(raw: Any, value: Any) -> float:
 
 def frequency_band(low: Any, high: Any, fs: float) -> tuple[float, float]:
     lo, hi = float(low), float(high)
-    if not 0 < lo < hi < fs / 2:
+    if not np.isfinite(fs) or not 0 < lo < hi < fs / 2:
         raise ValueError("The frequency band must be positive, ordered and below Nyquist.")
     return lo, hi
 
 
 def fisher_z(data: np.ndarray, *, clip: float | None = None, exclude_diagonal: bool = False) -> np.ndarray:
-    if not data.size or not np.isfinite(data).all() or (np.abs(data) > 1).any():
+    if not data.size or not np.isrealobj(data) or not np.isfinite(data).all() or (data < -1).any() or (data > 1).any():
         raise ValueError("Fisher z requires finite correlations in [-1, 1].")
-    values = data.copy()
+    values = data.astype(float, copy=True)
     if exclude_diagonal:
         if values.ndim != 2 or values.shape[0] != values.shape[1]:
             raise ValueError("Diagonal exclusion requires a square correlation matrix.")
@@ -55,7 +62,7 @@ def fisher_z(data: np.ndarray, *, clip: float | None = None, exclude_diagonal: b
 def phase_locking(
     data: np.ndarray, *, fs: float | None, band: tuple[float, float] | None, prefiltered: bool,
 ) -> np.ndarray:
-    data = varying_signals(data)
+    data = scaled_signals(data)
     if band is not None:
         if fs is None:
             raise ValueError("Filtering for PLV requires sampling rate in Hz.")
@@ -74,8 +81,10 @@ def phase_locking(
 
 
 def magnitude_squared_coherence(data: np.ndarray, *, fs: float, nperseg: Any, noverlap: Any) -> dict[str, Any]:
-    if data.shape[0] != 2:
+    if data.ndim != 2 or data.shape[0] != 2:
         raise ValueError("Select exactly two signals for pairwise coherence.")
+    fs = sampling_rate(None, fs)
+    data = scaled_signals(data)
     n = positive_count(nperseg, name="nperseg", minimum=4)
     overlap = n // 2 if noverlap is None else positive_count(noverlap, name="noverlap", minimum=0)
     if overlap >= n or data.shape[-1] < 2 * n - overlap:
@@ -84,11 +93,11 @@ def magnitude_squared_coherence(data: np.ndarray, *, fs: float, nperseg: Any, no
     freq, power_x = signal.welch(data[0], **options)
     _, power_y = signal.welch(data[1], **options)
     _, cross = signal.csd(data[0], data[1], **options)
-    denominator = power_x * power_y
+    denominator = np.sqrt(power_x) * np.sqrt(power_y)
     coherence = np.full(freq.shape, np.nan)
-    np.divide(np.abs(cross) ** 2, denominator, where=denominator > 0, out=coherence)
+    np.divide(np.abs(cross), denominator, where=denominator > 0, out=coherence)
     return {
-        "coherence": (freq, np.clip(coherence, 0, 1)), "defined_bins": (denominator > 0),
+        "coherence": (freq, np.clip(coherence, 0, 1) ** 2), "defined_bins": (denominator > 0),
         "sfreq_hz": fs, "nperseg": n, "noverlap": overlap,
     }
 

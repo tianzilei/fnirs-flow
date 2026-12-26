@@ -160,12 +160,19 @@ export function AIDraftReviewPanel({
   const applyTriggerRef = useRef<HTMLButtonElement>(null);
   const discardTriggerRef = useRef<HTMLButtonElement>(null);
   const confirmationsHeadingRef = useRef<HTMLHeadingElement>(null);
+  const restoreTrigger = useRef<HTMLButtonElement | null>(null);
   const closeConfirmation = useCallback(() => {
-    const trigger = confirmAction === 'apply' ? applyTriggerRef.current : discardTriggerRef.current;
+    restoreTrigger.current = confirmAction === 'apply' ? applyTriggerRef.current : discardTriggerRef.current;
     setConfirmAction(null);
-    requestAnimationFrame(() => trigger?.focus());
   }, [confirmAction]);
   const confirmationRef = useModalDialog(confirmAction !== null, closeConfirmation);
+  useEffect(() => {
+    // A failed write can close the dialog while the trigger is still disabled.
+    // Wait for React to commit both updates and release the modal focus trap.
+    if (working || confirmAction !== null) return;
+    restoreTrigger.current?.focus();
+    restoreTrigger.current = null;
+  }, [working, confirmAction]);
 
   useEffect(() => {
     let active = true;

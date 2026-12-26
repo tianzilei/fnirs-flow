@@ -40,7 +40,9 @@ def _discover_mne_dataset(entry: DatasetEntry, outdir: Path) -> DataManifest:
 
     if local_root.exists():
         # Find SNIRF files
-        snirf_files = [path for path in local_root.rglob("*.snirf") if is_visible_data_file(path, root=local_root)]
+        snirf_files = sorted(
+            path for path in local_root.rglob("*.snirf") if is_visible_data_file(path, root=local_root)
+        )
         for f in snirf_files:
             rel_path = str(f.relative_to(local_root))
             files.append(
@@ -53,26 +55,16 @@ def _discover_mne_dataset(entry: DatasetEntry, outdir: Path) -> DataManifest:
                 )
             )
 
-        # Parse subject/session/run from filenames
-        # Typical pattern: sub-XX_task-XX_run-XX.snirf
-        for f in snirf_files:
-            name = f.stem
-            parts = {}
-            for part in name.split("_"):
-                if part.startswith("sub-"):
-                    parts["subject"] = part[4:]
-                elif part.startswith("ses-"):
-                    parts["session"] = part[4:]
-                elif part.startswith("run-"):
-                    parts["run"] = part[4:]
+            entities = _parse_bids_entities(f, local_root)
             subject_runs.append(
                 SubjectSessionRun(
-                    subject=parts.get("subject", ""),
-                    session=parts.get("session", ""),
-                    run=parts.get("run", ""),
-                    path=str(f.relative_to(local_root)),
-                    uri=str(create_external_data_uri(entry.dataset_id, str(f.relative_to(local_root)))),
-                    relative_path=str(f.relative_to(local_root)),
+                    subject=entities.get("sub", ""),
+                    session=entities.get("ses", ""),
+                    run=entities.get("run", ""),
+                    task=entities.get("task", ""),
+                    path=rel_path,
+                    uri=files[-1].uri,
+                    relative_path=rel_path,
                 )
             )
 
@@ -100,19 +92,21 @@ def _find_workspace_root() -> Path:
     return Path(__file__).resolve().parents[2]
 
 
-def _parse_bids_entities(path: Path) -> dict[str, str]:
-    """Parse filename entities used to match recordings and sidecars."""
+def _parse_bids_entities(path: Path, root: Path) -> dict[str, str]:
+    """Bind inherited identities only within this dataset."""
     entities: dict[str, str] = {}
     for part in path.stem.split("_"):
         if "-" not in part:
             continue
         key, value = part.split("-", 1)
+        if key in entities and key in {"sub", "ses", "task", "run"}:
+            raise ValueError(f"Duplicate BIDS entity {key} in {path.name}")
         entities[key] = value
-    if "sub" not in entities:
-        for parent in path.parents:
-            if parent.name.startswith("sub-"):
-                entities["sub"] = parent.name[4:]
-                break
+    for part in path.relative_to(root).parts[:-1]:
+        if part.startswith(("sub-", "ses-")):
+            key, value = part.split("-", 1)
+            if entities.setdefault(key, value) != value:
+                raise ValueError(f"Inconsistent BIDS {key} in {path.name}")
     return entities
 
 
@@ -123,7 +117,8 @@ def _find_bids_events(
     event_tables: dict[Path, list[tuple[Path, dict[str, str]]]],
 ) -> str:
     """Resolve the nearest applicable events table under BIDS inheritance."""
-    for directory in recording.parents:
+    for relative in recording.relative_to(root).parents:
+        directory = root / relative
         matches = [
             path.relative_to(root).as_posix()
             for path, candidate in event_tables.get(directory, ())
@@ -136,8 +131,6 @@ def _find_bids_events(
             )
         if matches:
             return matches[0]
-        if directory == root:
-            break
     return ""
 
 
@@ -182,7 +175,7 @@ def inspect_local_bids_nirs(
                 # Only task-labelled BIDS tables can be inherited. A plain
                 # <stem>_events.tsv belongs exclusively to its sibling.
                 if re.fullmatch(r"(?:[a-zA-Z0-9]+-[a-zA-Z0-9+]+_)+events", f.stem):
-                    candidate = _parse_bids_entities(f)
+                    candidate = _parse_bids_entities(f, local_root)
                     if "task" in candidate:
                         event_tables[f.parent].append((f, candidate))
             elif f.name.endswith("_channels.tsv"):
@@ -237,7 +230,7 @@ def inspect_local_bids_nirs(
             if roles[f] == "raw_nirx" and f.with_name(stem) in native_stems:
                 continue
             rel_path = str(f.relative_to(local_root))
-            entities = _parse_bids_entities(f)
+            entities = _parse_bids_entities(f, local_root)
             if roles[f] in NATIVE_ROLES.values():
                 # Match the exact sibling first. Never borrow events from another non-BIDS run.
                 sibling = f.with_name(f.stem + "_events.tsv")
@@ -387,6 +380,8 @@ def discover_dataset(
                 ]
             )
 
+    receipt = compiled_dir / "discovery_atom_artifacts.json"
+    receipt.unlink(missing_ok=True)
     dag_path = compiled_dir / "execution_dag.json"
     if dag_path.is_file():
         matching = [
@@ -399,7 +394,7 @@ def discover_dataset(
                 path.name: hashlib.sha256(path.read_bytes()).hexdigest()
                 for path in (manifest_path, run_table_path)
             }
-            (compiled_dir / "discovery_atom_artifacts.json").write_text(json.dumps([
+            receipt.write_text(json.dumps([
                 {"atom_id": node["atom_id"], "template_id": node["template_id"],
                  "template_definition_sha256": node["template_definition_sha256"], "artifacts": hashes}
                 for node in matching

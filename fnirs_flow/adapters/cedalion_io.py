@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from fnirs_flow.adapters.cedalion_steps import _timeseries, read_snirf
+from fnirs_flow.adapters.cedalion_steps import _time_summary, _timeseries, read_snirf
 
 logger = logging.getLogger(__name__)
 
@@ -115,12 +115,7 @@ class CedalionDataContract:
         try:
             timeseries = _timeseries(recording)
             if hasattr(timeseries, "time"):
-                # Calculate from time dimension
-                times = timeseries.time.values
-                if len(times) > 1:
-                    from cedalion.sigproc.frequency import sampling_rate
-
-                    return float(sampling_rate(timeseries).to("Hz").magnitude)
+                return _time_summary(timeseries.time)[2]
             return 0.0
         except (AttributeError, TypeError, ZeroDivisionError) as e:
             logger.debug("Could not extract sampling frequency: %s", e)

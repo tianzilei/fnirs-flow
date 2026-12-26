@@ -275,10 +275,9 @@ async def get_saved_flow_validation(project_id: str, response: Response) -> dict
 
 @router.post("/api/projects/{project_id}/validate", response_model=ValidationResult)
 async def validate_flow_endpoint(project_id: str) -> Any:
-    result = await run_in_threadpool(_service().validate, project_id)
-    if result is None:
+    if not _store().project_exists(project_id):
         raise HTTPException(status_code=404, detail="Project not found")
-    return result
+    return await run_in_threadpool(_service().validate, project_id)
 
 
 @router.post("/api/projects/{project_id}/compile", response_model=CompileResult)

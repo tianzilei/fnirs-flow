@@ -1,5 +1,117 @@
 # Changelog
 
+## [Unreleased]
+
+### Numerical correctness
+
+- Validate DCM covariance, region and wavelength inputs before inversion.
+  Check the ordering of optical sensitivity rows against the recording.
+- Preserve the acquisition clock and filter limits across signal processing.
+  Check channel alignment before CBSI and Cedalion quality masking, and report
+  both OMM zero reset codes.
+- Reject lossy conversions of random seeds, fold counts and permutation
+  settings. Check optimizer parameters at the precision used for training.
+  Require reproducible VAS seeds and integer resampling counts for exports.
+- Protect window metadata and verify input digests when locating processed
+  haemoglobin recordings. Use the packaged plan for export provenance.
+- Check the bytes read from project bundles and validate completed jobs on
+  recovery. Check the compiler's recorded Flow, plan and DAG hashes before
+  a run or export. Preserve quarantine notices and update hashes in the
+  same transaction as an approved trust decision. Report invalid manifests.
+
+- Check signal alignment before combining channel quality metrics. Preserve
+  small timing differences and contrast estimates across input scales, and
+  validate channel identities, nuisance designs and covariance projections.
+- Reject inconsistent acquisition clocks, wavelength metadata and probe
+  layouts. Retain the effective IIR frequency band for cardiac diagnostics.
+- Check Cedalion event channels before adding artifacts and use consistent
+  time units when reporting sample rates.
+- Verify every declared result file against its digest. Preserve participant
+  folders when rebinding inputs and require a digest for basename fallback.
+- Use PEP 440 version constraints for dependency plans. Keep staged installs
+  separate until the installed versions, module paths and package list have
+  been checked. Invalidate stale approvals when resolving a new plan.
+
+- Fail batch runs on missing recordings and unsupported preprocessing steps.
+  Forward motion settings and source–detector distances to the adapter and
+  record only completed operations in the run history.
+
+- Round weighted first-level contrast estimates after summation. Independently
+  check exported estimates and covariance at their own scale, and reject
+  duplicate rows, invalid dimensions and nonpositive variances.
+
+- Check exported pathlength factors, aliases and block windows in Homer3
+  and AnalyzIR. Reject partially parsed R numbers and ambiguous ranges.
+- Stabilize edge and spatial FC correlations across channel units. Check
+  subject covariance and repeated pixel maps before NIRS-SPM group fits.
+- Persist evidence review decisions and normalized admission flags.
+
+- Check frozen record identities, eligibility flags, tabular dimensions and
+  event coverage. Preserve channel identity through repeated Hb splits.
+- Bind window QC to retained sample times. Clip artifact durations at the
+  window end and use elapsed time for mask dilation on irregular clocks.
+  Preserve small HbT discrepancies and stabilize window statistics.
+- Use paired per-subject VAS differences and exclude missing history from
+  persistence evaluation. Reject inconsistent design and contrast settings.
+- Preserve continuous covariate differences in ComBat and stabilize
+  short-channel regression and residual correlations across signal units.
+- Match NIRS-SPM rounding for cortical projections. Validate coordinate units,
+  channel identities and finite vertices before projection.
+- Keep measured distances at a unit pathlength factor in Cedalion, return
+  exactly the requested number of SPoC scores, and align ARC reference axes.
+
+- Keep both haemoglobin components in range when the baseline subtraction
+  would overflow. Stabilize historical short-channel regression across units.
+- Check acquisition events before SNIRF export and use named trials without
+  requiring a separate numeric protocol code in either SNIRF or MNE.
+- Keep trial timing through filtering and reject fractional GLM sample
+  indices. Stabilize block standardization, contrast errors, short-channel
+  regression and channel QC over changes of measurement units. Preserve
+  the historical sequential regression coefficients for workflow replay.
+- Reject inconsistent OMM dimensions, ambiguous probe mappings, invalid
+  wavelengths and misaligned optical factors. Preserve fractional dark
+  corrections and check optical reconstruction inputs before solving.
+- Compute paired differences before averaging, retain ROI channel axes,
+  and stabilize connectivity, permutation, cluster and group statistics.
+- Align HbO and HbR features with joint sample QC. Validate artifact masks,
+  timestamps and target masks and keep regression preprocessing fold-local.
+- Treat numeric inclusion flags consistently across integer and decimal
+  CSV fields. Reject duplicate participant joins and invalid measurements.
+- Reject mismatched response lengths before weighting, invalid design time
+  axes, constant mixed-model responses and non-finite variance components.
+  Avoid intermediate overflow when restoring coefficients and computing
+  joint contrasts at extreme scales. Keep centered group predictors and
+  contrast standard errors stable across changes in measurement units.
+- Stabilize group and first-level regression, robust covariance, joint
+  contrasts and ridge predictions for mixed units and correlated regressors.
+  Exclude exact fits from variance-based inference.
+- Keep decimal event boundaries and the last sample of regular recordings.
+  Preserve small nonzero Hb signals and reject invalid solver settings.
+- Validate segmentation alignment, MCX grid geometry and voxel-volume
+  normalization of non-unit sensitivity matrices against saved fluence.
+- Check that ICA components reconstruct each channel at its original scale
+  before returning a mixing matrix.
+- Recompute affected analyses from their inputs, including derived group
+  summaries. Existing output files are unchanged.
+
+### Concurrent use
+
+- Wait for short registry writes and recheck conflicts under the lock.
+  Keep bundle cleanup inside the current project and wait for the requested
+  project before enabling workspace controls. Load template defaults before
+  requesting parameter suggestions.
+
+### Reproducibility
+
+- Match execution results to the selected recording, snapshot and data
+  binding. Reject inconsistent run counts and changed preview files.
+- Give current results priority over imported copies. Flag incomplete
+  previews for duplicate CSV columns, malformed rows or invalid JSON numbers.
+- Check task labels before approving a draft. Require a matching sample
+  rate for filter changes and preserve reviewed contrast directions.
+- Preserve available package versions when a metadata entry is damaged
+  and record the number of unreadable or incomplete entries.
+
 ## [1.3.4] - 2026-12-25
 
 ### Recordings and analysis

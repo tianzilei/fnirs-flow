@@ -97,6 +97,7 @@ from fnirs_flow.application.task_confirmation import (
 )
 from fnirs_flow.application.task_preview import TaskPreviewRead, TaskPreviewRequest, prepare_task_preview
 from fnirs_flow.execution.preview_timeline import TIMELINE_ARTIFACT, PreviewTimelinePage, read_preview_timeline
+from fnirs_flow.infrastructure.filesystem import sha256_file
 from fnirs_flow.infrastructure.project_bundle import ProjectBundleCapacityError
 from fnirs_flow.infrastructure.project_store import ProjectStore
 
@@ -821,8 +822,8 @@ def _guided_history(
         short_channel_completed = None
         if result is not None:
             completed = [run for run in result.runs if run.status == "completed"]
-            if len(completed) == result.successful:
-                record_ids = [run.run_id for run in completed]
+            record_ids = [run.run_id for run in completed]
+            if len(set(record_ids)) == len(completed) == result.successful:
                 if len(json.dumps(record_ids, ensure_ascii=True)) <= _HISTORY_RECORD_IDS_BYTES:
                     completed_records = record_ids
                 if design is not None and design.short_channel == "apply":
@@ -983,14 +984,17 @@ def _completed_preview_artifact(project_id: str, attempt_id: str, path: str) -> 
     job = jobs.get(project_id, attempt_id, preview=True)
     if job is None or not _approved_preview(job) or job.status != "completed" or job.result is None:
         raise HTTPException(status_code=404, detail="Completed preview not found.")
-    if not any(
-        artifact.relative_path == path for run in job.result.runs for artifact in run.artifacts
-    ):
+    checksums = {
+        artifact.checksum for run in job.result.runs for artifact in run.artifacts if artifact.relative_path == path
+    }
+    if not checksums:
         raise HTTPException(status_code=404, detail="Preview artifact not found.")
     root: Path = jobs.preview_output_dir(project_id, attempt_id).resolve()
     artifact_path = (root / path).resolve()
     if not artifact_path.is_relative_to(root) or not artifact_path.is_file():
         raise HTTPException(status_code=404, detail="Preview artifact not found.")
+    if checksums != {sha256_file(artifact_path)}:
+        raise HTTPException(status_code=409, detail="The preview artifact does not match the completed run.")
     return artifact_path
 
 

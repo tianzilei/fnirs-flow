@@ -17,6 +17,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from packaging.specifiers import InvalidSpecifier, SpecifierSet
+from packaging.version import InvalidVersion, Version
+
 from fnirs_flow.adapters.backend_compatibility import backend_conflict
 from fnirs_flow.adapters.backend_worker_profiles import worker_profiles
 from fnirs_flow.dependencies.models import (
@@ -29,6 +32,7 @@ from fnirs_flow.dependencies.models import (
     RequirementStatus,
     ResolvedRequirement,
 )
+from fnirs_flow.dependencies.module_probe import module_exists
 from fnirs_flow.execution.dag_payload import execution_atoms
 from fnirs_flow.registry.dependency_profiles import (
     DependencyProfileRegistry,
@@ -75,7 +79,8 @@ class DependencyResolver:
 
         # Collect atoms and their dependency requirements
         atoms_list = execution_atoms(dag)
-        requirements_by_profile: dict[str, list[PackageRequirement]] = {}
+        selected_profiles: dict[str, DependencyProfile] = {}
+        resolution_errors: list[str] = []
         affected_atoms: dict[str, list[str]] = {}  # profile_id -> [atom_ids]
         backend_ids: set[str] = set()
 
@@ -96,31 +101,28 @@ class DependencyResolver:
             profile = (self._profiles.get(declared_profile) if declared_profile
                        else self._profiles.get_by_backend(str(backend_id or "")))
             if profile is None:
-                plan.warnings.append(
-                    f"No dependency profile found for backend '{backend_id}' "
-                    f"(atom '{atom_id}')"
-                )
+                message = f"No dependency profile found for '{declared_profile or backend_id}' (atom '{atom_id}')"
+                if declared_profile:
+                    resolution_errors.append(message)
+                else:
+                    plan.warnings.append(message)
                 continue
 
             # Track affected atoms
             backend_ids.add(profile.backend_id)
             if profile.profile_id not in affected_atoms:
                 affected_atoms[profile.profile_id] = []
-                requirements_by_profile[profile.profile_id] = []
+                selected_profiles[profile.profile_id] = profile
 
             affected_atoms[profile.profile_id].append(atom_id)
-            requirements_by_profile[profile.profile_id].extend(profile.packages)
 
         # Deduplicate requirements per profile
         resolved_requirements: list[ResolvedRequirement] = []
         environment_actions: list[EnvironmentAction] = []
-        worker_errors: list[str] = []
         prefixes = dict.fromkeys(backend_ids, Path(sys.prefix).resolve())
 
-        for profile_id, packages in requirements_by_profile.items():
-            profile = self._profiles.get(profile_id)
-            if profile is None:
-                continue
+        for profile in selected_profiles.values():
+            packages = profile.packages
             worker = self._workers.get(profile.backend_id)
             metadata = None
             if worker:
@@ -128,7 +130,7 @@ class DependencyResolver:
                     metadata = worker.inspect((p.distribution, p.import_name) for p in packages)
                     prefixes[profile.backend_id] = Path(metadata["prefix"]).resolve()
                 except ValueError as exc:
-                    worker_errors.append(str(exc))
+                    resolution_errors.append(str(exc))
                     continue
 
             # Deduplicate packages
@@ -153,7 +155,7 @@ class DependencyResolver:
                 # Generate environment action if not satisfied
                 if resolved.status != RequirementStatus.SATISFIED:
                     if worker:
-                        worker_errors.append(
+                        resolution_errors.append(
                             f"{profile.backend_id} worker at {worker.python}: {resolved.error_message}"
                         )
                     else:
@@ -172,7 +174,7 @@ class DependencyResolver:
         )
         requires_approval = not all_satisfied and len(environment_actions) > 0
         network_required = any(
-            a.action_type == EnvironmentActionType.INSTALL_PACKAGE
+            a.action_type in {EnvironmentActionType.INSTALL_PACKAGE, EnvironmentActionType.UPGRADE_PACKAGE}
             for a in environment_actions
         )
 
@@ -187,12 +189,12 @@ class DependencyResolver:
             prefixes["cedalion"] == prefixes["mne_nirs"]
         ):
             conflict = backend_conflict(backend_ids)
-        if conflict or worker_errors:
+        if conflict or resolution_errors:
             plan.status = PlanStatus.BLOCKED
             plan.requires_user_approval = False
             plan.network_required = False
             plan.environment_actions = []
-            plan.warnings.extend([*([conflict] if conflict else []), *worker_errors])
+            plan.warnings.extend([*([conflict] if conflict else []), *resolution_errors])
         return plan
 
     def _resolve_worker_package(
@@ -265,8 +267,7 @@ class DependencyResolver:
             return result
 
         # Check if import entry point exists
-        spec = importlib.util.find_spec(package.import_name)
-        if spec is None:
+        if not module_exists(package.import_name):
             result.status = RequirementStatus.BROKEN_IMPORT
             result.error_message = (
                 f"Package '{package.distribution}' is installed but "
@@ -278,74 +279,16 @@ class DependencyResolver:
 
     def _check_python_version(self, python_requires: str, python_version: str | None = None) -> bool:
         """Check if current Python version satisfies the requirement."""
-        if not python_requires:
-            return True
-
-        current = tuple(map(int, python_version.split("."))) if python_version else tuple(sys.version_info[:3])
-        # Simple parsing for common specifiers like ">=3.11,<3.13"
-        for spec in python_requires.split(","):
-            spec = spec.strip()
-            if spec.startswith(">="):
-                min_ver = tuple(int(x) for x in spec[2:].strip().split("."))
-                if current[:len(min_ver)] < min_ver:
-                    return False
-            elif spec.startswith("<="):
-                max_ver = tuple(int(x) for x in spec[2:].strip().split("."))
-                if current[:len(max_ver)] > max_ver:
-                    return False
-            elif spec.startswith("<"):
-                max_ver = tuple(int(x) for x in spec[1:].strip().split("."))
-                if current[:len(max_ver)] >= max_ver:
-                    return False
-            elif spec.startswith(">"):
-                min_ver = tuple(int(x) for x in spec[1:].strip().split("."))
-                if current[:len(min_ver)] <= min_ver:
-                    return False
-            elif spec.startswith("=="):
-                exact = tuple(int(x) for x in spec[2:].strip().split("."))
-                if current[:len(exact)] != exact:
-                    return False
-        return True
+        current = python_version or ".".join(str(n) for n in sys.version_info[:3])
+        return self._check_version_match(current, python_requires)
 
     def _check_version_match(self, installed: str, specifier: str) -> bool:
-        """Check if installed version matches the specifier.
-
-        Simple implementation for common specifier patterns.
-        """
+        """Apply PEP 440 release padding, wildcards and pre-release rules."""
         if not specifier or specifier == "*":
             return True
-
         try:
-            installed_parts = tuple(int(x) for x in installed.split("."))
-
-            for spec in specifier.split(","):
-                spec = spec.strip()
-                if spec.startswith("=="):
-                    required = tuple(int(x) for x in spec[2:].strip().removesuffix(".*").split("."))
-                    if installed_parts[:len(required)] != required:
-                        return False
-                elif spec.startswith(">="):
-                    required = tuple(int(x) for x in spec[2:].strip().split("."))
-                    if installed_parts[:len(required)] < required:
-                        return False
-                elif spec.startswith("<="):
-                    required = tuple(int(x) for x in spec[2:].strip().split("."))
-                    if installed_parts[:len(required)] > required:
-                        return False
-                elif spec.startswith("<"):
-                    required = tuple(int(x) for x in spec[1:].strip().split("."))
-                    if installed_parts[:len(required)] >= required:
-                        return False
-                elif spec.startswith(">"):
-                    required = tuple(int(x) for x in spec[1:].strip().split("."))
-                    if installed_parts[:len(required)] <= required:
-                        return False
-                else:
-                    return False
-
-            return True
-        except (ValueError, IndexError):
-            # If we can't parse, assume incompatible (fail closed)
+            return Version(installed) in SpecifierSet(specifier)
+        except (InvalidSpecifier, InvalidVersion):
             return False
 
     def _create_environment_action(

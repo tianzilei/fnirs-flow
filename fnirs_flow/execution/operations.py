@@ -143,13 +143,13 @@ class OperationRegistry:
 
     def register(self, spec: OperationSpec) -> None:
         """Register an operation. Raises ValueError on duplicate."""
-        if spec.operation_id in self._operations:
-            raise ValueError(f"Duplicate operation registration: {spec.operation_id}")
-        self._operations[spec.operation_id] = spec
-        for alias in spec.aliases:
-            if alias in self._operations:
-                raise ValueError(f"Duplicate operation registration: {alias}")
-            self._operations[alias] = spec
+        # Check the entire declaration before exposing any name to callers.
+        pending: dict[str, OperationSpec] = {}
+        for name in (spec.operation_id, *spec.aliases):
+            if name in self._operations or name in pending:
+                raise ValueError(f"Duplicate operation registration: {name}")
+            pending[name] = spec
+        self._operations.update(pending)
 
     def get(self, operation_id: str) -> OperationSpec | None:
         """Get an operation spec by ID, or None if not found."""
@@ -465,27 +465,26 @@ def create_default_registry() -> OperationRegistry:
         "validate_information_boundary",
         "run_continuous_vas_models",
     ):
-        if not registry.has(operation_id):
-            handler = local_callable_factory(
-                "fnirs_flow.execution.processed_hb_handlers", f"{operation_id}_handler",
+        handler = local_callable_factory(
+            "fnirs_flow.execution.processed_hb_handlers", f"{operation_id}_handler",
+        )
+        registry.register(
+            OperationSpec(
+                operation_id=operation_id,
+                category="analysis"
+                if operation_id
+                not in {"freeze_processed_hb_feature_artifacts", "write_processed_hb_ml_derivatives"}
+                else "output",
+                execution_scope="run",
+                handler_factory=handler,
+                backend_handler_factories={"core": handler},
             )
-            registry.register(
-                OperationSpec(
-                    operation_id=operation_id,
-                    category="analysis"
-                    if operation_id
-                    not in {"freeze_processed_hb_feature_artifacts", "write_processed_hb_ml_derivatives"}
-                    else "output",
-                    execution_scope="run",
-                    handler_factory=handler,
-                    backend_handler_factories={"core": handler},
-                )
-            )
+        )
 
     for template in atom_templates.ALL_METHOD_ATOM_TEMPLATES:
         operation_id = str(template.operation or template.atom_type)
         if not operation_id:
-            continue
+            raise ValueError("Template requires a nonempty operation identifier.")
         input_schemas = [port.port_schema for port in template.ports if port.direction == "in" and port.required]
         output_schemas = [port.port_schema for port in template.ports if port.direction == "out"]
         if registry.has(operation_id):

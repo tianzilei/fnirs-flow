@@ -27,7 +27,7 @@ def compact_run_receipt(payload: dict[str, Any]) -> None:
     result = payload.get("result") or {}
     for run in result.get("runs", []):
         artifacts = run.get("artifacts")
-        if artifacts and artifacts == _atom_artifacts(run):
+        if artifacts and json.dumps(artifacts, sort_keys=True) == json.dumps(_atom_artifacts(run), sort_keys=True):
             del run["artifacts"]
             repeated = True
     if repeated:

@@ -217,7 +217,7 @@ class AutomatedEvidenceWorkspace:
                     (record["object_type"], record["object_id"]),
                 ).fetchone()[0] or 0
                 version = record.get("version", current + 1)
-                if version != current + 1:
+                if type(version) is not int or version != current + 1:
                     raise ValueError("record_version_conflict")
                 connection.execute(
                     "INSERT INTO records(object_type, object_id, version, status, payload_json, run_id) "
@@ -241,10 +241,12 @@ class AutomatedEvidenceWorkspace:
             raise ValueError("state_event_hash_must_be_sha256")
         with self.transaction() as connection:
             previous = connection.execute(
-                "SELECT new_state FROM state_events WHERE object_id = ? ORDER BY sequence DESC LIMIT 1",
+                "SELECT new_state, output_sha256 FROM state_events WHERE object_id = ? ORDER BY sequence DESC LIMIT 1",
                 (object_id,),
             ).fetchone()
-            if previous is not None and previous["new_state"] != old_state:
+            if previous is not None and (
+                previous["new_state"] != old_state or previous["output_sha256"].lower() != input_sha256.lower()
+            ):
                 raise ValueError("state_event_disconnected")
             connection.execute(
                 "INSERT INTO state_events(object_id, old_state, new_state, reason_code, input_sha256, "

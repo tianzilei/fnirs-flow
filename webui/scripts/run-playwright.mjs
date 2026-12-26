@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -11,6 +12,7 @@ const backendUrl = `http://127.0.0.1:${backendPort}`;
 const realE2E = process.env.FNIRS_REAL_E2E === '1' || process.env.FNIRS_AI_PROVIDER_E2E === '1' || Boolean(guidedData);
 const stateRoot = path.join(webuiRoot, '.e2e-state', `run-${process.pid}-${Date.now()}`);
 const children = [];
+const providerServers = {};
 
 function start(command, args, options = {}) {
   const child = spawn(command, args, {
@@ -35,6 +37,17 @@ function stopTree(child) {
 
 function cleanup() {
   for (const child of [...children].reverse()) stopTree(child);
+}
+
+async function unusedLocalPort() {
+  const server = createServer();
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const port = server.address().port;
+  await new Promise(resolve => server.close(resolve));
+  return String(port);
 }
 
 async function waitFor(url, child, timeoutMs) {
@@ -65,29 +78,46 @@ try {
     ? path.join(repoRoot, '.venv', 'Scripts', 'python.exe')
     : path.join(repoRoot, '.venv', 'bin', 'python');
   const python = process.env.PLAYWRIGHT_PYTHON || (existsSync(defaultPython) ? defaultPython : 'python');
-  if (realE2E) {
-    mkdirSync(stateRoot, { recursive: true });
+  async function launchBackend(directory, port) {
+    mkdirSync(directory, { recursive: true });
     const backend = start(python, [
-      path.join(repoRoot, 'cli.py'), 'webui', '--host', '127.0.0.1', '--port', backendPort,
+      path.join(repoRoot, 'cli.py'), 'webui', '--host', '127.0.0.1', '--port', port,
     ], {
       cwd: repoRoot,
       env: {
         FNIRS_ALLOWED_PATH_ROOTS: guidedData ? [repoRoot, guidedData].join(path.delimiter) : repoRoot,
-        FNIRS_PROJECT_STORE_DIR: path.join(stateRoot, 'real-api-projects'),
-        FNIRS_LOCAL_ATOM_DIR: path.join(stateRoot, 'local-atoms'),
-        FNIRS_AI_CONFIG_PATH: path.join(stateRoot, 'providers.json'),
+        FNIRS_PROJECT_STORE_DIR: path.join(directory, 'real-api-projects'),
+        FNIRS_LOCAL_ATOM_DIR: path.join(directory, 'local-atoms'),
+        FNIRS_AI_CONFIG_PATH: path.join(directory, 'providers.json'),
         FNIRS_AI_ALLOW_LOOPBACK: '1',
         FNIRS_GUIDED_OPERATOR_NAME: '',
         FNIRS_GUIDED_OPERATOR_TOKEN: '',
       },
     });
-    await waitFor(`${backendUrl}/api/projects`, backend, 120_000);
+    const url = `http://127.0.0.1:${port}`;
+    await waitFor(`${url}/api/projects`, backend, 120_000);
+    const registry = await (await fetch(`${url}/api/atom-registry-status`)).json();
+    if (path.resolve(registry.local_atoms_dir) !== path.resolve(directory, 'local-atoms')) {
+      throw new Error(`Unexpected backend at ${url}. Refusing to write to a different registry.`);
+    }
+    return url;
+  }
+  if (realE2E) {
+    providerServers.chromium = await launchBackend(stateRoot, backendPort);
+    // Provider tests replace the whole catalog. Each browser needs its own
+    // server even when Playwright is launched with an explicit worker count.
+    if (process.env.FNIRS_AI_PROVIDER_E2E === '1') {
+      for (const browser of ['firefox', 'webkit']) {
+        providerServers[browser] = await launchBackend(path.join(stateRoot, browser), await unusedLocalPort());
+      }
+    }
   }
 
   const playwrightBin = path.join(webuiRoot, 'node_modules', '@playwright', 'test', 'cli.js');
   const runner = start(process.execPath, [playwrightBin, 'test', ...process.argv.slice(2)], {
     env: {
       PLAYWRIGHT_EXTERNAL_SERVER: '1', FNIRS_PLAYWRIGHT_STATE_DIR: stateRoot, PLAYWRIGHT_PYTHON: python,
+      FNIRS_PLAYWRIGHT_PROVIDER_SERVERS: JSON.stringify(providerServers),
     },
   });
   exitCode = await new Promise((resolve, reject) => {

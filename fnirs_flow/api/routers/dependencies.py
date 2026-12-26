@@ -20,6 +20,8 @@ def _store() -> Any:
 @router.post("/api/dependencies/resolve")
 async def resolve_dependencies_endpoint(project_id: str) -> dict[str, Any]:
     from fnirs_flow.api.transaction import ProjectTransaction
+    from fnirs_flow.dependencies.models import DependencyPlan
+    from fnirs_flow.dependencies.policies import get_policy_manager
     from fnirs_flow.dependencies.resolver import resolve_dependencies
 
     store = _store()
@@ -40,8 +42,15 @@ async def resolve_dependencies_endpoint(project_id: str) -> dict[str, Any]:
             raise HTTPException(status_code=404, detail="execution_dag.json not found")
         dag = json.loads(dag_path.read_text(encoding="utf-8"))
         plan = resolve_dependencies(dag, flow_id=project_id)
-        (compiled_dir / "dependency_plan.json").write_text(plan.model_dump_json(indent=2), encoding="utf-8")
+        path = compiled_dir / "dependency_plan.json"
+        previous = DependencyPlan.model_validate_json(path.read_bytes()) if path.exists() else None
+        if previous is not None:
+            plan.revision = previous.revision + 1
+        (compiled_dir / "approval_record.json").unlink(missing_ok=True)
+        path.write_text(plan.model_dump_json(indent=2), encoding="utf-8")
         tx.commit()
+        if previous is not None:
+            get_policy_manager().reject_plan(f"{previous.plan_id}:{previous.revision}")
     return cast(dict[str, Any], plan.model_dump())
 
 

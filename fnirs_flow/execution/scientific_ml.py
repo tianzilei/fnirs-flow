@@ -11,7 +11,7 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
 from fnirs_flow.analysis.group_identity import checked_groups
-from fnirs_flow.execution.scientific_inference import positive_count
+from fnirs_flow.execution.scientific_inference import positive_count, random_seed
 
 
 def classification_data(raw: Any, p: dict[str, Any]) -> tuple[np.ndarray, np.ndarray]:
@@ -22,10 +22,7 @@ def classification_data(raw: Any, p: dict[str, Any]) -> tuple[np.ndarray, np.nda
         or labels.ndim != 1 or labels.size != len(x)
     ):
         raise ValueError("Classification requires a finite observations-by-features matrix and one label per row.")
-    if labels.dtype.kind not in "biufUS" or (labels.dtype.kind in "iuf" and not np.isfinite(labels).all()):
-        raise ValueError("Classification labels must be finite numbers or strings.")
-    if labels.dtype.kind in "US" and np.any(np.char.strip(labels) == ""):
-        raise ValueError("Classification labels cannot be empty.")
+    labels = checked_groups(p.get("y"), len(x))
     if np.unique(labels).size < 2:
         raise ValueError("Classification requires at least two classes.")
     return x, labels
@@ -78,7 +75,7 @@ def evaluate_classifier(
     groups = checked_groups(p["groups"], len(y)) if p.get("groups") is not None else None
     if require_groups and groups is None:
         raise ValueError("Subject-wise validation requires one subject/group identifier per observation.")
-    seed = int(p.get("random_state", 0))
+    seed = random_seed(p.get("random_state", 0))
     folds = _splits(x, y, groups, p.get("n_splits"), seed)
     scores = []
     receipts = []

@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-import csv
 import json
 import math
 import zipfile
 from collections import Counter, defaultdict
+from decimal import Decimal, localcontext
 from pathlib import Path
 from typing import Any
 
+from fnirs_flow.data.tabular import read_delimited_rows
 from fnirs_flow.infrastructure.filesystem import sha256_file
 
 FROZEN_INPUTS = (
@@ -23,8 +24,7 @@ FROZEN_INPUTS = (
 def _csv_rows(path: Path) -> list[dict[str, str]]:
     if not path.exists():
         return []
-    with path.open(newline="", encoding="utf-8-sig") as stream:
-        return list(csv.DictReader(stream))
+    return read_delimited_rows(path, require_header=False)
 
 
 def _verify_feature_freeze(feature_root: Path) -> tuple[bool, list[str]]:
@@ -41,6 +41,9 @@ def _verify_feature_freeze(feature_root: Path) -> tuple[bool, list[str]]:
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             all_failures.append(f"{manifest_path.name}:invalid_json")
+            continue
+        if not isinstance(manifest, dict) or not isinstance(manifest.get("artifact_sha256", {}), dict):
+            all_failures.append(f"{manifest_path.name}:invalid_schema")
             continue
         direct = {
             "feature_table_sha256": feature_root / "channel_window_features.csv.gz",
@@ -71,6 +74,11 @@ def _series_key(row: dict[str, str]) -> tuple[str, str, str, str]:
     )
 
 
+def _matches(expected: float, observed: Any, tolerance: float = 0.0) -> bool:
+    return (type(observed) in (int, float) and math.isfinite(expected) and math.isfinite(observed)
+            and math.isclose(expected, observed, rel_tol=1e-9, abs_tol=tolerance))
+
+
 def _reconstruct_contrasts(
     estimates: list[dict[str, str]],
     covariance: list[dict[str, str]],
@@ -79,64 +87,92 @@ def _reconstruct_contrasts(
 ) -> dict[str, Any]:
     betas: dict[tuple[str, str, str, str], dict[str, float]] = defaultdict(dict)
     covariances: dict[tuple[str, str, str, str], dict[tuple[str, str], float]] = defaultdict(dict)
-    for row in estimates:
-        if row.get("calculation_status") == "success" and row.get("beta"):
-            betas[_series_key(row)][row["regressor"]] = float(row["beta"])
-    for row in covariance:
-        if row.get("calculation_status") == "success" and row.get("covariance"):
-            covariances[_series_key(row)][(row["regressor_i"], row["regressor_j"])] = float(row["covariance"])
-    regressor_order = {
-        (row.get("fnirs_record_id", ""), row.get("model_id", "")): json.loads(row["regressor_names_json"])
-        for row in designs
-        if row.get("regressor_names_json")
-    }
     failures: list[dict[str, str]] = []
+    regressor_order: dict[tuple[str, str], list[str]] = {}
+    try:
+        for row in estimates:
+            if row.get("calculation_status") == "success":
+                coefficients = betas[_series_key(row)]
+                if row["regressor"] in coefficients:
+                    raise ValueError("DUPLICATE_BETA")
+                coefficients[row["regressor"]] = float(row["beta"])
+        for row in covariance:
+            if row.get("calculation_status") == "success":
+                pair = (row["regressor_i"], row["regressor_j"])
+                entries = covariances[_series_key(row)]
+                if pair in entries:
+                    raise ValueError("DUPLICATE_COVARIANCE")
+                entries[pair] = float(row["covariance"])
+        for row in designs:
+            if not row.get("regressor_names_json"):
+                continue
+            names = json.loads(row["regressor_names_json"])
+            identity = (row.get("fnirs_record_id", ""), row.get("model_id", ""))
+            if (not isinstance(names, list) or not all(isinstance(n, str) and n for n in names)
+                    or len(set(names)) != len(names) or regressor_order.get(identity, names) != names):
+                raise ValueError("AMBIGUOUS_DESIGN")
+            regressor_order[identity] = names
+    except (KeyError, ValueError, TypeError, OverflowError) as exc:
+        return {"checked": 0, "failures": [{"contrast_id": "", "reason": str(exc)}], "passed": False}
     checked = 0
+    seen = set()
     for row in contrasts:
         if row.get("calculation_status") != "success":
             continue
         key = _series_key(row)
+        contrast_id = row.get("contrast_id", "")
         names = regressor_order.get((key[0], key[1]), [])
         if not names:
-            failures.append({"contrast_id": row.get("contrast_id", ""), "reason": "BETA_NOT_FOUND"})
+            failures.append({"contrast_id": contrast_id, "reason": "BETA_NOT_FOUND"})
             continue
         try:
+            if (key, contrast_id) in seen:
+                raise ValueError("DUPLICATE_CONTRAST")
+            seen.add((key, contrast_id))
             weights = json.loads(row["weights_json"])
             matrix = weights if weights and isinstance(weights[0], list) else [weights]
-            beta = [betas[key][name] for name in names]
+            dimension = len(matrix)
             exported_covariance = json.loads(row["covariance_json"])
-            reconstructed_estimate = [
-                sum(weight * value for weight, value in zip(component, beta, strict=True)) for component in matrix
-            ]
-            reconstructed_covariance = [
-                [
-                    sum(
-                        matrix[i][a] * covariances[key][(names[a], names[b])] * matrix[j][b]
-                        for a in range(len(names))
-                        for b in range(len(names))
-                    )
-                    for j in range(len(matrix))
-                ]
-                for i in range(len(matrix))
-            ]
-            exported_estimate = (
-                [float(row["estimate"])]
-                if row.get("estimate")
-                else [float(value) for value in json.loads(row["estimate_json"])]
-            )
-            values = [
-                *(a - b for a, b in zip(reconstructed_estimate, exported_estimate, strict=True)),
-                *(
-                    reconstructed_covariance[i][j] - float(exported_covariance[i][j])
-                    for i in range(len(matrix))
-                    for j in range(len(matrix))
-                ),
-            ]
-            if any(not math.isclose(value, 0.0, rel_tol=1e-9, abs_tol=1e-11) for value in values):
-                failures.append({"contrast_id": row.get("contrast_id", ""), "reason": "VALUE_MISMATCH"})
+            exported_estimate = ([float(row["estimate"])] if row.get("estimate")
+                                 else json.loads(row["estimate_json"]))
+            if (not isinstance(weights, list) or not isinstance(exported_estimate, list)
+                    or len(exported_estimate) != dimension or not isinstance(exported_covariance, list)
+                    or len(exported_covariance) != dimension
+                    or any(not isinstance(v, list) or len(v) != dimension for v in exported_covariance)
+                    or any(not isinstance(v, list) or len(v) != len(names) or not any(v) for v in matrix)
+                    or (row.get("contrast_dimension") and int(row["contrast_dimension"]) != dimension)):
+                raise ValueError("CONTRAST_DIMENSIONS")
+            if any(type(w) not in (float, int) or not math.isfinite(w) for component in matrix for w in component):
+                raise ValueError("INVALID_WEIGHTS")
+            beta = [betas[key][name] for name in names]
+            cov = [[covariances[key][(a, b)] for b in names] for a in names]
+            if not all(map(math.isfinite, beta)) or not all(math.isfinite(v) for vector in cov for v in vector):
+                raise ValueError("NONFINITE_INPUT")
+            # Compare at the scale of each value. A fixed absolute tolerance
+            # can admit a zero in place of an entire small concentration effect.
+            for component, actual in zip(matrix, exported_estimate, strict=True):
+                # Evaluate independently in decimal. Two finite binary64
+                # factors span fewer than 1300 decimal places end to end.
+                with localcontext() as ctx:
+                    ctx.prec = 1320
+                    expected = float(sum(Decimal(float(w)) * Decimal(b) for w, b in zip(component, beta, strict=True)))
+                if not _matches(expected, actual):
+                    raise ValueError("VALUE_MISMATCH")
+            for i, left in enumerate(matrix):
+                for j, right in enumerate(matrix):
+                    terms = [u * cov[a][b] * v for a, u in enumerate(left) for b, v in enumerate(right)]
+                    # Exported covariance entries are already rounded. Bound
+                    # cancellation by the scale of the projected input terms.
+                    expected = math.fsum(terms)
+                    tolerance = 16 * math.ulp(max(map(abs, terms))) * len(terms)
+                    if i == j and (not isinstance(exported_covariance[i][j], (int, float))
+                                   or exported_covariance[i][j] <= 0):
+                        raise ValueError("NONPOSITIVE_VARIANCE")
+                    if not _matches(expected, exported_covariance[i][j], tolerance):
+                        raise ValueError("VALUE_MISMATCH")
             checked += 1
-        except (KeyError, ValueError, TypeError, json.JSONDecodeError) as exc:
-            failures.append({"contrast_id": row.get("contrast_id", ""), "reason": type(exc).__name__})
+        except (KeyError, ValueError, TypeError, IndexError, OverflowError) as exc:
+            failures.append({"contrast_id": contrast_id, "reason": str(exc)})
     return {"checked": checked, "failures": failures, "passed": checked > 0 and not failures}
 
 

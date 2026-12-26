@@ -474,7 +474,10 @@ class VersionedEvidenceStore:
         activate: bool = True,
     ) -> EvidenceSnapshotManifest:
         """Publish atomically; a failed candidate never changes current_snapshot."""
-        if release_gate_passed and (not slot_id or not benchmark_version or not release_metrics_sha256):
+        if release_gate_passed and (
+            not (slot_id or "").strip() or not (benchmark_version or "").strip()
+            or not re.fullmatch(r"[0-9a-fA-F]{64}", release_metrics_sha256 or "")
+        ):
             raise ValueError("passed release gates require slot, benchmark, and metrics attestation")
         with self._lock, _process_lock(self.lock_path):
             objects = self.materialize()

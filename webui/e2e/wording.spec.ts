@@ -3,6 +3,26 @@ import { installProjectApi, json } from './support/apiMocks.ts';
 
 const flow = (id: string) => ({ flow_id: id, flow_atoms: [], edges: [] });
 
+test('a slow project lookup cannot discard a Data workspace selection', async ({ page }) => {
+  await installProjectApi(page, { value: flow('saved') });
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/projects', async route => {
+    await pending;
+    await route.fallback();
+  });
+  try {
+    await page.goto('/projects/p1/data');
+    await expect(page.getByText('Opening project…', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: /Participants/ })).toHaveCount(0);
+  } finally {
+    release();
+  }
+  const participants = page.getByRole('button', { name: /Participants/ });
+  await participants.click();
+  await expect(participants).toHaveAttribute('aria-current', 'step');
+});
+
 test('Runs asks before trusting an atom and explains why execution is disabled', async ({ page }) => {
   await installProjectApi(page, { value: flow('saved') });
   let requests = 0;

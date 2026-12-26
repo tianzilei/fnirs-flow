@@ -49,6 +49,23 @@ The runner verifies their frozen digests when the manifest supplies them.
 Unknown columns, duplicate identifiers, non-finite timing, missing model
 definitions, and non-estimable contrasts fail closed.
 
+### Reader validation
+
+Apply the [same boundary tests](numerical_reproducibility.md#event-times-and-processed-hb)
+to both readers. Check original declarations before constructing a metadata
+dictionary. Reject conflicting aliases, fractional counts and measurements
+that would underflow to zero. A well-formed point count or time outside the
+reader's tolerance must leave a quality flag. Keep the observed samples and
+timestamps intact.
+
+| Reader | Point count mismatch | Timing mismatch |
+|---|---|---|
+| `parse_vendor_processed_hb` | `HEADER_POINT_COUNT_MISMATCH` | `HEADER_END_TIME_MISMATCH` for the absolute end or elapsed duration |
+| `read_vendor_processed_hb` | `declared_points_mismatch` | `declared_start_mismatch` or `declared_end_mismatch` for the time range |
+
+Assert these data quality fields in the [reader tests](../../tests/test_processed_hb_reader_edges.py).
+They are part of the result. Python runtime warnings still fail acceptance.
+
 ## Channel identity and record-specific windows
 
 Annotation IDs and artifact-mask headers align by positive vendor channel

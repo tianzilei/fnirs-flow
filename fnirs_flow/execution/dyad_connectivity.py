@@ -9,8 +9,8 @@ from typing import Any
 
 import numpy as np
 
-from fnirs_flow.execution.scientific_connectivity import varying_signals
-from fnirs_flow.execution.scientific_inference import positive_count
+from fnirs_flow.execution.scientific_connectivity import scaled_signals, varying_signals
+from fnirs_flow.execution.scientific_inference import positive_count, random_seed
 
 
 def dyad_connectivity(
@@ -52,6 +52,8 @@ def dyad_connectivity(
             or (not np.isfinite(t_a).all() or not np.isfinite(t_b).all())
         ):
             raise ValueError("A dyad requires matching timestamps and sample counts.")
+        if any(not np.isfinite(float(t.max()) - float(t.min())) for t in (t_a, t_b)):
+            raise ValueError("Dyad timestamp range is outside floating-point limits.")
         spacing = np.diff(t_a)
         if (
             np.any(spacing <= 0)
@@ -62,7 +64,7 @@ def dyad_connectivity(
                 rtol=1e-8,
                 atol=1e-6 * spacing[0],
             )
-            or abs(t_a[0] - t_b[0]) > 1e-6 * spacing[0]
+            or abs(float(t_a[0]) - float(t_b[0])) > 1e-6 * spacing[0]
         ):
             raise ValueError("Dyad recordings must be aligned to the same regular sample grid.")
         channel_names = []
@@ -73,7 +75,7 @@ def dyad_connectivity(
             if (
                 not isinstance(labels, (list, tuple))
                 or len(labels) != signal.shape[0]
-                or any(not isinstance(label, str) or not label.strip() for label in labels)
+                or any(not isinstance(label, str) or not label.strip() or label != label.strip() for label in labels)
                 or len(set(labels)) != len(labels)
             ):
                 raise ValueError("Provide unique ordered channels_a and channels_b identifiers for each dyad.")
@@ -82,7 +84,10 @@ def dyad_connectivity(
             reference_channels, reference_spacing = channel_names, float(spacing[0])
         elif channel_names != reference_channels or not np.isclose(spacing[0], reference_spacing, rtol=1e-6, atol=0):
             raise ValueError("All dyads need the same ordered channels and sampling rate on each partner side.")
-        normalized = [data - data.mean(axis=1, keepdims=True) for data in (a, b)]
+        scaled = scaled_signals(np.vstack((a, b)))
+        scaled -= scaled[:, :1].copy()
+        scaled -= scaled.mean(axis=1, keepdims=True)
+        normalized = (scaled[: len(a)], scaled[len(a) :])
         paired.append(tuple(data / np.linalg.norm(data, axis=1, keepdims=True) for data in normalized))
 
     def matrices(shifts):
@@ -101,7 +106,7 @@ def dyad_connectivity(
             raise ValueError("The exact number of joint shifts exceeds n_permutations.")
         draws = product(*(range(n) for n in lengths))
     else:
-        rng = np.random.default_rng(random_state)
+        rng = np.random.default_rng(random_seed(random_state))
         draws = (rng.integers(0, lengths) for _ in range(count))
     null_max = np.asarray([np.abs(pooled(matrices(shifts))).max() for shifts in draws])
     correction = 0 if exact else 1

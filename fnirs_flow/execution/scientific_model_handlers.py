@@ -6,9 +6,11 @@ from typing import Any
 
 import numpy as np
 
+from fnirs_flow.analysis.numerics import finite_mean
 from fnirs_flow.execution.scientific_inference import (
     finite_vector,
     positive_count,
+    random_seed,
 )
 from fnirs_flow.execution.scientific_inputs import ScientificInputs, _array
 from fnirs_flow.flow.model_parameters import validate_model_parameters
@@ -75,7 +77,7 @@ def classify(call: ScientificInputs) -> Any:
     methods = {
         "svm": SVC,
         "lda": LinearDiscriminantAnalysis,
-        "decision_tree": lambda: DecisionTreeClassifier(random_state=int(p.get("random_state", 0))),
+        "decision_tree": lambda: DecisionTreeClassifier(random_state=random_seed(p.get("random_state", 0))),
     }
     if name not in methods or (op in {"svm", "lda", "decision_tree"} and name != default_model):
         raise ValueError("Select the declared classifier, or svm, lda, or decision_tree for generic CV.")
@@ -106,11 +108,16 @@ def select_features(call: ScientificInputs) -> Any:
         or np.unique(y[train]).size != np.unique(y).size
     ):
         raise ValueError("Feature selection requires explicit training groups and excludes all held-out subjects.")
-    retained = np.flatnonzero(np.ptp(x[train], axis=0) > 0)
+    training = x[train]
+    retained = np.flatnonzero(np.any(training != training[0], axis=0))
     k = positive_count(p.get("k", min(10, len(retained))), name="k")
     if k > len(retained):
         raise ValueError("k exceeds the number of varying training features.")
-    training_features = x[train][:, retained]
+    training_features = training[:, retained]
+    # A per-feature change of units leaves the ANOVA ratio unchanged.
+    powers = np.frexp(np.max(np.abs(training_features), axis=0))[1]
+    training_features = np.ldexp(training_features, -powers)
+    training_features -= training_features[0].copy()
     classes = np.unique(y[train])
     n_residual = len(training_features) - len(classes)
     if n_residual <= 0:
@@ -200,7 +207,7 @@ def fit_glm(call: ScientificInputs) -> Any:
         if p.get("random_intercept", True):
             random_columns.append(np.ones(len(y)))
         if p.get("random_slope", False):
-            varying = np.flatnonzero(np.ptp(X, axis=0) > 0)
+            varying = np.flatnonzero(np.any(X != X[0], axis=0))
             if len(varying) != 1:
                 raise ValueError("random_slope requires exactly one varying predictor")
             random_columns.append(X[:, varying[0]])
@@ -263,7 +270,10 @@ def site_diagnostics(call: ScientificInputs) -> Any:
     if not np.isfinite(data).all():
         raise ValueError("Site analysis requires finite observations.")
     return {
-        str(v): {"n": int((batch == v).sum()), "mean": np.mean(data[..., batch == v], axis=-1).tolist()}
+        str(v): {
+            "n": int((batch == v).sum()),
+            "mean": np.apply_along_axis(finite_mean, -1, data[..., batch == v]).tolist(),
+        }
         for v in np.unique(batch)
     }
 
@@ -275,7 +285,7 @@ def augment_series(call: ScientificInputs) -> Any:
     noise = float(p.get("noise_std", 0.01))
     if not data.size or not np.isfinite(data).all() or not 0 <= noise < np.inf:
         raise ValueError("Provide finite input and a nonnegative noise_std for Gaussian augmentation.")
-    rng = np.random.default_rng(int(p.get("random_state", 0)))
+    rng = np.random.default_rng(random_seed(p.get("random_state", 0)))
     return data + rng.normal(0, noise * np.std(data), data.shape)
 
 
@@ -295,7 +305,7 @@ def interpret_model(call: ScientificInputs) -> Any:
         raise ValueError("Interpretability requires a compatible, subject-disjoint holdout.")
     if not np.isin(test_y, np.unique(y)).all():
         raise ValueError("The holdout contains classes without training examples.")
-    seed = int(p.get("random_state", 0))
+    seed = random_seed(p.get("random_state", 0))
     repeats = positive_count(p.get("n_repeats", 5), name="n_repeats")
     model = SVC().fit(x, y)
     importance = permutation_importance(model, test_x, test_y, random_state=seed, n_repeats=repeats)

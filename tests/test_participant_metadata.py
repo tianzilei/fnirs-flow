@@ -310,6 +310,57 @@ def test_fit_group_glm_robust_permutation_and_sensitivity():
     assert glm.sensitivity and glm.sensitivity[0]["branch_name"] == "site A only"
 
 
+@pytest.mark.parametrize("covariance", ["ols", "hc0", "cluster"])
+@pytest.mark.parametrize("unit", [1e-9, 1e9])
+def test_group_t_and_joint_f_match_reference_across_units(covariance, unit):
+    from statsmodels.api import OLS
+
+    t = np.linspace(-1, 1, 60)
+    z = t**2 - np.mean(t**2)
+    y = 0.1 + 0.1 * t - 0.2 * z + np.sin(np.arange(len(t))) * 0.15
+    sites = np.arange(len(t)) // 4
+    rows = [dict(participant_id=f"p{i}", beta=v, site=sites[i], x=t[i] * unit, z=z[i]) for i, v in enumerate(y)]
+    design = build_group_design_matrix(rows, design_type="multiple_regression", covariates=["x", "z"])
+    tests = [
+        GroupContrastSpec(name="x", weights=[0, 1, 0]),
+        GroupContrastSpec(name="joint", contrast_type="F", weight_matrix=[[0, 1, 0], [0, 0, 1]]),
+    ]
+    slope, joint = fit_group_glm(design, contrasts=tests, covariance=covariance, cluster_column="site").contrasts
+    reference = OLS(y, np.c_[np.ones_like(t), t, z]).fit()
+    if covariance == "hc0":
+        reference = reference.get_robustcov_results(cov_type="HC0")
+    elif covariance == "cluster":
+        reference = reference.get_robustcov_results(cov_type="cluster", groups=sites, use_correction=False)
+    assert slope["estimate"] * unit == pytest.approx(reference.params[1], rel=1e-10)
+    assert slope["standard_error"] * unit == pytest.approx(reference.bse[1], rel=1e-10)
+    assert slope["t_value"] == pytest.approx(reference.tvalues[1], rel=1e-10)
+    assert joint["f_value"] == pytest.approx(reference.f_test(np.eye(3)[1:]).fvalue, rel=1e-10)
+
+
+def test_group_permutation_preserves_scaled_joint_null_and_redundant_rows():
+    rng = np.random.default_rng(271)
+    x, z, y = rng.normal(size=(3, 32))
+    results = []
+    for scale in (1, 1e-10, 1e10):
+        rows = [dict(participant_id=f"p{i}", beta=v, x=x[i] * scale, z=z[i]) for i, v in enumerate(y)]
+        design = build_group_design_matrix(rows, design_type="multiple_regression", covariates=["x", "z"])
+        contrast = GroupContrastSpec(name="joint", contrast_type="F",
+                                     weight_matrix=[[0, 1, 0], [0, 0, 1], [0, 2, 0]])
+        row = fit_group_glm(design, contrasts=[contrast], permutation_count=99, random_seed=42).contrasts[0]
+        assert row["numerator_degrees_of_freedom"] == 2
+        results.append((row["f_value"], row["permutation_p_value"]))
+    np.testing.assert_allclose(results[1:], [results[0]] * 2, rtol=1e-12)
+
+
+def test_exact_group_fit_does_not_enter_correction_family():
+    rows = [dict(participant_id=f"p{i}", roi=roi, beta=1 if roi == "flat" else i)
+            for i in range(7) for roi in ("flat", "varying")]
+    fit = fit_group_glm(build_group_design_matrix(rows, design_type="one_sample_t"))
+    assert [row["roi"] for row in fit.corrected] == ["varying"]
+    assert fit.corrected[0]["adjusted_p_value"] == fit.corrected[0]["p_value"]
+    assert fit.excluded_features[0]["reason"] == "zero_residual_variance"
+
+
 def test_group_glm_rejects_feature_specific_rank_deficiency():
     rows = [
         {"participant_id": f"sub-{index}", "group": "a" if index < 4 else "b", "beta": float(index)}

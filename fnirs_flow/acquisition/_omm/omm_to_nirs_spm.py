@@ -245,31 +245,38 @@ def intensity_to_hb(
     precision makes that mathematically equivalent shortcut numerically differ.
     """
     adc = np.asarray(raw_adc, dtype="f8")
-    if adc.ndim != 3 or adc.shape[2] != 4 or adc.shape[0] < 1:
+    if adc.ndim != 3 or adc.shape[2] != 4 or not adc.size or not np.isfinite(adc).all():
         raise ValueError("raw_adc must have shape [time, channel, Dark/L780/L805/L830]")
-    signal = adc[:, :, 1:] - adc[:, :, :1]
-    invalid = signal <= 0
-    absorbance = _ABS_CONSTANT - np.log10(np.maximum(signal, 1))
-    absorbance[signal < 0] = _NEGATIVE_SIGNAL_FALLBACK
-    absolute_hb = (
-        absorbance[:, :, 0:1] * coefficients[0]
-        + absorbance[:, :, 1:2] * coefficients[1]
-        + absorbance[:, :, 2:3] * coefficients[2]
-    ).astype("f4")
-    if reset_mask is None:
-        starts = [0]
-    else:
-        mask = np.asarray(reset_mask, dtype=bool)
-        if mask.shape != (absolute_hb.shape[0],):
-            raise ValueError("reset_mask must match the time axis")
-        starts = list(np.flatnonzero(mask))
-        if not starts or starts[0] != 0:
-            starts = [0] + starts
-    relative_hb = absolute_hb.copy()
-    for index, start in enumerate(starts):
-        end = starts[index + 1] if index + 1 < len(starts) else len(relative_hb)
-        relative_hb[start:end] = absolute_hb[start:end] - absolute_hb[start]
-    relative_hb = (relative_hb - relative_hb[:1]).astype("f4")
+    coefficients = np.asarray(coefficients, dtype=float)
+    if coefficients.shape != (3, 3) or not np.isfinite(coefficients).all():
+        raise ValueError("Expected finite coefficients for three wavelengths and three Hb species")
+    try:
+        with np.errstate(over="raise", invalid="raise"):
+            signal = adc[:, :, 1:] - adc[:, :, :1]
+            invalid = signal <= 0
+            absorbance = _ABS_CONSTANT - np.log10(np.maximum(signal, 1))
+            absorbance[signal < 0] = _NEGATIVE_SIGNAL_FALLBACK
+            absolute_hb = (
+                absorbance[:, :, 0:1] * coefficients[0]
+                + absorbance[:, :, 1:2] * coefficients[1]
+                + absorbance[:, :, 2:3] * coefficients[2]
+            ).astype("f4")
+            if reset_mask is None:
+                starts = [0]
+            else:
+                mask = np.asarray(reset_mask)
+                if mask.shape != (absolute_hb.shape[0],) or not np.isin(mask, [0, 1]).all():
+                    raise ValueError("reset_mask must match the time axis")
+                starts = list(np.flatnonzero(mask))
+                if not starts or starts[0] != 0:
+                    starts = [0] + starts
+            relative_hb = absolute_hb.copy()
+            for index, start in enumerate(starts):
+                end = starts[index + 1] if index + 1 < len(starts) else len(relative_hb)
+                relative_hb[start:end] = absolute_hb[start:end] - absolute_hb[start]
+            relative_hb = (relative_hb - relative_hb[:1]).astype("f4")
+    except FloatingPointError as exc:
+        raise ValueError("OMM haemoglobin calculation exceeds the supported range") from exc
     return (vendor_round(relative_hb, 6), invalid)
 
 
@@ -287,7 +294,6 @@ def convert_omm(path: str | Path) -> ConversionResult:
     hb, invalid = intensity_to_hb(records["adc"], coefficients, reset_mask)
     time = vendor_round(records["time"], 3)
     task = task_flags(records["flag"]).astype("f8")
-    zero_reset = records["flag"] == 10
     numeric = np.column_stack((time, task, np.zeros((len(time), 2)), hb.reshape(len(time), -1)))
     nirs_data = {
         "oxyData": hb[:, :, 0],
@@ -316,7 +322,7 @@ def convert_omm(path: str | Path) -> ConversionResult:
         "coefficient_rows_oxy_deoxy_total": coefficients.T.tolist(),
         "channel_transmit_receive": [[c["Transmit"], c["Recieve"]] for c in channels],
         "distance_coefficients": [c["Distance Coefficient"] for c in channels],
-        "zero_reset_sample_indices": np.flatnonzero(zero_reset).tolist(),
+        "zero_reset_sample_indices": np.flatnonzero(reset_mask).tolist(),
         "task_sample_indices": np.flatnonzero(task).tolist(),
         "nonpositive_signal_count": int(invalid.sum()),
         "nonpositive_signal_by_channel_and_wavelength": counts.tolist(),
@@ -326,4 +332,4 @@ def convert_omm(path: str | Path) -> ConversionResult:
         "export_profile": "continuous/full range; no smoothing; no baseline trend correction; averaging=1",
         "hb_scale": "vendor native Hb scale; no extra pathlength or concentration-unit conversion",
     }
-    return ConversionResult(nirs_data, numeric, invalid, zero_reset, metadata)
+    return ConversionResult(nirs_data, numeric, invalid, reset_mask, metadata)

@@ -16,9 +16,9 @@ from fnirs_flow.execution.operations import canonical_operation
 from fnirs_flow.execution.service import ExecutionService
 from fnirs_flow.flow.models import FlowEdge, FlowGraph
 from fnirs_flow.registry.atom_templates import create_method_atom_library
+from tests.data_paths import DATA_ROOT
 
-_ROOT = Path(__file__).resolve().parents[1]
-_SNIRF = _ROOT / "Sample/BIDS-NIRS-Tapping-master/sub-01/nirs/sub-01_task-tapping_nirs.snirf"
+_SNIRF = DATA_ROOT / "Sample/BIDS-NIRS-Tapping-master/sub-01/nirs/sub-01_task-tapping_nirs.snirf"
 
 _TARGETS = {
     "read_run": (None, "import_summary.json"),

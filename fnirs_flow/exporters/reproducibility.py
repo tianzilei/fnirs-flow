@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -21,18 +22,29 @@ def capture_environment() -> dict[str, Any]:
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
-    # Capture installed packages
+    # Some filesystems expose binary AppleDouble sidecars as .dist-info entries.
+    # A single unreadable record must not discard the rest of the environment.
+    packages: dict[str, str] = {}
+    skipped = 0
     try:
         import importlib.metadata
 
-        packages = {}
         for dist in importlib.metadata.distributions():
-            name = dist.metadata["Name"]
-            version = dist.metadata["Version"]
-            packages[name.lower()] = version
-        env["packages"] = packages
+            try:
+                metadata = dist.metadata
+                name, version = metadata.get("Name"), metadata.get("Version")
+                if not name or not version:
+                    skipped += 1
+                    continue
+                # Preserve the first version on the import path.
+                packages.setdefault(name.lower(), version)
+            except (OSError, UnicodeError, importlib.metadata.PackageNotFoundError, TypeError):
+                skipped += 1
     except (OSError, importlib.metadata.PackageNotFoundError, TypeError):
-        env["packages"] = {}
+        env["package_discovery_incomplete"] = True
+    env["packages"] = packages
+    if skipped:
+        env["skipped_package_metadata"] = skipped
 
     # Capture MNE versions
     try:
@@ -66,12 +78,12 @@ def create_config_snapshot(
         Config snapshot dict
     """
     snapshot: dict[str, Any] = {
-        "flow": flow_dict,
+        "flow": deepcopy(flow_dict),
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
 
     if plan_dict:
-        snapshot["plan"] = plan_dict
+        snapshot["plan"] = deepcopy(plan_dict)
 
     return snapshot
 
@@ -98,7 +110,7 @@ def generate_reproducibility_manifest(
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "environment": capture_environment(),
         "config_snapshot": create_config_snapshot(flow_dict, plan_dict),
-        "processing_log": processing_log or [],
+        "processing_log": deepcopy(processing_log or []),
     }
 
     if outdir:

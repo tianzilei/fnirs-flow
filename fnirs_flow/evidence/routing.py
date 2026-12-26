@@ -58,7 +58,7 @@ def route_proposal(
         "synthesis_support": synthesis_support,
     }
     if route is RoutedObjectType.PARAMETER_CANDIDATE:
-        if proposal.numeric is None:
+        if proposal.numeric is None or proposal.numeric.value is None:
             raise ValueError("parameter_candidate_requires_numeric_value")
         payload.update({
             "value": proposal.numeric.value, "raw_value": proposal.numeric.raw,

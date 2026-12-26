@@ -1,6 +1,6 @@
 # Documentation Index
 
-> Last updated: 2026-12-25
+> Last updated: 2026-12-26
 
 This page indexes the public documentation shipped with the release tree.
 Private research notes, literature worktables, generated outputs, caches, and
@@ -15,6 +15,7 @@ platform metadata are excluded from the public release.
 | [Public release](../PUBLIC_RELEASE.md) and [manifest](../PUBLIC_RELEASE_MANIFEST.json) | Release scope and file hashes |
 | [Public sync specification](../PUBLIC_SYNC_SPEC.md) | Whitelist and publication checks |
 | [Public API and CLI](specs/fnirs_flow_public_api.md) | HTTP contracts, CLI examples, evidence lineage, and MNE AR(1) |
+| [Numerical reproducibility and code review](specs/numerical_reproducibility.md) | Calculation boundaries, reference comparisons and independent acceptance of each edition |
 | [Native recordings and Hb timing](specs/native_recordings_and_hb.md) | MATLAB and NIRx input, QC exclusions, exploratory candidates and nested models |
 | [Task GLM acceptance](specs/mvp_task_glm_acceptance_checklist.md) | Scientific checks, guided and expert WebUI usability, and verified export |
 | [MethodAtom parameters](specs/method_atom_parameter_ui_contract.md) | Registry metadata and WebUI controls |
@@ -69,14 +70,23 @@ The [v1.3.4 release notes](https://github.com/tianzilei/fnirs-flow/releases/tag/
 report validation results and skipped tests. See the [changelog](../CHANGELOG.md)
 for guidance on rerunning older analyses.
 
-Reproduce the validation from a source checkout with the development extras
-installed. The available optional backends and reference data determine skips.
+For current acceptance, follow the [numerical review specification](specs/numerical_reproducibility.md)
+and complete the [local setup](#one-time-local-setup) in each checkout.
+Each edition must pass its own bare pytest run with zero failures,
+errors, skips or warnings and 100%
+statement and branch coverage of its own `fnirs_flow/` package.
+
+Before editing a calculation, import, export or WebUI control, select the
+[regression cases for that change](specs/numerical_reproducibility.md#regression-requirements-by-change).
+Check the expected values after saving and reloading. Record the
+[impact on earlier results](specs/numerical_reproducibility.md#assess-earlier-results)
+and report standalone diagnostics and browser checks separately. Keep
+repository concurrency and reference tests in the bare pytest run.
 
 ```bash
 python -m pip install -e ".[dev]" build
 npm --prefix webui ci
-python -m pytest --tb=short -q -p no:cacheprovider
-python -m pytest tests/test_processed_hb_flow_gate.py tests/test_processed_hb_design_contract.py -q
+python -m pytest
 python -m ruff check cli.py fnirs_flow tests scripts tools
 npm --prefix webui run test:unit
 npm --prefix webui run build
@@ -86,6 +96,50 @@ python tools/release/check_release_version.py --tag v1.3.4
 python -m build
 python tools/release/check_package_contents.py
 ```
+
+### Complete pytest run with real references
+
+Run `python -m pytest` at the repository root. A bare invocation starts
+three pytest jobs in this checkout. The standard job
+uses normal discovery except for the Cedalion and SPM modules, which run once
+in the other two jobs. A new directory under `outputs/pytest/` holds the logs,
+JUnit XML, three raw coverage databases, `combined.db` and `coverage.json`.
+A failure, skipped item, unhandled warning, duplicate test ID, missing package
+module or uncovered statement or branch fails the run. Check the
+[review evidence](specs/numerical_reproducibility.md#review-evidence) before
+signing off on numerical correctness. Use explicit arguments
+such as `python -m pytest tests/test_cli.py` for normal pytest selection in a
+suitable environment. The existing `-p tests.full_suite --fnirs-full=NEW_DIR`
+entry remains available for a custom output path.
+
+#### One-time local setup
+
+Install pytest in the launching Python. Use a main environment with MNE 1.12
+and a separate Cedalion environment with MNE 1.9. Both require the scientific
+dependencies, pytest and coverage with TOML support. Keep machine paths in
+`.env.pytest.json` in the repository root. This ignored file is a JSON object
+mapping FNIRS_ names to non-empty strings. Environment variables take precedence.
+Use absolute paths. For example, the interpreter and data entries are
+
+```json
+{
+  "FNIRS_MAIN_PYTHON": "/path/to/main/bin/python",
+  "FNIRS_CEDALION_PYTHON": "/path/to/cedalion/bin/python",
+  "FNIRS_TEST_DATA_ROOT": "/path/to/directory-containing-Sample-and-References",
+  "FNIRS_RESEARCH_TAPPING_DIR": "/path/to/tapping-data"
+}
+```
+
+The main interpreter defaults to the launching Python. Optional
+FNIRS_MAIN_PYTHONPATH and FNIRS_CEDALION_PYTHONPATH supply additional packages
+to their respective environments. FNIRS_TEST_DATA_ROOT defaults to this checkout.
+Provide the scientific reference paths in the same file or environment.
+Set FNIRS_SPM_ROOT, FNIRS_OCTAVE (or FNIRS_MATLAB), FNIRS_SPM_OCTAVE_COMPAT,
+FNIRS_SPM_DCM_SOLVER and FNIRS_SPM_DCM_REFERENCE_DIR to the local solver inputs.
+Set FNIRS_BOXY_REFERENCE_DIR to the BOXY and pPOD recordings. The development
+suite also requires the Kernel and ROI fixtures documented in its integration
+tests. Keep all recordings and reference tools outside version control.
+The suite does not download data or install dependencies.
 
 ## Public Release Contents
 

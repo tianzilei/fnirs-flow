@@ -83,6 +83,24 @@ def test_drift_columns_require_increasing_axis():
         drift_columns(np.arange(0.0, 10.0), 11)
 
 
+@pytest.mark.parametrize("compiler", [compile_condition_glm, compile_post_event_fir, compile_event_order_glm])
+@pytest.mark.parametrize("axis", [[], [0.], [0., 1., 1., 2.], [0., 2., 1., 3.], [0., np.nan, 1.]])
+def test_invalid_time_grid_fails_before_sampling_or_fitting(compiler, axis):
+    with pytest.raises(ValueError, match="time axis"):
+        compiler(np.array(axis), _events())
+
+
+def test_conflicting_or_missing_events_are_not_assigned_regressors():
+    with pytest.raises(ValueError, match="at least one"):
+        compile_condition_glm(_axis(), [])
+    with pytest.raises(ValueError, match="unique"):
+        compile_condition_glm(_axis(), [_events()[0]] * 2)
+    with pytest.raises(ValueError, match="at least two"):
+        compile_event_order_glm(_axis(), _events(1))
+    with pytest.raises(ValueError, match="conflicts"):
+        compile_event_order_glm(_axis(), _events()[::-1])
+
+
 def test_drift_order_recovers_event_amplitude_under_quadratic_drift():
     t = _axis(total_s=900.0)
     events = _events()

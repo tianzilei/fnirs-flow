@@ -1,9 +1,11 @@
+import { parseDecimal, parseParameterJson } from '../../utils/numericInput.ts';
+
 type Condition = string | ({ name: string } & Record<string, unknown>);
 type Contrast = string | Record<string, unknown>;
 
 function list(value: unknown): unknown[] {
   if (typeof value === 'string') {
-    try { value = JSON.parse(value); } catch { return []; }
+    try { value = parseParameterJson(value); } catch { return []; }
   }
   return Array.isArray(value) ? value : [];
 }
@@ -27,16 +29,14 @@ export function contrastName(contrast: Contrast): string {
 }
 
 export function parseContrastWeight(text: string): number | null {
-  if (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(text)) return null;
-  const weight = Number(text);
-  return Number.isFinite(weight) ? weight : null;
+  return parseDecimal(text);
 }
 
 export function contrastWeights(contrast: Contrast, names: string[]): Map<string, number> {
   if (typeof contrast === 'string') {
     const [condition, baseline] = contrast.split('>', 2).map((part) => part.trim());
     return new Map(baseline === undefined
-      ? names.slice(0, 1).map((name) => [name, 1])
+      ? [[condition, 1]]
       : [[condition, 1], [baseline, -1]]);
   }
   const conditions = Array.isArray(contrast.conditions) ? contrast.conditions : names;

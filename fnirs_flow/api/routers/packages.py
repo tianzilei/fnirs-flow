@@ -345,15 +345,21 @@ async def fork_project_endpoint(project_id: str, fork_name: str = "") -> dict[st
 @router.post("/api/projects/{project_id}/trust-atom/{atom_id}")
 async def trust_atom_endpoint(project_id: str, atom_id: str) -> Any:
     from fnirs_flow.api.transaction import ProjectTransaction
+    from fnirs_flow.application.flow_use_cases import assert_compiled_plan_current, record_compiled_trust
     from fnirs_flow.exporters.package_importer import trust_atom
 
     store = _store()
     with ProjectTransaction(store, project_id, reason="atom_trust_updated") as tx:
+        try:
+            assert_compiled_plan_current(store, project_id)
+        except StaleCompiledPlanError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         result = trust_atom(str(tx.output_dir), atom_id)
         if "error" in result:
             raise HTTPException(status_code=404, detail=result["error"])
         flow = store.get_flow(project_id)
-        if flow:
+        if flow and not get_import_metadata(store, project_id).get("read_only", False):
+            record_compiled_trust(tx.output_dir / "compiled")
             for atom in flow.get("flow_atoms", flow.get("nodes", [])):
                 if atom.get("id") == atom_id or atom.get("atom_id") == atom_id:
                     atom["security_status"] = "trusted"

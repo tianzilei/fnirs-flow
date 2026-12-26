@@ -222,6 +222,8 @@ class ProjectTransaction:
         """
         if self._staging_dir is None or not self._staging_dir.exists():
             raise ProjectTransactionError("No staging directory to commit")
+        if not self.owns_current_thread():
+            raise ProjectTransactionError("Only the active transaction owner can commit staged changes")
 
         bundles = self._store._bundles
 
@@ -283,10 +285,7 @@ class ProjectTransaction:
             )
         workspace = self._store._bundles.workspace_path(self._project_id)
         store = ZipJsonHistoryStore(workspace)
-        if not store.is_initialized():
-            return  # no history yet — no conflict possible
-        state = store.get_state()
-        actual_head = state.head.commit_id
+        actual_head = store.get_state().head.commit_id if store.is_initialized() else ""
         if actual_head != self._expected_head_commit_id:
             raise BranchHeadConflict(
                 f"Design HEAD changed concurrently: expected "

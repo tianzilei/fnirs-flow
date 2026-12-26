@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from threading import Lock
 from typing import Any, BinaryIO
 from uuid import uuid4
 
@@ -44,11 +46,31 @@ def managed_preset_path(template: MethodAtomTemplate) -> Path | None:
     return None
 
 
-def _import_lock(directory: Path) -> BinaryIO:
-    lease = try_open_file_lock(directory / ".import.lock")
-    if lease is None:
-        raise AtomConflict("Another Atom import or edit is in progress. Retry in a moment.")
-    return lease
+# The catalog is process-wide. Queue local writers before starting the
+# cross-process inactivity timeout, including writers editing saved presets.
+_writer_lock = Lock()
+
+
+def _import_lock(directory: Path, *, timeout: float = 1.5) -> BinaryIO:
+    """Allow progress by other processes, but bound waits even under continual churn."""
+    stop = time.monotonic() + 30.0
+    deadline = stop
+    last_change = None
+    while True:
+        lease = try_open_file_lock(directory / ".import.lock")
+        if lease is not None:
+            return lease
+        # Atomic replacements and removals update the directory, even on
+        # systems where another writer reacquires the lease between polls.
+        changed = directory.stat().st_mtime_ns
+        now = time.monotonic()
+        if changed != last_change:
+            deadline = min(stop, now + timeout)
+            last_change = changed
+        remaining = deadline - now
+        if remaining <= 0:
+            raise AtomConflict("Another Atom import or edit is in progress. Retry in a moment.")
+        time.sleep(min(0.02, remaining))
 
 
 def _validate_template(template: MethodAtomTemplate) -> None:
@@ -176,15 +198,19 @@ def import_atom_declarations(request: AtomImportRequest) -> list[AtomImportItem]
     if request.preview:
         return _prepare(templates, request)[0]
     directory = atom_templates.settings.local_atom_dir.expanduser()
-    with _import_lock(directory):
+    with _writer_lock, _import_lock(directory):
         items, content = _prepare(templates, request)
         if python is not None:
             target = registration_path(directory, templates[0].template_id)
             if request.editing_id is not None:
                 # Compare against the actual file under the lock, even on coarse-mtime filesystems.
-                if not target.is_file() or json.loads(target.read_bytes())["templates"][0]["metadata"].get(
-                    SOURCE_KEY
-                ) != request.previous_sha256:
+                try:
+                    (saved,) = json.loads(target.read_bytes())["templates"]
+                    version = saved["metadata"][SOURCE_KEY]
+                    identifier = saved["template_id"]
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    raise AtomConflict("The registered code changed. Reload before saving.") from exc
+                if version != request.previous_sha256 or identifier != request.editing_id:
                     raise AtomConflict("The registered code changed. Reload before saving.")
             elif target.exists():
                 raise AtomConflict("This Python Atom is already registered.")
@@ -222,7 +248,7 @@ def read_preset(template_id: str) -> tuple[dict[str, Any], str]:
 
 def change_preset(template_id: str, version: str, declaration: dict[str, Any] | None = None) -> None:
     """Replace or delete a single declaration under the same lock used by imports."""
-    with _import_lock(atom_templates.settings.local_atom_dir.expanduser()):
+    with _writer_lock, _import_lock(atom_templates.settings.local_atom_dir.expanduser()):
         source, records, index, current = _preset_record(template_id)
         if version != current:
             raise AtomConflict("This template changed. Reopen it in Atom Library before trying again.")

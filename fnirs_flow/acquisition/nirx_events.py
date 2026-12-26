@@ -70,13 +70,19 @@ def reconcile_nirx(raw, header: Path, *, normalized_markers: bool = False):
         issues.append("unverified_frame_origin")
     original = raw.annotations
     keep = [i for i, label in enumerate(original.description) if str(label).lower().startswith(("bad", "edge"))]
+    # MNE stores existing onsets relative to the measurement origin, whereas
+    # hardware frames in this recording are relative to the first sample.
+    offset = raw.first_time if original.orig_time is not None else 0.0
     annotations = mne.Annotations(
-        [e["onset"] for e in events], [e["duration"] for e in events],
+        [e["onset"] + offset for e in events], [e["duration"] for e in events],
         [e["trial_type"] if normalized_markers else str(float(e["protocol_type"])) for e in events],
         orig_time=original.orig_time,
     )
     if keep:
-        annotations += original[np.array(keep)]
+        retained = original[np.array(keep)]
+        if original.orig_time is None:
+            retained.onset -= raw.first_time
+        annotations += retained
     raw.set_annotations(annotations)
     raw._fnirs_flow_native = {"events": events, "frame_base": base,
                               "frame_base_verified": len(possible) == 1, "review": issues}

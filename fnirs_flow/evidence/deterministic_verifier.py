@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-import math
+import hashlib
 import re
 from enum import Enum
 
 from pydantic import BaseModel, ConfigDict
+
+from fnirs_flow.infrastructure.canonical_json import canonical_json_bytes
 
 from .document_pipeline import normalize_source_text
 from .extraction_proposals import ExtractionProposal
@@ -31,6 +33,7 @@ class DeterministicVerificationResult(BaseModel):
     proposal_id: str
     verifier_version: str
     checks: tuple[VerificationCheck, ...]
+    proposal_sha256: str = ""
 
     @property
     def passed(self) -> bool:
@@ -53,6 +56,10 @@ _UNITS: dict[str, tuple[str, float]] = {
 def unit_dimension(unit: str) -> str | None:
     entry = _UNITS.get(unit.strip().lower())
     return entry[0] if entry else None
+
+
+def proposal_digest(proposal: ExtractionProposal) -> str:
+    return hashlib.sha256(canonical_json_bytes(proposal.model_dump(mode="json"))).hexdigest()
 
 
 def verify_proposal(
@@ -115,20 +122,32 @@ def verify_proposal(
             "ocr_numeric_or_unit_confidence_low",
         )
     if proposal.numeric is not None:
-        parsed = re.search(r"[-+]?\d+(?:\.\d+)?", proposal.numeric.raw.replace(",", ""))
-        parsed_value = float(parsed.group()) if parsed else None
+        number = proposal.numeric
+        raw = number.raw.strip()
+        # A scalar may have a signed exponent. Reject ambiguous fragments, ranges
+        # and malformed grouping instead of taking the first matching digits.
+        parsed = re.fullmatch(
+            r"([+-]?(?:(?:[1-9]\d{0,2}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*([A-Za-z%]*)",
+            raw,
+        )
+        token = parsed.group(1).replace(",", "") if parsed else ""
+        value = float(token) if token else None
         numeric_ok = (
-            parsed_value is not None
-            and proposal.numeric.value is not None
-            and math.isclose(parsed_value, proposal.numeric.value, rel_tol=1e-12, abs_tol=1e-12)
+            value is not None and number.value == value
+            and (value != 0 or not re.search(r"[1-9]", token.lower().partition("e")[0]))
         )
         record("numeric_round_trip", numeric_ok, "numeric_round_trip_failed")
-        unit_ok = proposal.numeric.unit is not None and unit_dimension(proposal.numeric.unit) is not None
+        unit = (number.unit or "").strip()
+        suffix = parsed.group(2) if parsed else ""
+        unit_ok = unit_dimension(unit) is not None and (not suffix or suffix == unit)
         record("unit_dimension", unit_ok, "unit_unknown_or_dimension_invalid")
-        record("numeric_anchored", proposal.numeric.raw in proposal.quote, "numeric_not_in_quote")
+        literal = re.escape(raw) + ("" if suffix else r"\s*" + re.escape(unit))
+        anchored = re.search(r"(?<![\w.,+\-−])" + literal + r"(?!\w)", proposal.quote)
+        record("numeric_anchored", anchored is not None, "numeric_not_in_quote")
     return DeterministicVerificationResult(
         verification_run_id=verification_run_id,
         proposal_id=proposal.proposal_id,
         verifier_version=verifier_version,
         checks=tuple(checks),
+        proposal_sha256=proposal_digest(proposal),
     )

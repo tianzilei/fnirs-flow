@@ -30,6 +30,8 @@ def mara_correct(data: np.ndarray, artifact_mask: Any, sfreq: float, *, smoothin
         return max(1, int(0.3 * sfreq if length < 3 * sfreq else length / 10))
 
     corrected = data.copy().astype(float)
+    if not np.isfinite((data.shape[1] - 1) / float(sfreq)):
+        raise ValueError("MARA time range exceeds floating-point limits.")
     times = np.arange(data.shape[1]) / sfreq
     for channel, flagged in enumerate(mask):
         if not flagged.any():

@@ -66,9 +66,12 @@ def read_raw_omm(path: str | Path) -> RawRecording:
     start = aligned_start + first * dtype.itemsize
     ports = int(header["Control Information"]["Fiber Pair"]) * 8
     wavelengths, _ = _nominal_wavelengths(blob, base_end, start, ports)
-    if records.tobytes() != blob[start:]:
-        raise AssertionError("Raw source-byte reconstruction failed")
-    return RawRecording(path, blob, header, base_end, start, records, channels, wavelengths)
+    recording = RawRecording(path, blob, header, base_end, start, records, channels, wavelengths)
+    # Rebuild from the public arrays, including host byte-order conversion.
+    # The read-only records view alone would always reproduce its backing bytes.
+    if reconstruct_record_bytes(raw_arrays(recording)) != memoryview(blob)[start:]:
+        raise ValueError("Raw source-byte reconstruction failed")
+    return recording
 
 
 def raw_arrays(recording: RawRecording) -> dict[str, np.ndarray]:
@@ -93,7 +96,9 @@ def raw_arrays(recording: RawRecording) -> dict[str, np.ndarray]:
 
 def reconstruct_record_bytes(arrays: dict) -> bytes:
     """Rebuild every recorded frame, including flags and unrounded timestamps."""
-    adc = arrays["adc_raw_i16"]
+    adc = np.asarray(arrays["adc_raw_i16"])
+    if adc.ndim != 3 or not adc.size or adc.dtype.kind not in "iu" or adc.min() < -32768 or adc.max() > 32767:
+        raise ValueError("Expected a nonempty time-by-channel array of signed 16-bit ADC values")
     n, nch, components = adc.shape
     if components != 4:
         raise ValueError("Expected four ADC components")
@@ -105,6 +110,18 @@ def reconstruct_record_bytes(arrays: dict) -> bytes:
         ("error", "error_i16"),
         ("nch", "record_nch_u32"),
     ]:
-        result[field] = np.asarray(arrays[key]).reshape(-1)
+        values = np.asarray(arrays[key])
+        if values.shape != (n,) or values.dtype.kind not in "fiu" or not np.isfinite(values).all():
+            raise ValueError(f"{key} must contain one finite value per sample")
+        if field == "time":
+            if values[0] != 0 or np.any(values[1:] <= values[:-1]):
+                raise ValueError("Expected increasing record times starting at zero")
+        else:
+            limits = np.iinfo(result[field].dtype)
+            if values.dtype.kind not in "iu" or values.min() < limits.min or values.max() > limits.max:
+                raise ValueError(f"{key} is outside the stored integer range")
+            if field == "nch" and np.any(values != nch):
+                raise ValueError("Record channel count disagrees with ADC shape")
+        result[field] = values
     result["adc"] = adc
     return result.tobytes()

@@ -154,9 +154,9 @@ def _source_access_status(source: dict[str, str] | None, *, library_dir: Path) -
     if parsed.scheme in {"http", "https", "doi", "pmid", "pmcid"}:
         return "external_locator"
     path = Path(locator)
-    if path.is_absolute() and path.exists():
+    if path.is_absolute() and path.is_file():
         return "local_file"
-    if (library_dir / path).exists():
+    if (library_dir / path).is_file():
         return "local_file"
     return "unresolved_local_path"
 
@@ -205,9 +205,11 @@ def audit_library(library_dir: str | Path) -> EvidenceReadinessAudit:
                 admitted += 1
             if admission.extraction_review_status == "reviewed":
                 reviewed_count += 1
-            if _source_access_status(source, library_dir=root) == "unresolved_local_path":
-                source_unresolved += 1
+            unresolved = _source_access_status(source, library_dir=root) == "unresolved_local_path"
+            if unresolved or not source or not row.get("quote_or_summary"):
                 unevaluable += 1
+            if unresolved:
+                source_unresolved += 1
                 missing.add("source_access")
                 backlog.add("verify_source_locator")
             target = row.get("target_object_id", "")
@@ -218,7 +220,6 @@ def audit_library(library_dir: str | Path) -> EvidenceReadinessAudit:
                 orphan += 1
                 backlog.add("bind_target_object")
             if source_id not in sources:
-                unevaluable += 1
                 missing.add("source_id")
             if not row.get("target_object_type"):
                 missing.add("target_object_type")
@@ -234,7 +235,6 @@ def audit_library(library_dir: str | Path) -> EvidenceReadinessAudit:
                 missing.add("source_locator")
                 backlog.add("add_source_locator")
             if not row.get("quote_or_summary"):
-                unevaluable += 1
                 missing.add("quote_or_summary")
                 backlog.add("add_source_locator_or_quote")
             if row.get("link_id") in closed:
@@ -301,6 +301,7 @@ def main() -> int:
     args.output.write_text(
         json.dumps(audit.model_dump(mode="json"), indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
+    args.markdown.parent.mkdir(parents=True, exist_ok=True)
     args.markdown.write_text(audit.to_markdown(), encoding="utf-8")
     print(f"Evidence Readiness Audit: {args.output}")
     return 0

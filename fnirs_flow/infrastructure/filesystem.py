@@ -38,19 +38,29 @@ def macos_metadata_ignore(_directory: str, names: list[str]) -> list[str]:
 
 def remove_macos_metadata_paths(root: str | Path) -> list[Path]:
     """Remove macOS Finder/AppleDouble metadata files created on non-native volumes."""
+    return _clean_metadata(root, recursive=True)
+
+
+def remove_macos_metadata_entries(root: str | Path) -> list[Path]:
+    """Clean only immediate entries in a directory shared by multiple writers."""
+    return _clean_metadata(root, recursive=False)
+
+
+def _clean_metadata(root: str | Path, *, recursive: bool) -> list[Path]:
     base = Path(root)
-    if not base.exists():
+    if not base.exists() or base.is_symlink():
         return []
 
     removed: list[Path] = []
     candidates = sorted(
-        (path for path in base.rglob("*") if is_macos_metadata_path(path.relative_to(base))),
+        (path for path in (base.rglob("*") if recursive else base.iterdir())
+         if is_macos_metadata_path(path.relative_to(base))),
         key=lambda path: len(path.parts),
         reverse=True,
     )
     for path in candidates:
         try:
-            if path.is_dir():
+            if not path.is_symlink() and path.is_dir():
                 shutil.rmtree(path)
             else:
                 path.unlink()

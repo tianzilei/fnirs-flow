@@ -248,6 +248,8 @@ def compute_group_statistics(
     import numpy as np
     from scipy import stats
 
+    from fnirs_flow.analysis.numerics import finite_mean
+
     exclude = set(exclude_subjects or [])
 
     # Group by producing branch + ROI + chromophore + contrast.
@@ -269,38 +271,33 @@ def compute_group_statistics(
         subject_results: dict[str, list[ROIResult]] = {}
         for result in results:
             subject_results.setdefault(result.subject, []).append(result)
-        betas = [float(np.mean([item.beta for item in items])) for items in subject_results.values()]
+        betas = np.array([
+            finite_mean(np.asarray([item.beta for item in items])) for items in subject_results.values()
+        ])
         t_stats = [
-            float(np.mean([item.t_stat for item in items if item.t_stat is not None]))
+            finite_mean(np.asarray([item.t_stat for item in items], dtype=float))
             for items in subject_results.values() if all(item.t_stat is not None for item in items)
         ]
-
-        if not betas:
-            continue
-
-        mean_beta = float(np.mean(betas))
-        std_beta = float(np.std(betas, ddof=1)) if len(betas) > 1 else 0.0
-        mean_t = float(np.mean(t_stats)) if len(t_stats) == len(betas) else None
-
-        # Compute p-value (one-sample t-test: H0: mean_beta = 0)
         n = len(betas)
-        se = std_beta / np.sqrt(n) if n > 1 else 0.0
-        if n > 1 and std_beta > 0:
-            t_stat, p_value = stats.ttest_1samp(betas, 0)
-            p_value = float(p_value)
-
-            # 95% CI using t-distribution
-            t_crit = stats.t.ppf(0.975, n - 1)
-            ci_lower = mean_beta - t_crit * se
-            ci_upper = mean_beta + t_crit * se
-        elif n > 1:
-            # Identical subject means make the t statistic unbounded; the test
-            # is degenerate, so report no evidence rather than p=0 ("most
-            # significant") with a zero-width interval.
-            p_value = 1.0
-            ci_lower = mean_beta
-            ci_upper = mean_beta
+        mean_beta = finite_mean(betas)
+        mean_t = finite_mean(np.asarray(t_stats)) if len(t_stats) == n else None
+        if min(betas) != max(betas):
+            # Compute spread around a nearby origin, in binary-scaled units.
+            power = int(np.frexp(np.max(np.abs(betas)))[1])
+            scaled = np.ldexp(betas, -power)
+            scaled_std = float(np.std(scaled - scaled[0], ddof=1))
+            with np.errstate(over="ignore", under="ignore"):
+                std_beta = float(np.ldexp(scaled_std, power))
+                margin = float(np.ldexp(stats.t.ppf(0.975, n - 1) * scaled_std / np.sqrt(n), power))
+            ci_lower = mean_beta - margin
+            ci_upper = mean_beta + margin
+            if std_beta == 0 or not np.isfinite([std_beta, ci_lower, ci_upper]).all():
+                raise ValueError("Group uncertainty exceeds the representable range")
+            statistic = finite_mean(scaled) / scaled_std * np.sqrt(n)
+            p_value = float(2 * stats.t.sf(abs(statistic), n - 1))
         else:
+            # A single participant or identical subject means give no estimable test.
+            std_beta = 0.0
             p_value = 1.0
             ci_lower = mean_beta
             ci_upper = mean_beta

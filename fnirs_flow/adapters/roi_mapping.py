@@ -131,7 +131,7 @@ class ROIMappingManager:
 
         for roi in mapping.rois:
             if roi.roi_id == roi_id:
-                roi.channels = channels
+                roi.channels = channels.copy()
                 return True
 
         return False
@@ -230,16 +230,23 @@ def aggregate_roi_data(
     if not roi_data:
         return []
 
-    roi_array = np.array(roi_data)
+    from statistics import mean
 
-    if roi.aggregation == "mean":
-        result: list[float] = np.mean(roi_array, axis=0).tolist()
-    elif roi.aggregation == "median":
-        result = np.median(roi_array, axis=0).tolist()
+    roi_array = np.asarray(roi_data, dtype=float)
+    if len(set(roi.channels)) != len(roi.channels) or roi_array.ndim != 2 or not np.isfinite(roi_array).all():
+        raise ValueError("ROI aggregation needs unique channels with finite traces")
+
+    if roi.aggregation in {"mean", "median"}:
+        # statistics.mean sums binary64 ratios exactly, including the two
+        # central values of an even-sized sample near the float limit.
+        if roi.aggregation == "median":
+            size = len(roi_array)
+            roi_array = np.sort(roi_array, axis=0)[(size - 1) // 2:size // 2 + 1]
+        result = [float(mean(column.tolist())) for column in roi_array.T]
     elif roi.aggregation == "max":
         result = np.max(roi_array, axis=0).tolist()
     elif roi.aggregation == "min":
         result = np.min(roi_array, axis=0).tolist()
     else:
-        result = np.mean(roi_array, axis=0).tolist()
+        raise ValueError(f"Unsupported ROI aggregation {roi.aggregation!r}")
     return result

@@ -166,9 +166,10 @@ class CrossProcessLock:
                         self._start_heartbeat()
                         self._lease = lease
                         return holder
-                finally:
-                    if self._lease is not lease:
-                        lease.close()
+                except BaseException:
+                    lease.close()
+                    raise
+                lease.close()
             time.sleep(min(0.2, max(0, deadline - time.monotonic())))
 
     def _claim_holder(self, payload: str) -> bool:

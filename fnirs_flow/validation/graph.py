@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from graphlib import CycleError, TopologicalSorter
+
 from fnirs_flow.flow.meta_parameters import META_OPERATIONS, validate_meta_config
 from fnirs_flow.flow.models import FlowGraph
 from fnirs_flow.flow.port_schemas import schema_accepts
@@ -158,45 +160,15 @@ def validate_graph(flow: FlowGraph) -> tuple[list[str], list[str], list[RiskItem
     risks.extend(validate_atom_slot_contracts(flow))
     risks.extend(validate_order_and_empty_policy(flow))
 
-    # Cycle detection via DFS
-    adjacency: dict[str, list[str]] = {nid: [] for nid in node_ids}
+    # The standard library uses an iterative traversal and reports an actual
+    # closed path (including the starting vertex at both ends).
+    graph: TopologicalSorter[str] = TopologicalSorter()
     for edge in flow.edges:
-        if edge.source in adjacency:
-            adjacency[edge.source].append(edge.target)
-
-    WHITE, GRAY, BLACK = 0, 1, 2
-    color: dict[str, int] = {nid: WHITE for nid in node_ids}
-    parent: dict[str, str | None] = {nid: None for nid in node_ids}
-    cycle_end: str | None = None
-
-    def dfs(node_id: str) -> bool:
-        nonlocal cycle_end
-        color[node_id] = GRAY
-        for neighbor in adjacency.get(node_id, []):
-            if color.get(neighbor) == GRAY:
-                parent[neighbor] = node_id
-                cycle_end = neighbor
-                return True
-            if color.get(neighbor) == WHITE:
-                parent[neighbor] = node_id
-                if dfs(neighbor):
-                    return True
-        color[node_id] = BLACK
-        return False
-
-    for nid in node_ids:
-        if color[nid] == WHITE:
-            if dfs(nid):
-                # Reconstruct cycle path
-                if cycle_end is None:
-                    continue
-                path: list[str] = [cycle_end]
-                current_node: str | None = parent[cycle_end]
-                while current_node is not None and current_node != cycle_end:
-                    path.append(current_node)
-                    current_node = parent[current_node]
-                path.reverse()
-                errors.append(f"Cycle detected: {' -> '.join(path)} -> {cycle_end}")
-                break
+        if edge.source in node_set and edge.target in node_set:
+            graph.add(edge.target, edge.source)
+    try:
+        graph.prepare()
+    except CycleError as exc:
+        errors.append(f"Cycle detected: {' -> '.join(exc.args[1])}")
 
     return errors, warnings, risks

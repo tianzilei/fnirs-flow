@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from fractions import Fraction
 from typing import Any, cast
 
 import numpy as np
 
+from fnirs_flow.analysis.contrasts import contrast_covariance, weighted_estimates
 from fnirs_flow.analysis.hrf import canonical_hrf as _canonical_hrf
 
 
@@ -25,6 +27,16 @@ __all__ = [
     "first_level_glm",
     "roi_output",
 ]
+
+
+def _finite_average(values: Any) -> float:
+    return float(sum(Fraction(float(x)) for x in values) / len(values))
+
+
+def _valid_indices(indices: list[Any]) -> bool:
+    return len(set(indices)) == len(indices) and all(
+        isinstance(i, (int, np.integer)) and not isinstance(i, (bool, np.bool_)) and i >= 0 for i in indices
+    )
 
 
 def block_averaging(
@@ -50,13 +62,14 @@ def block_averaging(
     Returns:
         Dictionary with average response and metadata
     """
+    data = np.asarray(data, dtype=float)
     if data.ndim != 2 or not data.size or not np.isfinite(data).all():
         raise ValueError("Block averaging requires a finite channels-by-time matrix.")
     if events.ndim != 2 or events.shape[1] != 3:
         raise ValueError("Block averaging events require sample, duration and event ID columns.")
     samples = events[:, 0]
-    if not np.isfinite(samples).all() or np.any(samples != np.floor(samples)):
-        raise ValueError("Block averaging requires finite integer event samples.")
+    if not np.isfinite(events).all() or np.any(events != np.floor(events)) or np.any(events[:, 1] < 0):
+        raise ValueError("Block averaging requires integer event samples and IDs and nonnegative durations.")
     if (
         not np.isfinite([sfreq, *baseline_window, *response_window]).all()
         or sfreq <= 0 or baseline_window[1] > 0 or response_window[0] < 0
@@ -64,33 +77,58 @@ def block_averaging(
         raise ValueError("Use finite windows with a pre-event baseline and a post-event response.")
     if baseline_correction not in {"mean", "zscore"}:
         raise ValueError("baseline_correction must be 'mean' or 'zscore'.")
-    baseline_start, baseline_end = (round(bound * sfreq) for bound in baseline_window)
-    response_start, response_end = (round(bound * sfreq) for bound in response_window)
+    bounds = [float(bound) * float(sfreq) for bound in (*baseline_window, *response_window)]
+    if not np.isfinite(bounds).all():
+        raise ValueError("Block windows exceed the numeric range.")
+    baseline_start, baseline_end, response_start, response_end = map(round, bounds)
     if baseline_start >= baseline_end or response_start >= response_end:
         raise ValueError("Baseline and response windows must each contain at least one sample.")
 
     epochs = []
-    for sample in samples.astype(int):
+    for sample in map(int, samples):
         bl_start, bl_end = sample + baseline_start, sample + baseline_end
         start, end = sample + response_start, sample + response_end
         if bl_start < 0 or end > data.shape[1]:
             continue
         baseline = data[:, bl_start:bl_end]
-        epoch = data[:, start:end] - baseline.mean(axis=1, keepdims=True)
+        response = data[:, start:end]
         if baseline_correction == "zscore":
-            baseline_std = baseline.std(axis=1, keepdims=True)
-            if np.any(baseline_std == 0):
+            if np.any(np.all(baseline == baseline[:, :1], axis=1)):
                 raise ValueError("Z-scored block averaging requires nonconstant trial baselines.")
-            epoch = epoch / baseline_std
+            powers = np.frexp(np.max(np.abs(baseline), axis=1, keepdims=True))[1]
+            baseline = np.ldexp(baseline, -powers)
+            with np.errstate(over="ignore"):
+                response = np.ldexp(response, -powers)
+            centered = baseline - baseline[:, :1]
+            epoch = (response - baseline[:, :1]) - centered.mean(axis=1, keepdims=True)
+            with np.errstate(over="ignore"):
+                epoch /= centered.std(axis=1, keepdims=True)
+        else:
+            # Preserve the reference order of operations for nearly equal trials.
+            powers = np.frexp(np.max(np.abs(baseline), axis=1, keepdims=True))[1]
+            mean = np.ldexp(np.ldexp(baseline, -powers).mean(axis=1, keepdims=True), powers)
+            with np.errstate(over="ignore"):
+                epoch = response - mean
+        if not np.isfinite(epoch).all():
+            raise ValueError("Block response exceeds the numeric range.")
         epochs.append(epoch)
     if not epochs:
         raise ValueError("No events have both a complete baseline and response window.")
 
     epoch_array = np.stack(epochs)
     n_trials = len(epochs)
-    std = epoch_array.std(axis=0, ddof=1) if n_trials > 1 else None
+    powers = np.frexp(np.max(np.abs(epoch_array), axis=0))[1]
+    scaled = np.ldexp(epoch_array, -powers)
+    with np.errstate(over="ignore"):
+        std = np.ldexp(scaled.std(axis=0, ddof=1), powers) if n_trials > 1 else None
+        average = np.ldexp(scaled.mean(axis=0), powers)
+    if std is not None and not np.isfinite(std).all():
+        raise ValueError("Block dispersion exceeds the numeric range.")
+    cancellation = np.abs(average) < 1e-7 * np.max(np.abs(epoch_array), axis=0)
+    for channel, sample in zip(*np.nonzero(cancellation | ~np.isfinite(average)), strict=True):
+        average[channel, sample] = _finite_average(epoch_array[:, channel, sample])
     return {
-        "average": epoch_array.mean(axis=0),
+        "average": average,
         "std": std,
         "sem": std / np.sqrt(n_trials) if std is not None else None,
         "n_trials": n_trials,
@@ -109,6 +147,8 @@ def block_averaging(
 
 def stimulus_sample_bounds(onset: int, duration: int, n_samples: int) -> tuple[int, int] | None:
     """Return the half-open interval assigned to the GLM stimulus regressor."""
+    if not np.isfinite([onset, duration]).all() or int(onset) != onset or int(duration) != duration:
+        raise ValueError("Event onset and duration must be finite integer sample counts")
     start = max(0, int(onset))
     if duration < 0:
         raise ValueError("Event duration must be nonnegative")
@@ -141,8 +181,18 @@ def build_design_matrix(
     """
     if events.ndim != 2 or events.shape[1] < 3:
         raise ValueError("events must be an (n_events, 3) array")
-    if sfreq <= 0:
+    if not np.isfinite(sfreq) or sfreq <= 0:
         raise ValueError("sfreq must be positive")
+    if not np.isfinite(events[:, :3]).all() or np.any(events[:, :3] != np.floor(events[:, :3])):
+        raise ValueError("GLM event samples, durations and identifiers must be finite integers")
+    if (len(set(event_id.values())) != len(event_id)
+            or any(isinstance(code, (bool, np.bool_)) or not isinstance(code, (int, np.integer))
+                   for code in event_id.values())
+            or not set(events[:, 2]).issubset(event_id.values())):
+        raise ValueError("GLM event identifiers must be unique integers and cover the input events")
+    if (isinstance(drift_order, (bool, np.bool_)) or not isinstance(drift_order, (int, np.integer))
+            or drift_order < 0 or not 0 <= high_pass < sfreq / 2):
+        raise ValueError("GLM requires a nonnegative integer drift order and high-pass below Nyquist.")
 
     # Build duration-aware stimulus functions, then convolve with the selected
     # canonical HRF. The second events column stores duration in samples for
@@ -178,6 +228,8 @@ def build_design_matrix(
 
     columns = [*condition_columns, *nuisance_columns, np.ones(n_samples)]
     regressor_names.append("constant")
+    if len(set(regressor_names)) != len(regressor_names):
+        raise ValueError("Condition names must be distinct from the generated GLM regressors.")
     X = np.column_stack(columns)
 
     return {
@@ -240,6 +292,9 @@ def first_level_glm(
     short_channels = set(design_matrix.get("short_channel_indices", ()))
     qc_excluded = set(design_matrix.get("qc_excluded_indices", ()))
     excluded = short_channels | qc_excluded
+    if any(isinstance(i, (bool, np.bool_)) or not isinstance(i, (int, np.integer))
+           or not 0 <= i < data.shape[0] for i in excluded):
+        raise ValueError("GLM excluded channel indices must address original signal rows.")
     channel_indices = [index for index in range(data.shape[0]) if index not in excluded]
     if qc_excluded and not channel_indices:
         raise ValueError("QC_NO_USABLE_PAIRS: all GLM channels excluded")
@@ -248,7 +303,9 @@ def first_level_glm(
     if short_channels:
         from fnirs_flow.adapters.mne_nirs_nuisance import nuisance_signal_identity
 
-        if design_matrix.get("short_channel_input_identity") != nuisance_signal_identity(raw, data):
+        if not design_matrix.get("short_channel_input_identity") or (
+            design_matrix["short_channel_input_identity"] != nuisance_signal_identity(raw, data)
+        ):
             raise ValueError("The nuisance design and GLM must consume the same haemoglobin recording and channels.")
     if excluded:
         data = data[channel_indices]
@@ -328,6 +385,7 @@ def first_level_glm(
         ar_stats: list[np.ndarray] = []
         ar_residuals: list[np.ndarray] = []
         ar_covariances: list[np.ndarray] = []
+        ar_factors: list[np.ndarray] = []
         ar_rhos: list[float | None] = []
         ar_iterations: list[int] = []
         ar_df = X.shape[0] - X.shape[1]
@@ -341,15 +399,18 @@ def first_level_glm(
                 raise ValueError(f"AR(1) fit failed for channel index {channel_index}: {exc}") from exc
             if fit["df"] != ar_df:
                 raise ValueError(f"AR(1) whitening made the design rank deficient for channel index {channel_index}.")
-            beta = np.asarray(fit["beta"], dtype=float) * scale
-            covariance = (np.asarray(fit["covariance"], dtype=float) * scale) * scale
-            residuals = np.asarray(fit["residuals"], dtype=float) * scale
-            if not all(np.isfinite(value).all() for value in (beta, covariance, residuals)):
+            with np.errstate(over="ignore"):
+                beta = np.asarray(fit["beta"], dtype=float) * scale
+                covariance = (np.asarray(fit["covariance"], dtype=float) * scale) * scale
+                residuals = np.asarray(fit["residuals"], dtype=float) * scale
+                factors = np.asarray(fit["covariance_factor"], dtype=float) * scale
+            if not all(np.isfinite(value).all() for value in (beta, covariance, residuals, factors)):
                 raise ValueError(f"AR(1) fit exceeds the numeric range for channel index {channel_index}.")
             ar_betas.append(beta)
             ar_stats.append(np.asarray(fit["statistic"], dtype=float))
             ar_residuals.append(residuals)
             ar_covariances.append(covariance)
+            ar_factors.append(factors)
             ar_rhos.append(float(cast(Any, fit["ar1_rho"])) if fit["ar1_rho_estimable"] else None)
             ar_iterations.append(int(cast(Any, fit["ar_iterations"])))
         return {
@@ -357,6 +418,7 @@ def first_level_glm(
             "t_stats": np.asarray(ar_stats),
             "residuals": np.asarray(ar_residuals),
             "covariances": np.asarray(ar_covariances),
+            "covariance_factors": np.asarray(ar_factors),
             "n_channels": n_channels,
             "channel_indices": channel_indices,
             "chromophores": chromophores,
@@ -393,8 +455,10 @@ def first_level_glm(
     basis = vt.T / singular
     scaled_betas = np.einsum("ck,rk->cr", projected, basis)
     scaled_residuals = scaled_data - np.einsum("ck,nk->cn", projected, u)
-    betas = scaled_betas * data_scale / column_scale
-    residuals = scaled_residuals * data_scale
+    mantissa, power = np.frexp(data_scale)
+    with np.errstate(over="ignore"):
+        betas = np.ldexp(scaled_betas * mantissa, power - (exponents - 1))
+        residuals = scaled_residuals * data_scale
     df = X.shape[0] - X.shape[1]
     residual_norm = np.linalg.norm(scaled_residuals, axis=1)
     sigma = residual_norm / np.sqrt(df)
@@ -448,11 +512,23 @@ def estimate_contrast(
         raise ValueError("Contrast estimation requires a finite channels-by-regressors beta matrix.")
     n_channels = glm_result["n_channels"]
     channel_indices = list(glm_result.get("channel_indices", range(n_channels)))
-    n_conditions = int(glm_result.get("n_conditions", len(glm_result.get("conditions", []))))
-    n_regressors = int(glm_result.get("n_regressors", betas.shape[1]))
+    n_conditions = glm_result.get("n_conditions", len(glm_result.get("conditions", [])))
+    n_regressors = glm_result.get("n_regressors", betas.shape[1])
     model_conditions = [str(value) for value in glm_result.get("conditions", [])]
     regressor_names = [str(value) for value in glm_result.get("regressor_names", [])]
+    if (any(isinstance(size, (bool, np.bool_)) or not isinstance(size, (int, np.integer))
+            for size in (n_channels, n_conditions, n_regressors))
+            or betas.shape != (n_channels, n_regressors) or len(channel_indices) != n_channels
+            or not _valid_indices(channel_indices) or n_conditions != len(model_conditions)):
+        raise ValueError("GLM contrast dimensions and original channel indices must match the beta matrix.")
+    if ((regressor_names and len(regressor_names) != n_regressors)
+            or len(set(regressor_names)) != len(regressor_names)
+            or len(set(model_conditions)) != len(model_conditions)):
+        raise ValueError("GLM contrast names must be unique and aligned to the model.")
 
+    contrast_names = [str(item.get("name", "unknown")) for item in contrasts]
+    if len(set(contrast_names)) != len(contrast_names):
+        raise ValueError("Contrast names must be unique to identify channel results.")
     contrast_results = []
 
     for contrast in contrasts:
@@ -488,11 +564,11 @@ def estimate_contrast(
                 f"{n_conditions} condition weights or {n_regressors} regressor weights"
             )
 
-        if not np.isfinite(weights).all():
+        if weights.shape != (betas.shape[1],) or not np.isfinite(weights).all():
             raise ValueError(f"Contrast '{name}' must use finite weights.")
-        c_betas = betas @ weights
-        if not np.isfinite(c_betas).all():
-            raise ValueError(f"Contrast '{name}' produced a non-finite estimate.")
+        if not weights.any():
+            raise ValueError(f"Contrast '{name}' cannot have all-zero weights.")
+        c_betas = weighted_estimates(weights[None, :], betas)[0]
         result = {
             "name": name,
             "weights": weights.tolist(),
@@ -503,20 +579,37 @@ def estimate_contrast(
         if glm_result.get("noise_model") == "ar1":
             from scipy import stats
 
-            from fnirs_flow.analysis.contrasts import contrast_covariance
-
             covariance = np.asarray(glm_result["covariances"], dtype=float)
             if covariance.shape != (n_channels, n_regressors, n_regressors) or not np.isfinite(covariance).all():
                 raise ValueError("AR(1) contrast estimation requires finite coefficient covariance for each channel.")
-            contrast_weights = weights[None, :]
-            variances = contrast_covariance(covariance, contrast_weights, contrast_weights)[:, 0, 0]
-            if not np.isfinite(variances).all():
-                raise ValueError(f"Contrast '{name}' produced a non-finite variance.")
-            standard_errors = np.sqrt(np.maximum(variances, 0))
-            statistics = np.divide(
-                c_betas, standard_errors, out=np.full_like(c_betas, np.nan), where=standard_errors > 0,
-            )
-            df = int(glm_result["df"])
+            if "covariance_factors" in glm_result:
+                factors = np.asarray(glm_result["covariance_factors"], dtype=float)
+                if factors.shape != covariance.shape or not np.isfinite(factors).all():
+                    raise ValueError("AR(1) covariance factors do not match the model.")
+                projection = weighted_estimates(weights[None, :], factors.transpose(0, 2, 1).reshape(-1, n_regressors))
+                with np.errstate(over="ignore"):
+                    standard_errors = np.hypot.reduce(projection.reshape(n_channels, n_regressors), axis=1)
+            else:
+                exponent = np.frexp(np.max(np.abs(weights)))[1]
+                contrast_weights = np.ldexp(weights[None, :], -exponent)
+                variances = contrast_covariance(covariance, contrast_weights, contrast_weights)[:, 0, 0]
+                if not np.isfinite(variances).all() or (variances < 0).any():
+                    raise ValueError(f"Contrast '{name}' produced an invalid variance.")
+                with np.errstate(over="ignore"):
+                    standard_errors = np.ldexp(np.sqrt(variances), exponent)
+            if not np.isfinite(standard_errors).all():
+                raise ValueError("AR(1) contrast standard error exceeds the numeric range.")
+            with np.errstate(over="ignore"):
+                statistics = np.divide(
+                    c_betas, standard_errors, out=np.full_like(c_betas, np.nan), where=standard_errors > 0,
+                )
+            if np.isinf(statistics).any():
+                raise ValueError("AR(1) contrast statistic exceeds the numeric range.")
+            df = glm_result["df"]
+            if (isinstance(df, (bool, np.bool_)) or not isinstance(df, (int, float, np.integer, np.floating))
+                    or not np.isfinite(df) or df < 1 or int(df) != df):
+                raise ValueError("AR(1) inference requires positive integral degrees of freedom.")
+            df = int(df)
             result.update({
                 "standard_error": standard_errors,
                 "t_statistic": statistics,
@@ -547,6 +640,12 @@ def channel_output(contrast_result: dict[str, Any]) -> dict[str, Any]:
     channels = []
     channel_indices = list(contrast_result.get("channel_indices", range(contrast_result["n_channels"])))
     chromophores = contrast_result.get("chromophores", [])
+    rows = contrast_result["contrasts"]
+    if (len(channel_indices) != contrast_result["n_channels"] or not _valid_indices(channel_indices)
+            or len(rows) != contrast_result["n_contrasts"] or len({str(row["name"]) for row in rows}) != len(rows)
+            or any(list(row.get("channel_indices", channel_indices)) != channel_indices
+                   or np.shape(row["contrast_values"]) != (len(channel_indices),) for row in rows)):
+        raise ValueError("Channel indices, estimates, and unique contrast names must align.")
     if chromophores and len(chromophores) != len(channel_indices):
         raise ValueError("Channel types and contrast rows must align")
     for i, original_index in enumerate(channel_indices):
@@ -598,6 +697,8 @@ def roi_output(
         }
 
     channels = channel_results["channels"]
+    if not _valid_indices([channel.get("channel_idx") for channel in channels]):
+        raise ValueError("ROI input must contain unique nonnegative channel indices.")
     rois = []
     for roi_name, channel_indices in roi_mapping.items():
         if (
@@ -621,7 +722,7 @@ def roi_output(
             for key in sorted({k for channel in members for k in channel if k.endswith("_beta")}):
                 values = [channel[key] for channel in members if key in channel]
                 if len(values) == len(members) and np.isfinite(values).all():
-                    roi_data[f"{key}_mean"] = float(np.mean(values))
+                    roi_data[f"{key}_mean"] = _finite_average(values)
             rois.append(roi_data)
 
     return {

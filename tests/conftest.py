@@ -12,6 +12,16 @@ from typing import Any
 import pytest
 
 
+@pytest.hookimpl(tryfirst=True)
+def pytest_cmdline_main(config):
+    """Only a bare invocation at the project root selects the complete suite."""
+    if config.invocation_params.args or Path.cwd().resolve() != Path(__file__).resolve().parents[1]:
+        return None
+    from tests.full_suite import run_complete
+
+    return run_complete(config)
+
+
 def pytest_configure(config):
     """Isolate test runtime files and register custom markers."""
     basetemp = config.getoption("basetemp")

@@ -89,11 +89,11 @@ def _format_qc(qc_summary: dict[str, Any] | None) -> str:
         return "Quality-control results were not supplied."
 
     lines = []
-    if qc_summary.get("sci_threshold"):
+    if qc_summary.get("sci_threshold") is not None:
         lines.append(f"Scalp Coupling Index (SCI) threshold: {qc_summary['sci_threshold']}")
-    if qc_summary.get("n_channels_excluded"):
+    if qc_summary.get("n_channels_excluded") is not None:
         lines.append(f"Channels excluded: {qc_summary['n_channels_excluded']}")
-    if qc_summary.get("n_subjects_excluded"):
+    if qc_summary.get("n_subjects_excluded") is not None:
         lines.append(f"Subjects excluded due to data quality: {qc_summary['n_subjects_excluded']}")
 
     return ". ".join(lines) + "." if lines else "The supplied QC summary lacks reportable metrics."

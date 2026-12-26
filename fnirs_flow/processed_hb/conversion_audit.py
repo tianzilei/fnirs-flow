@@ -46,7 +46,11 @@ def validate_txt_to_snirf_roundtrip_audit(
         "input_txt_sha256",
         "output_snirf_sha256",
     )
-    missing = [key for key in required_text if not str(payload.get(key, "")).strip()]
+    if not isinstance(payload, dict):
+        raise ValueError("CONVERSION_AUDIT_REQUIRED_FIELD_MISSING: expected an object")
+    missing = [
+        key for key in required_text if not isinstance(payload.get(key), str) or not payload[key].strip()
+    ]
     if missing:
         raise ValueError(f"CONVERSION_AUDIT_REQUIRED_FIELD_MISSING: {', '.join(missing)}")
     for key in ("input_txt_sha256", "output_snirf_sha256", "converter_commit"):

@@ -145,7 +145,7 @@ def freeze_processed_hb_feature_artifacts(
     hashes = {p.relative_to(root).as_posix(): sha256_file(p) for p in files}
 
     def digest(path):
-        return sha256_file(Path(path)) if path and Path(path).exists() else ""
+        return sha256_file(Path(path)) if path and Path(path).is_file() else ""
 
     dependency_versions = {}
     for package in ("fnirs-flow", "numpy", "scipy", "scikit-learn", "pydantic"):
@@ -178,7 +178,7 @@ def freeze_processed_hb_feature_artifacts(
         "random_seed": random_seed,
         "approval_status": approval_status,
     }
-    if not software_version or not git_commit:
+    if not software_version.strip() or not git_commit.strip():
         raise ValueError("software_version and git_commit are required for a freeze")
     missing_hashes = [
         key
@@ -190,19 +190,22 @@ def freeze_processed_hb_feature_artifacts(
     identity_sha256 = feature_freeze_identity_sha256(manifest)
     manifest["freeze_identity_sha256"] = identity_sha256
     target = root / (f"feature_freeze_manifest_{freeze_id}.json" if freeze_id else "feature_freeze_manifest.json")
-    if target.exists() and not overwrite:
+    def matches(path: Path) -> bool:
         try:
-            existing = json.loads(target.read_text(encoding="utf-8"))
-            if existing.get("freeze_identity_sha256") == identity_sha256:
-                return target
-        except Exception:
-            pass
-        suffix = f"_{identity_sha256[:12]}"
-        stem = target.stem
-        target = target.with_name(f"{stem}{suffix}.json")
+            existing = json.loads(path.read_text(encoding="utf-8"))
+            return (
+                existing["freeze_identity_sha256"] == identity_sha256
+                and feature_freeze_identity_sha256(existing) == identity_sha256
+            )
+        except (KeyError, TypeError, ValueError):
+            return False
+
+    if target.exists() and not overwrite:
+        if matches(target):
+            return target
+        target = target.with_name(f"{target.stem}_{identity_sha256[:12]}.json")
         if target.exists():
-            existing = json.loads(target.read_text(encoding="utf-8"))
-            if existing.get("freeze_identity_sha256") == identity_sha256:
+            if matches(target):
                 return target
             raise FileExistsError(f"freeze identity collision: {target}")
     target.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")

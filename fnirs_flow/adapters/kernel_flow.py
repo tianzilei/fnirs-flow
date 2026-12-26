@@ -24,6 +24,13 @@ def _order(group, orders):
     return orders[_index(group, "dataTypeIndex", len(orders))]
 
 
+def _time_axis(block):
+    values = np.asarray(block["time"][()], dtype=float).squeeze()
+    if values.ndim != 1 or values.size < 2 or not np.isfinite(values).all():
+        raise ValueError("Invalid Kernel time axis")
+    return values
+
+
 def read_kernel_flow(path: Path, moment_order: int = 0):
     """Select one moment. Only photon counts are CW-compatible intensities.
 
@@ -56,7 +63,8 @@ def read_kernel_flow(path: Path, moment_order: int = 0):
             labels = probe[key + "Labels"].asstr()[:]
             pos = probe[key + "Pos3D"][:] * scale
             if (
-                pos.shape != (len(labels), 3)
+                labels.ndim != 1
+                or pos.shape != (len(labels), 3)
                 or not np.isfinite(pos).all()
                 or len(set(labels)) != len(labels)
                 or not all(re.fullmatch(rf"M\d+{letter}\d+", label) for label in labels)
@@ -65,25 +73,33 @@ def read_kernel_flow(path: Path, moment_order: int = 0):
             positions.append(pos)
         sources, detectors = positions
         waves = probe["wavelengths"][:]
-        if not np.isfinite(waves).all() or np.any(waves <= 0):
+        if (waves.ndim != 1 or not waves.size or not np.isfinite(waves).all()
+                or np.any(waves <= 0) or len(set(waves)) != len(waves)):
             raise ValueError("Invalid wavelengths")
         blocks = [nirs[k] for k in nirs if re.fullmatch(r"data\d+", k)]
         by_order = {_order(block["measurementList1"], orders): block for block in blocks}
         if len(blocks) != 3 or set(by_order) != {0, 1, 2}:
             raise ValueError("Expected three distinct Kernel moments")
         block = by_order[moment_order]
-        times = block["time"][:].reshape(-1)
-        delta = np.diff(times)
+        times = _time_axis(block)
+        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+            delta = np.diff(times)
+            interval = (times[-1] - times[0]) / delta.size
+            sfreq = 1 / interval
         if (
-            not delta.size
-            or not np.isfinite(times).all()
+            not np.isfinite(sfreq) or sfreq <= 0
             or np.any(delta <= 0)
-            or not np.allclose(delta, delta.mean(), rtol=1e-4)
-            or any(not np.array_equal(times, b["time"][:].reshape(-1)) for b in blocks)
+            or not np.allclose(delta, interval, rtol=1e-4, atol=0)
+            or any(not np.array_equal(times, _time_axis(b)) for b in blocks)
         ):
             raise ValueError("Kernel moments require a shared, uniform time axis")
         data = block["dataTimeSeries"][:]
-        if data.ndim != 2 or data.shape[0] != len(times) or not np.isfinite(data).all():
+        lists = {k for k in block if re.fullmatch(r"measurementList\d+", k)}
+        if (
+            data.ndim != 2 or data.shape[0] != len(times) or not np.isrealobj(data)
+            or not np.isfinite(data).all() or (moment_order == 0 and np.any(data < 0))
+            or lists != {f"measurementList{i + 1}" for i in range(data.shape[1])}
+        ):
             raise ValueError("Invalid Kernel measurement matrix")
         unit = ("dimensionless", "picosecond", "picosecond ** 2")[moment_order]
         names, locations = [], []
@@ -94,11 +110,12 @@ def read_kernel_flow(path: Path, moment_order: int = 0):
             s = _index(item, "sourceIndex", len(sources))
             d = _index(item, "detectorIndex", len(detectors))
             wave = waves[_index(item, "wavelengthIndex", len(waves))]
-            names.append(f"S{s + 1}_D{d + 1} {wave:g}" + (f" M{moment_order}" if moment_order else ""))
-            locations.append(np.r_[(sources[s] + detectors[d]) / 2, sources[s], detectors[d], wave])
+            label = np.format_float_positional(wave, trim="-")
+            names.append(f"S{s + 1}_D{d + 1} {label}" + (f" M{moment_order}" if moment_order else ""))
+            locations.append(np.r_[sources[s] / 2 + detectors[d] / 2, sources[s], detectors[d], wave])
         if not names or len(set(names)) != len(names):
             raise ValueError("Empty or duplicate Kernel measurements")
-        info = mne.create_info(names, 1 / delta.mean(), "misc" if moment_order else "fnirs_cw_amplitude")
+        info = mne.create_info(names, sfreq, "misc" if moment_order else "fnirs_cw_amplitude")
         info["description"] = f"Kernel Flow moment {moment_order} ({unit})"
         for channel, loc in zip(info["chs"], locations, strict=True):
             channel["loc"][:10] = loc
@@ -107,7 +124,18 @@ def read_kernel_flow(path: Path, moment_order: int = 0):
         for key in nirs:
             if re.fullmatch(r"stim\d+", key):
                 stim = nirs[key]
-                annotations.extend((row[0] - times[0], row[1], stim["name"].asstr()[()]) for row in stim["data"][:])
+                events = stim["data"][()]
+                if events.ndim != 2 or events.shape[1] < 2:
+                    raise ValueError("Expected Kernel stimulus onset and duration columns")
+                # Extra vendor metadata columns may contain missing values.
+                with np.errstate(over="ignore", invalid="ignore"):
+                    onset = events[:, 0].astype(float) - times[0]
+                    duration = events[:, 1].astype(float)
+                    end = onset + duration
+                if not np.isfinite([onset, duration, end]).all() or np.any(duration < 0):
+                    raise ValueError("Invalid Kernel stimulus timing")
+                label = stim["name"].asstr()[()]
+                annotations.extend((t, d, label) for t, d in zip(onset, duration, strict=True))
         if annotations:
             raw.set_annotations(mne.Annotations(*zip(*annotations)))
         return raw

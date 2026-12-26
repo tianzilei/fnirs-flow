@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from fnirs_flow.data.tabular import numeric_cell
+
 
 @dataclass(frozen=True)
 class ProcessedHbArtifactMask:
@@ -25,8 +27,8 @@ def detect_processed_hb_artifacts(
     derivative_z_threshold: float = 8.0,
     level_z_threshold: float = 8.0,
     padding_seconds_each_side: float = 0.5,
-    policy_id: str = "processed_hb_robust_derivative_level_v1",
-    policy_version: str = "1",
+    policy_id: str = "processed_hb_robust_derivative_level_v2",
+    policy_version: str = "2",
 ) -> ProcessedHbArtifactMask:
     """Detect HbO/HbR artifacts without targets or cross-record fitting.
 
@@ -38,6 +40,8 @@ def detect_processed_hb_artifacts(
 
     from .windows import _normalized_signal
 
+    if not np.isfinite([derivative_z_threshold, level_z_threshold, padding_seconds_each_side]).all():
+        raise ValueError("Artifact thresholds and padding must be finite")
     if derivative_z_threshold <= 0 or level_z_threshold <= 0:
         raise ValueError("artifact z thresholds must be positive")
     if padding_seconds_each_side < 0:
@@ -47,16 +51,27 @@ def detect_processed_hb_artifacts(
         raise ValueError("at least three samples are required for artifact detection")
 
     def robust_z(values: Any) -> Any:
-        center = np.nanmedian(values, axis=0)
-        scale = 1.4826 * np.nanmedian(np.abs(values - center), axis=0)
-        fallback = np.nanstd(values, axis=0)
-        scale = np.where(np.isfinite(scale) & (scale > 1e-12), scale, fallback)
-        scale = np.where(np.isfinite(scale) & (scale > 1e-12), scale, 1.0)
-        return np.abs(values - center) / scale
+        result = np.zeros_like(values)
+        for col, series in enumerate(values.T):
+            use = np.isfinite(series)
+            if not use.any():
+                continue
+            observed = series[use]
+            deviations = np.abs(observed - np.median(observed))
+            scale = 1.4826 * np.median(deviations) or np.std(observed)
+            if scale > 0:
+                with np.errstate(over="ignore"):
+                    result[use, col] = deviations / scale
+        return result
+
+    def normalized(values: Any) -> Any:
+        # A common scale per channel leaves z unchanged and also protects differencing.
+        finite = np.isfinite(values)
+        power = np.frexp(np.max(np.where(finite, np.abs(values), 0.0), axis=0))[1]
+        return np.where(finite, np.ldexp(values, -power), np.nan)
 
     finite = np.isfinite(hbo) & np.isfinite(hbr)
-    safe_hbo = np.where(np.isfinite(hbo), hbo, np.nan)
-    safe_hbr = np.where(np.isfinite(hbr), hbr, np.nan)
+    safe_hbo, safe_hbr = normalized(hbo), normalized(hbr)
     mask = (
         (~finite)
         | (robust_z(safe_hbo) >= level_z_threshold)
@@ -66,13 +81,13 @@ def detect_processed_hb_artifacts(
         (robust_z(np.diff(safe_hbo, axis=0)) >= derivative_z_threshold)
         | (robust_z(np.diff(safe_hbr, axis=0)) >= derivative_z_threshold)
     )
-    dt = float(np.median(np.diff(times)))
-    pad = int(np.ceil(padding_seconds_each_side / dt))
-    if pad:
-        original = mask.copy()
-        for offset in range(1, pad + 1):
-            mask[offset:] |= original[:-offset]
-            mask[:-offset] |= original[offset:]
+    if padding_seconds_each_side:
+        # Dilation is defined in clock seconds, including on irregular sample grids.
+        with np.errstate(over="ignore"):
+            left = np.searchsorted(times, np.nextafter(times - padding_seconds_each_side, -np.inf))
+            right = np.searchsorted(times, np.nextafter(times + padding_seconds_each_side, np.inf), side="right")
+        counts = np.vstack((np.zeros(mask.shape[1], dtype=np.int64), np.cumsum(mask, axis=0)))
+        mask = counts[right] > counts[left]
     contract = {
         "policy_id": policy_id,
         "policy_version": policy_version,
@@ -110,6 +125,8 @@ def read_processed_hb_artifact_mask(
     """
     import numpy as np
 
+    if not np.isfinite(max_time_deviation_s) or max_time_deviation_s < 0:
+        raise ValueError("ARTIFACT_MASK_ALIGNMENT_EXCEEDED: invalid tolerance")
     source = Path(path)
     payload = source.read_bytes()
     with source.open(newline="", encoding="utf-8-sig") as stream:
@@ -125,7 +142,7 @@ def read_processed_hb_artifact_mask(
     expected_numbers = [parse_channel_number(name) for name in expected]
     observed_numbers = [parse_channel_number(name) for name in observed]
     if (
-        None in expected_numbers or None in observed_numbers
+        not expected_numbers or None in expected_numbers or None in observed_numbers
         or len(set(expected_numbers)) != len(expected_numbers)
         or len(set(observed_numbers)) != len(observed_numbers)
         or set(observed_numbers) != set(expected_numbers)
@@ -135,8 +152,10 @@ def read_processed_hb_artifact_mask(
     aligned_columns = [by_number[number] for number in expected_numbers]
     if not rows:
         raise ValueError("ARTIFACT_MASK_EMPTY")
+    if any(None in row for row in rows):
+        raise ValueError("ARTIFACT_MASK_SCHEMA_INVALID: extra column")
     try:
-        source_time = np.asarray([float(row["time_s"]) for row in rows], dtype=float)
+        source_time = np.asarray([numeric_cell(row["time_s"]) for row in rows], dtype=float)
     except (TypeError, ValueError) as exc:
         raise ValueError("ARTIFACT_MASK_TIME_INVALID") from exc
     if not np.isfinite(source_time).all() or np.any(np.diff(source_time) <= 0):
@@ -153,12 +172,17 @@ def read_processed_hb_artifact_mask(
             source_mask[row_index, channel_index] = value in truth
 
     target = np.asarray(target_time_s, dtype=float)
-    if target.ndim != 1 or not np.isfinite(target).all():
+    if target.ndim != 1 or not target.size or not np.isfinite(target).all() or np.any(target[1:] <= target[:-1]):
         raise ValueError("ARTIFACT_MASK_TARGET_TIME_INVALID")
     right = np.searchsorted(source_time, target, side="left")
     right = np.clip(right, 0, len(source_time) - 1)
     left = np.clip(right - 1, 0, len(source_time) - 1)
-    choose_left = np.abs(target - source_time[left]) <= np.abs(source_time[right] - target)
+    left_distance = np.abs(target - source_time[left])
+    right_distance = np.abs(source_time[right] - target)
+    ambiguous = (left != right) & np.isclose(left_distance, right_distance, rtol=1e-12, atol=0)
+    if ambiguous.any():
+        raise ValueError("ARTIFACT_MASK_TIME_INVALID: target is equidistant from two samples")
+    choose_left = left_distance < right_distance
     nearest = np.where(choose_left, left, right)
     deviation = np.abs(target - source_time[nearest])
     if np.any(deviation > float(max_time_deviation_s)):

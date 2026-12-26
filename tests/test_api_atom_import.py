@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from fnirs_flow.api.app import app
 from fnirs_flow.registry import atom_templates
+from tests.data_paths import DATA_ROOT
 
 ENDPOINT = "/api/atom-templates/import"
 EXAMPLE = Path(__file__).resolve().parents[1] / "webui/src/features/atoms/atom-template.json"
@@ -95,6 +96,18 @@ def test_invalid_batch_never_partially_installs(client, tmp_path, filename, valu
     assert client.get("/api/atom-registry-status").json()["local_templates"] == 0
 
 
+def test_concurrent_unrelated_imports_wait_for_publication(client, tmp_path):
+    def install(index):
+        declaration = dict(DEFINITION, template_id=f"variant_{index}")
+        return client.post(ENDPOINT, json={"filename": "preset.json", "content": json.dumps(declaration)})
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        responses = list(pool.map(install, range(4)))
+    assert [item.status_code for item in responses] == [200] * 4
+    assert len(list((tmp_path / "atoms").glob("*.json"))) == 4
+    assert client.get("/api/atom-registry-status").json()["local_templates"] == 4
+
+
 def test_concurrent_import_installs_one_whole_batch(client, tmp_path):
     definitions = [DEFINITION, dict(DEFINITION, template_id="local_other", operation="other")]
     payload = {"filename": "examples.json", "content": json.dumps({"templates": definitions})}
@@ -112,7 +125,7 @@ def test_imported_preset_compiles_connects_and_runs_after_project_trust(client, 
     from fnirs_flow.exporters.package_importer import trust_atom
     from fnirs_flow.flow.serialization import load_canonical_flow
 
-    sample = EXAMPLE.parents[4] / "Sample/BIDS-NIRS-Tapping-master/sub-01/nirs"
+    sample = DATA_ROOT / "Sample/BIDS-NIRS-Tapping-master/sub-01/nirs"
     recording = sample / "sub-01_task-tapping_nirs.snirf"
     if not recording.is_file():
         pytest.skip("Public Tapping recording unavailable.")
@@ -278,7 +291,7 @@ def test_registered_python_runs_on_tapping_without_module_installation(client, t
     from fnirs_flow.exporters.package_importer import trust_atom
     from fnirs_flow.flow.serialization import load_canonical_flow
 
-    sample = EXAMPLE.parents[4] / "Sample/BIDS-NIRS-Tapping-master/sub-01/nirs"
+    sample = DATA_ROOT / "Sample/BIDS-NIRS-Tapping-master/sub-01/nirs"
     recording = sample / "sub-01_task-tapping_nirs.snirf"
     if not recording.is_file():
         pytest.skip("Public Tapping recording unavailable.")

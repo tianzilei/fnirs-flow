@@ -43,6 +43,7 @@ from fnirs_flow.api.router_dependencies import bind_router_context, current_stor
 from fnirs_flow.application.data_use_cases import resolve_project_data_path
 from fnirs_flow.application.errors import ProjectRevisionConflictError
 from fnirs_flow.flow.empty_markers import normalize_empty_markers
+from fnirs_flow.flow.operation_parameters import canonical_operation, resolve_operation
 from fnirs_flow.flow.serialization import load_canonical_flow
 from fnirs_flow.validation.api import validate_flow
 
@@ -68,7 +69,7 @@ async def _run_ai(operation: Callable[..., _Advice], *args: Any) -> _Advice:
     queued.add_done_callback(lambda _: _AI_SLOTS.release())
     try:
         return await asyncio.wait_for(asyncio.wrap_future(queued), timeout=_AI_REQUEST_DEADLINE_SECONDS)
-    except TimeoutError as exc:
+    except (asyncio.TimeoutError, TimeoutError) as exc:
         raise api_error(504, "AI_PROVIDER_TIMEOUT", "The AI request deadline expired.", "ai_provider",
                         recoverable=True, suggested_action="Retry with a shorter request or a faster model.") from exc
 
@@ -118,8 +119,10 @@ def _draft_generation_inputs(body: dict[str, Any], ai_settings: dict[str, Any]) 
             settings.pop("direct_import", None)
             if generated.get("usage"):
                 settings["usage"] = generated["usage"]
-            if external_flow is not None:
-                external_flow.setdefault("metadata", {}).setdefault("ai_generation", {})["settings"] = settings
+            if not external_flow:
+                raise api_error(502, "AI_PROVIDER_REQUEST_FAILED", "The provider supplied no usable draft.",
+                                "ai_draft", recoverable=True, suggested_action="Check the model response.")
+            external_flow.setdefault("metadata", {}).setdefault("ai_generation", {})["settings"] = settings
     return {"assumptions": assumptions, "user_confirmations": user_confirmations, "external_flow": external_flow}
 
 
@@ -236,28 +239,45 @@ def _draft_task_event_errors(store: Any, project_id: str, draft: dict[str, Any])
     if (draft.get("data_semantics") or {}).get("branch") == "vendor_processed_hb":
         return []
     atoms = draft.get("flow_atoms") or []
-    design = next((atom.get("config") or {} for atom in atoms if atom.get("operation") == "study_design"), None)
-    if design is None or not any(atom.get("operation") == "build_design_matrix" for atom in atoms):
+    # Apply the compiler's project > study-design Atom > matrix precedence.
+    declaration = next((
+        atom.get("config") or {} for atom in atoms
+        if (atom.get("operation") or atom.get("atom_type")) == "study_design"
+    ), {})
+    design = {**declaration, **(draft.get("study_design") or {})}
+    models = []
+    for atom in atoms:
+        config = atom.get("config") or {}
+        operation = resolve_operation(atom.get("operation"), config, atom.get("atom_type"))
+        if canonical_operation(operation) != "build_design_matrix":
+            continue
+        declared = design.get("conditions") or []
+        names = [item.get("name", "") if isinstance(item, dict) else item for item in declared]
+        conditions = names or config.get("conditions") or []
+        if not conditions:
+            continue
+        excluded = design.get("excluded_event_conditions", config.get("excluded_event_conditions")) or []
+        models.append(({str(name).strip() for name in conditions}, {str(name).strip() for name in excluded}))
+    if not models:
         return []
     coverage = read_task_event_coverage(store, project_id)
     if not coverage.recordings:
         return []
-    design = {**design, **(draft.get("study_design") or {})}
-    excluded = {label for label in (design.get("excluded_event_conditions") or []) if isinstance(label, str)}
-    modeled = {
-        label for item in (design.get("conditions") or [])
-        if isinstance(label := item.get("name") if isinstance(item, dict) else item, str)
-    }
-    observed = {label.name: label.recordings for label in coverage.labels if label.name not in excluded}
-    unexpected = sorted(set(observed) - modeled)
-    missing = sorted(name for name in modeled if observed.get(name) != coverage.recordings)
     errors = []
     if coverage.unreadable_recordings:
         errors.append(f"Read the event tables for {coverage.unreadable_recordings} recordings before applying.")
-    if unexpected:
-        errors.append(f"Recorded labels absent from the draft model: {', '.join(unexpected)}. Regenerate the draft.")
-    if missing:
-        errors.append(f"Draft labels absent from some recordings: {', '.join(missing)}. Check the planned conditions.")
+    for modeled, excluded_labels in models:
+        observed = {label.name: label.recordings for label in coverage.labels if label.name not in excluded_labels}
+        unexpected = sorted(set(observed) - modeled)
+        missing = sorted(name for name in modeled if observed.get(name) != coverage.recordings)
+        if unexpected:
+            errors.append(
+                f"Recorded labels absent from the draft model: {', '.join(unexpected)}. Regenerate the draft."
+            )
+        if missing:
+            errors.append(
+                f"Draft labels absent from some recordings: {', '.join(missing)}. Check the planned conditions."
+            )
     return errors
 
 

@@ -147,6 +147,8 @@ class CacheStep:
         return record
 
     def compute(self, versions: dict[str, str], compute: Callable[[], T]) -> T:
+        # Each invocation gets its own receipt, including early bypasses.
+        self.key, self.status = "", "bypass"
         if not self.source.unchanged() or not hasattr(os, "O_NOFOLLOW"):
             return compute()
         try:

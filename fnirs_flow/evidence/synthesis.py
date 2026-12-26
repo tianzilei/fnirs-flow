@@ -52,13 +52,25 @@ def synthesize(
     """Deduplicate components and abstain unless every required fact is machine-verifiable."""
     excluded: dict[str, str] = {}
     representatives: dict[tuple[str, str], AdmittedEvidence] = {}
+    by_evidence: dict[str, AdmittedEvidence] = {}
+    claim_components: dict[str, str] = {}
+    eligible_claims: set[str] = set()
+    quality_complete = True
     for item in sorted(evidence, key=lambda row: (row.component_id, row.direction, row.evidence_id)):
+        if not all(value.strip() for value in (item.claim_id, item.component_id, item.evidence_id)):
+            raise ValueError("Evidence, claim and independence component IDs must be non-empty")
+        if by_evidence.setdefault(item.evidence_id, item) != item:
+            raise ValueError("Conflicting records share the same evidence ID")
         if item.source_status != "active":
             excluded[item.evidence_id] = "source_invalidated"
             continue
         if item.direction not in {"supports", "discourages"}:
             excluded[item.evidence_id] = "direction_insufficient_or_mixed"
             continue
+        if claim_components.setdefault(item.claim_id, item.component_id) != item.component_id:
+            raise ValueError("One claim cannot count as two independent components")
+        eligible_claims.add(item.claim_id)
+        quality_complete = quality_complete and item.appraisal_complete and item.direct and item.precise
         representatives.setdefault((item.component_id, item.direction), item)
     supports = tuple(sorted(key[0] for key in representatives if key[1] == "supports"))
     discourages = tuple(sorted(key[0] for key in representatives if key[1] == "discourages"))
@@ -69,7 +81,7 @@ def synthesize(
         status, reasons = SynthesisStatus.CONFLICTING, ("opposing_independent_components",)
     elif len({item.component_id for item in eligible}) < 2:
         status, reasons = SynthesisStatus.INSUFFICIENT, ("fewer_than_two_independence_components",)
-    elif not all(item.appraisal_complete and item.direct and item.precise for item in eligible):
+    elif not quality_complete:
         status, reasons = SynthesisStatus.INSUFFICIENT, ("quality_directness_or_precision_unknown",)
     elif supports:
         status, reasons = SynthesisStatus.SUPPORTED, ("deterministic_policy_satisfied",)
@@ -81,5 +93,5 @@ def synthesize(
         query_context=query_context or {}, status=status, supporting_components=supports,
         discouraging_components=discourages, excluded_evidence=dict(sorted(excluded.items())),
         direction_counts=dict(sorted(counts.items())),
-        lineage=tuple(sorted(item.claim_id for item in eligible)), reason_codes=reasons,
+        lineage=tuple(sorted(eligible_claims)), reason_codes=reasons,
     )

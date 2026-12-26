@@ -122,9 +122,10 @@ def test_public_ci_tools_are_in_copy_plan(tmp_path):
     assert "docs/specs/research_atoms.md" in copied
     assert "docs/specs/native_recordings_and_hb.md" in copied
     assert "docs/specs/nimare_roi.md" in copied
+    assert "docs/specs/numerical_reproducibility.md" in copied
     assert "fnirs_flow/analysis/hb_stimulus.py" in copied
     assert "tests/test_hb_stimulus_optimization.py" in copied
-    assert "tests/integration/test_hb_stimulus_benchmark.py" not in copied
+    assert "tests/integration/test_hb_stimulus_benchmark.py" in copied
     assert "tests/integration/test_kernel_reference_equivalence.py" not in copied
     assert "tests/test_kernel_and_stratified_qc.py" in copied
     assert "tests/integration/test_roi_reference_equivalence.py" not in copied
@@ -136,13 +137,20 @@ def test_public_ci_tools_are_in_copy_plan(tmp_path):
     assert "tests/test_evidence_count_report.py" not in copied
     assert "tests/test_evidence_inventory.py" not in copied
     assert "tests/test_v130_readiness.py" not in copied
-    assert "tests/test_atom_agi_adaptation.py" not in copied
+    assert "tests/test_atom_agi_adaptation.py" in copied
     assert "tests/test_atom_agi_inventory.py" not in copied
-    assert "tests/test_atom_agi_nirs_spm_references.py" not in copied
-    assert "tests/test_atom_agi_remaining.py" not in copied
+    assert "tests/test_atom_agi_nirs_spm_references.py" in copied
+    assert "tests/test_atom_agi_remaining.py" in copied
     assert "tests/test_atom_agi_scored_templates.py" not in copied
-    assert "tests/test_atom_agi_spm_inference.py" not in copied
-    assert "tests/test_atom_agi_unblocked.py" not in copied
+    assert "tests/reference_probe.py" in copied
+    assert "tests/atom_scoring.py" in copied
+    assert "tests/test_oracle_dispatch.py" in copied
+    assert "tests/full_suite.py" in copied
+    assert "tests/test_native_recording_integrity.py" in copied
+    assert "tests/test_pipeline_calculation_inputs.py" in copied
+    assert "tools/audit/evaluate_atom_agi.py" not in copied
+    assert "tests/test_atom_agi_spm_inference.py" in copied
+    assert "tests/test_atom_agi_unblocked.py" in copied
     assert "fnirs_flow/registry/methodatom_lib/qa_report.md" not in copied
     assert "tests/test_release_governance.py" not in copied
 

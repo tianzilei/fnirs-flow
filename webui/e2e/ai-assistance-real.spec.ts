@@ -2,15 +2,22 @@ import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
-import { expect, test } from '@playwright/test';
+import { expect } from '@playwright/test';
+import { test } from './support/localApi.ts';
 import AxeBuilder from '@axe-core/playwright';
 
 const origin = `http://127.0.0.1:${process.env.FNIRS_PLAYWRIGHT_BACKEND_PORT ?? '8000'}`;
 
-test.use({ baseURL: origin });
+test.use({
+  baseURL: async ({}, use, info) => {
+    const servers = JSON.parse(process.env.FNIRS_PLAYWRIGHT_PROVIDER_SERVERS ?? '{}');
+    await use(servers[info.project.name] ?? origin);
+  },
+});
 
-test('packaged AI Assist connects to a local provider, preserves a draft on failure and applies a reviewed change', async ({ page }) => {
+test('packaged AI Assist connects to a local provider, preserves a draft on failure and applies a reviewed change', async ({ page, localApi }) => {
   test.skip(process.env.FNIRS_AI_PROVIDER_E2E !== '1', 'Set FNIRS_AI_PROVIDER_E2E=1 to run against the packaged WebUI.');
+  test.setTimeout(80000);
   const token = 'loopback-test-key';
   const model = 'loopback-test-model';
   const state = await mkdtemp(join(process.env.FNIRS_PLAYWRIGHT_STATE_DIR!, 'provider-data-'));
@@ -64,7 +71,7 @@ test('packaged AI Assist connects to a local provider, preserves a draft on fail
   if (address === null || typeof address === 'string') throw new Error('The provider did not bind a TCP port.');
 
   try {
-    const projectResponse = await page.request.post('/api/projects', { data: { name: 'Local provider review', data_root: state } });
+    const projectResponse = await localApi.post('/api/projects', { data: { name: 'Local provider review', data_root: state } });
     expect(projectResponse.ok()).toBe(true);
     const { id } = await projectResponse.json();
     const project = `/projects/${id}`;
@@ -72,7 +79,7 @@ test('packaged AI Assist connects to a local provider, preserves a draft on fail
     await page.goto(`${project}/flow`);
     await page.getByRole('button', { name: 'AI Settings', exact: true }).click();
     const settings = page.getByRole('dialog', { name: 'AI Settings' });
-    const oldCatalog = await (await page.request.get('/api/ai/provider')).json();
+    const oldCatalog = await (await localApi.get('/api/ai/provider')).json();
     const stageProvider = async () => {
       const chooseFile = page.waitForEvent('filechooser');
       await settings.getByRole('button', { name: 'Choose JSON' }).click();
@@ -87,7 +94,7 @@ test('packaged AI Assist connects to a local provider, preserves a draft on fail
     await stageProvider();
     await expect(settings.getByRole('button', { name: 'Test endpoint' })).toBeDisabled();
     await settings.getByRole('button', { name: 'Cancel' }).click();
-    expect(await (await page.request.get('/api/ai/provider')).json()).toEqual(oldCatalog);
+    expect(await (await localApi.get('/api/ai/provider')).json()).toEqual(oldCatalog);
     await page.getByRole('button', { name: 'AI Settings', exact: true }).click();
     await stageProvider();
     await settings.getByRole('button', { name: 'Save settings' }).click();
@@ -103,7 +110,7 @@ test('packaged AI Assist connects to a local provider, preserves a draft on fail
     const draftAccessibility = await new AxeBuilder({ page }).include('.ai-draft-panel')
       .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
     expect(draftAccessibility.violations).toEqual([]);
-    const { draft } = await (await page.request.get(draftUrl)).json();
+    const { draft } = await (await localApi.get(draftUrl)).json();
     expect(draft.metadata.ai_generation.settings).toMatchObject({
       provider_id: 'loopback', provider_status: 'connected', usage: { total_tokens: 17 },
     });
@@ -113,7 +120,7 @@ test('packaged AI Assist connects to a local provider, preserves a draft on fail
     await panel.getByLabel('Analysis intent').fill('Malformed response');
     await panel.getByRole('button', { name: 'Replace pending draft' }).click();
     await expect(panel.getByRole('alert').filter({ hasText: 'AI_PROVIDER_REQUEST_FAILED' })).toBeVisible();
-    expect((await (await page.request.get(draftUrl)).json()).draft.flow_id).toBe(draft.flow_id);
+    expect((await (await localApi.get(draftUrl)).json()).draft.flow_id).toBe(draft.flow_id);
 
     await panel.getByRole('button', { name: /^2 Validate$/ }).click();
     await panel.getByRole('button', { name: 'Validate draft', exact: true }).click();
@@ -137,7 +144,7 @@ test('packaged AI Assist connects to a local provider, preserves a draft on fail
     await panel.getByRole('button', { name: 'Apply reviewed draft' }).click();
     await panel.getByRole('button', { name: 'Confirm apply' }).click();
     await expect(page.getByText('AI draft applied', { exact: true })).toBeVisible();
-    const saved = await (await page.request.get(`/api${project}/flow`)).json();
+    const saved = await (await localApi.get(`/api${project}/flow`)).json();
     expect(saved.flow_id).toBe(draft.flow_id);
     expect(saved.metadata.ai_generation.confirmed_flow_sha256).toMatch(/^[a-f0-9]{64}$/);
 
@@ -164,17 +171,17 @@ test('packaged AI Assist connects to a local provider, preserves a draft on fail
     await page.getByRole('button', { name: 'Apply parameter changes' }).click();
     await expect(page.getByText('Parameters updated in the Flow editor.')).toBeVisible();
     const readCutoff = async () => {
-      const flow = await (await page.request.get(`/api${project}/flow`)).json();
+      const flow = await (await localApi.get(`/api${project}/flow`)).json();
       return flow.flow_atoms.find((atom: { id: string }) => atom.id === 'n_filtering').config.h_freq;
     };
     expect(await readCutoff()).toBe(0.2);
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(page.getByText('Flow saved')).toBeVisible();
     expect(await readCutoff()).toBe(0.12);
-    const updated = await (await page.request.get(`/api${project}/flow`)).json();
+    const updated = await (await localApi.get(`/api${project}/flow`)).json();
     const filter = updated.flow_atoms.find((atom: { id: string }) => atom.id === 'n_filtering');
     expect(filter.metadata.ai_parameter_sources.h_freq.applied.h_freq).toBe(0.12);
-    const blocked = await page.request.post(`/api${project}/compile`);
+    const blocked = await localApi.post(`/api${project}/compile`);
     expect(blocked.status()).toBe(422);
     expect((await blocked.json()).detail.message).toContain('recorded AI draft approval');
     await page.getByRole('button', { name: 'AI Assist', exact: true }).click();
@@ -192,7 +199,7 @@ test('packaged AI Assist connects to a local provider, preserves a draft on fail
     await panel.getByRole('button', { name: 'Confirm apply' }).click();
     await expect(page.getByText('AI draft applied', { exact: true })).toBeVisible();
     expect(await readCutoff()).toBe(0.12);
-    const validation = await page.request.post(`/api${project}/validate`);
+    const validation = await localApi.post(`/api${project}/validate`);
     expect((await validation.json()).is_valid).toBe(true);
     expect(calls).toHaveLength(5);
     expect(calls.map(({ auth, path, model }) => ({ auth, path, model }))).toEqual(Array.from({ length: 5 }, () => ({

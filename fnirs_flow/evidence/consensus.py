@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict
 
 from fnirs_flow.infrastructure.canonical_json import canonical_json_bytes
 
-from .deterministic_verifier import DeterministicVerificationResult
+from .deterministic_verifier import DeterministicVerificationResult, proposal_digest
 from .extraction_proposals import (
     ExtractionProposal,
     normalized_critical_fields,
@@ -51,8 +51,16 @@ def decide_consensus(
         validate_extractor_independence(a, b)
     except ValueError as exc:
         reasons.append(str(exc))
-    if normalized_critical_fields(a) != normalized_critical_fields(b):
+    if canonical_json_bytes(normalized_critical_fields(a)) != canonical_json_bytes(normalized_critical_fields(b)):
         reasons.append("extractor_critical_field_disagreement")
+    if any(
+        receipt.proposal_id != proposal.proposal_id or receipt.proposal_sha256 != proposal_digest(proposal)
+        for receipt, proposal in ((deterministic_a, a), (deterministic_b, b))
+    ):
+        reasons.append("deterministic_proposal_binding_failed")
+    family = semantic.verifier_model_family.strip().casefold()
+    if not family or family in {a.model_family.casefold(), b.model_family.casefold()}:
+        reasons.append("semantic_verifier_not_independent")
     if not deterministic_a.passed or not deterministic_b.passed:
         reasons.append("deterministic_verification_failed")
     if not semantic_result_is_admissible(semantic, segment_id=a.segment_id, segment_length=segment_length):

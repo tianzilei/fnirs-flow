@@ -225,6 +225,7 @@ test('navigation labels can collapse and a short window keeps the drawer keyboar
   await toggle.click();
   await system.click();
   await expect(page).toHaveURL(/\/system$/);
+  await expect(page.locator('.system-diagnostics')).toBeVisible();
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
 });
 
@@ -287,6 +288,7 @@ test('guided status can recover without losing expert access or stealing keyboar
   await expect(page.getByRole('alert')).toContainText('You can still open the expert Flow.');
   await expert.click();
   await expect(page).toHaveURL(/\/flow$/);
+  await expect(page.locator('.flow-canvas-stage')).toBeVisible();
   await page.getByRole('button', { name: 'Navigate to Projects' }).click();
   const retry = page.getByRole('button', { name: 'Retry guided analysis' });
   await expect(retry).toBeVisible();
@@ -294,6 +296,7 @@ test('guided status can recover without losing expert access or stealing keyboar
   await retry.click();
   await page.getByRole('button', { name: 'Continue guided analysis' }).click();
   await expect(page).toHaveURL(/\/task$/);
+  await expect(page.getByRole('heading', { name: '4. Full analysis' })).toBeVisible();
 
   unavailable = true;
   await page.reload();
@@ -323,4 +326,5 @@ test('guided status can recover without losing expert access or stealing keyboar
   await expect(page.getByRole('complementary', { name: 'AI Draft Review' })).toBeVisible();
   await page.goBack();
   await expect(page).toHaveURL(/\/projects\/p1\/task$/);
+  await expect(page.getByRole('heading', { name: '4. Full analysis' })).toBeVisible();
 });

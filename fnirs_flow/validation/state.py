@@ -349,19 +349,12 @@ def validate_adapter_tags(flow: FlowGraph) -> list[RiskItem]:
     """
     risks: list[RiskItem] = []
     node_map = {n.id: n for n in flow.flow_atoms}
-    adapter_map = {a.adapter_id: a for a in flow.adapter_registry}
-
     for edge in flow.edges:
         source_node = node_map.get(edge.source)
         target_node = node_map.get(edge.target)
 
         if not source_node or not target_node:
             continue
-
-        # Get adapter for this edge
-        adapter = None
-        if edge.adapter_id:
-            adapter = adapter_map.get(edge.adapter_id)
 
         # Check category compatibility
         source_category = source_node.category
@@ -400,8 +393,8 @@ def validate_adapter_tags(flow: FlowGraph) -> list[RiskItem]:
             )
 
         # Check atom metadata tags if present
-        source_tags = set(source_node.metadata.get("tags", []))
-        target_tags = set(target_node.metadata.get("tags", []))
+        source_tags = set(source_node.tags).union(source_node.metadata.get("tags", []))
+        target_tags = set(target_node.tags).union(target_node.metadata.get("tags", []))
 
         # Warn if tags indicate incompatible scenarios
         scenario_tags = ("task", "resting_state", "real_world", "hyperscanning", "machine_learning")
@@ -419,21 +412,6 @@ def validate_adapter_tags(flow: FlowGraph) -> list[RiskItem]:
                     suggested_action="Verify atoms are compatible for the intended scenario",
                 )
             )
-
-        # Check adapter tags if present
-        if adapter and hasattr(adapter, "tags"):
-            adapter_tags = set(getattr(adapter, "tags", []))
-            if adapter_tags and not adapter_tags & (source_tags | target_tags):
-                risks.append(
-                    RiskItem(
-                        risk_id=f"tag-adapter-mismatch-{edge.id}",
-                        severity="low",
-                        domain="adapter",
-                        affected_object=f"edge:{edge.id}",
-                        message=f"Adapter '{edge.adapter_id}' tags don't match connected atoms",
-                        suggested_action="Verify adapter is appropriate for these atom types",
-                    )
-                )
 
     return risks
 

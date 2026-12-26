@@ -72,10 +72,10 @@ class ExecutionResult(BaseModel):
     """Unified execution result returned by the orchestrator."""
 
     attempt_id: str = ""
-    total_runs: int = 0
-    successful_runs: int = 0
-    failed_runs: int = 0
-    skipped_runs: int = 0
+    total_runs: int = Field(default=0, strict=True)
+    successful_runs: int = Field(default=0, strict=True)
+    failed_runs: int = Field(default=0, strict=True)
+    skipped_runs: int = Field(default=0, strict=True)
     run_results: list[RunExecutionResult] = Field(default_factory=list)
     artifacts: list[dict[str, Any]] = Field(default_factory=list)
     reports: list[str] = Field(default_factory=list)

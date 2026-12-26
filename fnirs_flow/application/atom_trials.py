@@ -42,6 +42,8 @@ def test_python_source(content: str, recording: Path | None, python: Path | None
         if process.returncode or not report.is_file() or report.stat().st_size > 100_000:
             raise ValueError("The Python test process ended without a valid report. Check the MNE environment.")
         result = json.loads(report.read_bytes())
+        if not isinstance(result, dict):
+            raise ValueError("The Python test process ended without a valid report.")
         if "error" in result:
             raise ValueError(result["error"])
         if result.get("sha256") != fingerprint(source):

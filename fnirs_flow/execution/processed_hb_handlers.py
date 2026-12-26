@@ -121,7 +121,7 @@ def extract_processed_hb_channel_window_features_handler(context):
         channel_annotations=p.get("channel_annotations"),
         artifact_mask=p.get("artifact_mask"),
         feature_names=p.get("feature_names"),
-        sd_ddof=int(p.get("sd_ddof", 1)),
+        sd_ddof=p.get("sd_ddof", 1),
         input_sha256=str(p.get("input_sha256", "")),
         artifact_mask_sha256=str(p.get("artifact_mask_sha256", "")),
     )
@@ -149,7 +149,7 @@ def nested_grouped_regression_handler(context):
     from fnirs_flow.processed_hb import nested_grouped_regression
 
     p = {k: v for k, v in context.parameters.items() if not k.startswith("_")}
-    raw = context.raw or {}
+    raw = context.raw
     X = p.get("X", raw.get("X") if isinstance(raw, dict) else None)
     y = p.get("y", raw.get("y") if isinstance(raw, dict) else None)
     groups = p.get("groups", raw.get("groups") if isinstance(raw, dict) else None)
@@ -159,7 +159,7 @@ def nested_grouped_regression_handler(context):
         groups,
         target_mask=p.get("target_mask"),
         alphas=p.get("alphas", (1e-3, 1e-2, 1e-1, 1.0)),
-        inner_folds=int(p.get("inner_folds", 5)),
+        inner_folds=p.get("inner_folds", 5),
         random_state=p.get("random_state"),
         modality_groups=p.get("modality_groups"),
         pca_components=p.get("pca_components"),

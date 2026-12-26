@@ -48,9 +48,11 @@ def compile_record_designs(
     preset: dict[str, Any],
     report_exclusion: Callable[[dict[str, Any]], None],
 ) -> list[DesignBundle]:
-    drift_order = int((preset.get("design_models") or {}).get("drift_order", 0))
-    if drift_order < 0 or drift_order > 10:
+    order = (preset.get("design_models") or {}).get("drift_order", 0)
+    if (isinstance(order, bool) or not isinstance(order, (int, float, np.integer, np.floating))
+            or not 0 <= order <= 10 or int(order) != order):
         raise ValueError("DESIGN_DRIFT_ORDER_OUT_OF_RANGE")
+    drift_order = int(order)
     bundles: list[DesignBundle] = []
     for model_id in models:
         compiler = _MODEL_COMPILERS[model_id]
@@ -73,20 +75,29 @@ def compile_record_designs(
                     "policy_id": "processed_hb_design_v2",
                 }
             )
-    design_gates = preset["design_gates"]
+    if not bundles:
+        return []
+    gates = preset["design_gates"]
+    maximum, minimum = gates.get("condition_number_max"), gates.get("minimum_residual_df")
+    for value in (maximum, minimum):
+        if (isinstance(value, bool) or not isinstance(value, (int, float, np.integer, np.floating))
+                or not np.isfinite(value)):
+            raise ValueError("Design gates require finite numeric thresholds")
+    if maximum <= 0 or minimum < 0 or int(minimum) != minimum:
+        raise ValueError("Invalid condition number or residual degrees of freedom threshold")
     gated_bundles = []
     for bundle in bundles:
-        if bundle.condition_number > design_gates["condition_number_max"]:
+        if not np.isfinite(bundle.condition_number) or bundle.condition_number > maximum:
             reason, observed, threshold = (
                 "CONDITION_NUMBER_EXCEEDED",
                 bundle.condition_number,
-                design_gates["condition_number_max"],
+                maximum,
             )
-        elif bundle.residual_df < design_gates["minimum_residual_df"]:
+        elif bundle.residual_df < minimum:
             reason, observed, threshold = (
                 "INSUFFICIENT_RESIDUAL_DF",
                 bundle.residual_df,
-                design_gates["minimum_residual_df"],
+                minimum,
             )
         else:
             gated_bundles.append(bundle)
@@ -111,7 +122,9 @@ def compile_record_designs(
 def _contrast_definitions(path: Path | None, bundles: list[DesignBundle]) -> dict[str, list[dict[str, Any]]]:
     by_model: dict[str, list[dict[str, Any]]] = defaultdict(list)
     if path is not None:
-        rows = read_delimited_rows(path, require_header=False)
+        rows = read_delimited_rows(path)
+        if not rows:
+            raise ValueError("Explicit contrast table has no weights")
         known_models = {bundle.model_id for bundle in bundles}
         grouped: dict[tuple[str, str, str], dict[str, float]] = defaultdict(dict)
         component_order: dict[tuple[str, str], list[str]] = defaultdict(list)
@@ -119,22 +132,18 @@ def _contrast_definitions(path: Path | None, bundles: list[DesignBundle]) -> dic
             model_id, contrast_id = row.get("model_id", "").strip(), row.get("contrast_id", "").strip()
             regressor = row.get("regressor", row.get("regressor_name", "")).strip()
             component = (row.get("component_id") or row.get("component_name") or "component_1").strip()
-            if not model_id or not contrast_id or not regressor:
+            if not model_id or not contrast_id or not regressor or not component:
                 raise ValueError("contrast_matrix.csv requires model_id, contrast_id, regressor, and weight")
             key = (model_id, contrast_id, component)
             if regressor in grouped[key]:
                 raise ValueError(f"duplicate contrast weight: {model_id}/{contrast_id}/{component}/{regressor}")
             weight = row.get("weight", "")
-            # Definitions for inactive models are parsed but have no estimability gate.
-            if model_id in known_models:
-                grouped[key][regressor] = parse_finite_float(
-                    weight,
-                    nonfinite_message=(
-                        f"contrast weight is non-finite: {model_id}/{contrast_id}/{component}/{regressor}"
-                    ),
-                )
-            else:
-                grouped[key][regressor] = float(weight)
+            # Parse every row, including models not selected in this run.
+            value = parse_finite_float(
+                weight,
+                nonfinite_message=f"contrast weight is non-finite: {model_id}/{contrast_id}/{component}/{regressor}",
+            )
+            grouped[key][regressor] = value
             contrast_key = (model_id, contrast_id)
             if component not in component_order[contrast_key]:
                 component_order[contrast_key].append(component)
@@ -157,16 +166,17 @@ def _contrast_definitions(path: Path | None, bundles: list[DesignBundle]) -> dic
                         raise ValueError(f"contrast {contrast_id}/{component} is all zero")
                     component_weights.append(weights)
                 c = np.asarray(component_weights, dtype=float)
-                if np.linalg.matrix_rank(c) != len(component_names):
+                normalized = c / np.max(np.abs(c), axis=1, keepdims=True)
+                if np.linalg.matrix_rank(normalized) != len(component_names):
                     raise ValueError(f"contrast {contrast_id} has linearly dependent components")
                 projection = np.einsum(
                     "ij,jk,kl->il",
-                    c,
+                    normalized,
                     finite_pinv(bundle.matrix),
                     bundle.matrix,
                     optimize=True,
                 )
-                if not np.allclose(c, projection, rtol=1e-8, atol=1e-10):
+                if not np.allclose(normalized, projection, rtol=1e-8, atol=1e-10):
                     raise ValueError(f"contrast {contrast_id} is not estimable")
                 by_model[model_id].append(
                     {
@@ -175,10 +185,9 @@ def _contrast_definitions(path: Path | None, bundles: list[DesignBundle]) -> dic
                         "weights": c if len(component_names) > 1 else c[0],
                     }
                 )
-        if rows:
-            missing_models = sorted(known_models - set(by_model))
-            if missing_models:
-                raise ValueError(f"contrast table is missing model definitions: {missing_models}")
+        missing_models = sorted(known_models - set(by_model))
+        if missing_models:
+            raise ValueError(f"contrast table is missing model definitions: {missing_models}")
     for bundle in bundles:
         if by_model[bundle.model_id]:
             continue

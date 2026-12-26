@@ -348,6 +348,7 @@ function Step({ label, done }: { label: string; done: boolean }) {
 // Project loader for /projects/:id routes
 export function ProjectLoader() {
   const { id } = useParams();
+  const [checkedId, setCheckedId] = useState<string>();
   const project = useStore((s) => s.project);
   const projects = useStore((s) => s.projects);
   const targetProject = projects.find((item) => item.id === id);
@@ -357,9 +358,23 @@ export function ProjectLoader() {
   useEffect(() => {
     if (!id || project?.id === id) return;
     // Select once when the catalog arrives. A second selection invalidates the live progress subscription.
-    if (targetProject) void selectProject(targetProject);
-    else if (!projects.length) void loadProjects();
-  }, [id, project?.id, targetProject, projects.length, selectProject, loadProjects]);
+    if (targetProject) {
+      void selectProject(targetProject);
+      return;
+    }
+    if (checkedId === id) return;
+    let current = true;
+    void loadProjects().then(() => { if (current) setCheckedId(id); });
+    return () => { current = false; };
+  }, [id, checkedId, project?.id, targetProject, selectProject, loadProjects]);
 
+  // Do not accept edits or clicks against an empty or previously selected
+  // project while the URL's project is still being resolved.
+  if (project?.id !== id) {
+    if (!targetProject && checkedId === id) {
+      return <p role="alert">Project unavailable. <Link to="/projects">Back to projects</Link></p>;
+    }
+    return <p role="status">Opening project…</p>;
+  }
   return <Outlet />;
 }

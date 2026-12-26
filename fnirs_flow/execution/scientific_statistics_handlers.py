@@ -6,13 +6,17 @@ from typing import Any
 
 import numpy as np
 
+from fnirs_flow.analysis.group_identity import checked_groups
+from fnirs_flow.analysis.numerics import finite_mean
 from fnirs_flow.execution.scientific_inference import (
     adjusted_p_values,
     bootstrap_mean_ci,
+    common_scale,
     finite_vector,
     games_howell,
     permutation_mean_difference,
     positive_count,
+    random_seed,
 )
 from fnirs_flow.execution.scientific_inputs import ScientificInputs, _array, _read_table
 
@@ -32,7 +36,13 @@ def _factor_anova(op: str, raw: Any, p: dict[str, Any]) -> dict[str, Any]:
     model_data.columns = ["response", "factor", "second"]
     if model_data.isna().any().any() or not np.isfinite(model_data["response"].to_numpy(dtype=float)).all():
         raise ValueError("ANOVA requires complete finite responses and explicit factor identities.")
+    model_data["response"] = model_data["response"].astype(float)
     if op == "repeated_measures_anova":
+        sizes = model_data.groupby(["second", "factor"], observed=True).size()
+        if (min(model_data["second"].nunique(), model_data["factor"].nunique()) < 2
+                or len(sizes) != model_data["second"].nunique() * model_data["factor"].nunique()
+                or not sizes.eq(1).all()):
+            raise ValueError("Repeated measures require one response per participant and condition.")
         result = AnovaRM(model_data, depvar="response", subject="second", within=["factor"]).fit()
         return {"anova": result.anova_table.to_dict(), "method": "within_subject_anova"}
     if min(model_data["factor"].nunique(), model_data["second"].nunique()) < 2:
@@ -65,12 +75,27 @@ def _stats(op: str, raw: Any, p: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(f"{op} requires matched, equal-length x and y observations.")
         if op == "point_biserial_correlation" and np.unique(x).size != 2:
             raise ValueError("Point-biserial correlation requires exactly two distinct values in x.")
-        if op == "linear_regression":
-            model = stats.linregress(x, y)
+        if op == "linear_regression" and y is not None:
+            unit_x, unit_y = common_scale(x), common_scale(y)
+            model = stats.linregress(x / unit_x, y / unit_y)
             result = {key: float(getattr(model, key)) for key in ("slope", "intercept", "rvalue", "pvalue", "stderr")}
+            result["intercept"] *= unit_y
+            shift = int(np.frexp(unit_y)[1]) - int(np.frexp(unit_x)[1])
+            for key in ("slope", "stderr"):
+                try:
+                    with np.errstate(over="raise"):
+                        result[key] = float(np.ldexp(result[key], shift))
+                except FloatingPointError as exc:
+                    raise ValueError("Regression coefficient exceeds the numeric range.") from exc
             if not all(np.isfinite(v) for v in result.values()):
                 raise ValueError("Regression is undefined for this design.")
             return result
+        if op == "paired_ttest" and y is not None:
+            unit = common_scale(x, y)
+            x, y = x / unit, y / unit
+            diff = x - y
+            if np.all(diff == diff[0]):
+                raise ValueError("Paired t test requires nonconstant differences.")
         r = (
             stats.ttest_rel(x, y) if op == "paired_ttest" else
             stats.pointbiserialr(x, y) if op == "point_biserial_correlation" else stats.wilcoxon(x, y)
@@ -78,21 +103,25 @@ def _stats(op: str, raw: Any, p: dict[str, Any]) -> dict[str, Any]:
     else:
         x = finite_vector(raw, name=op, minimum=1 if op == "descriptive_statistics" else 2)
         groups = p.get("groups", p.get("group_labels"))
-        vals = [x]
+        unit = common_scale(x)
+        normalized = x / unit
+        vals = [normalized]
         if groups is not None:
-            labels = np.asarray(groups)
-            if labels.ndim != 1 or labels.size != x.size or labels.dtype.kind not in "biufUS":
-                raise ValueError("Provide one group label per observation.")
-            if labels.dtype.kind in "iuf" and not np.isfinite(labels).all():
-                raise ValueError("Group labels must be finite.")
-            vals = [x[labels == group] for group in np.unique(labels)]
+            labels = checked_groups(groups, x.size)
+            if op in {"independent_ttest", "welch_ttest", "one_way_anova", "levene_test"}:
+                normalized = normalized - normalized[0]
+            vals = [normalized[labels == group] for group in np.unique(labels)]
         if op == "descriptive_statistics":
             return {
-                "n": int(x.size), "mean": float(np.mean(x)), "std": float(np.std(x, ddof=1)) if x.size > 1 else None,
-                "median": float(np.median(x)), "min": float(np.min(x)), "max": float(np.max(x)),
+                "n": int(x.size), "mean": finite_mean(x),
+                "std": float(np.std(normalized - normalized[0], ddof=1)) * unit if x.size > 1 else None,
+                "median": float(np.median(normalized)) * unit, "min": float(np.min(x)), "max": float(np.max(x)),
             }
         if op == "one_sample_ttest":
-            r = stats.ttest_1samp(x, float(p.get("popmean", 0.0)))
+            if np.all(x == x[0]):
+                raise ValueError("One-sample t test requires nonzero variance.")
+            null = float(p.get("popmean", 0.0)) / unit
+            r = stats.ttest_1samp(normalized - normalized[0], null - normalized[0])
         elif op in {"independent_ttest", "welch_ttest", "mann_whitney_u"}:
             if len(vals) != 2 or any(len(group) < 2 for group in vals):
                 raise ValueError(f"{op} requires exactly two groups with at least two observations each.")
@@ -101,9 +130,9 @@ def _stats(op: str, raw: Any, p: dict[str, Any]) -> dict[str, Any]:
             else:
                 r = stats.ttest_ind(*vals, equal_var=op == "independent_ttest")
         elif op == "normality_test":
-            if not 3 <= len(x) <= 5000 or np.ptp(x) == 0:
+            if not 3 <= len(x) <= 5000 or np.all(x == x[0]):
                 raise ValueError("Shapiro-Wilk requires 3 to 5000 varying observations.")
-            r = stats.shapiro(x)
+            r = stats.shapiro(normalized)
         else:
             method = {
                 "one_way_anova": stats.f_oneway, "kruskal_wallis": stats.kruskal,
@@ -113,8 +142,6 @@ def _stats(op: str, raw: Any, p: dict[str, Any]) -> dict[str, Any]:
             if method is None or len(vals) < needed or any(len(group) < 2 for group in vals):
                 raise ValueError(f"{op} requires at least {needed} explicit groups with two observations each.")
             if op == "friedman_test":
-                from fnirs_flow.execution.scientific_ml import checked_groups
-
                 subjects = checked_groups(p.get("subject_ids"), len(x))
                 repeated = []
                 for group in np.unique(labels):
@@ -163,13 +190,22 @@ def effect_size(call: ScientificInputs) -> Any:
     groups = p.get("groups")
     if groups is None and op != "eta_squared":
         a = finite_vector(raw, name="one-sample effect size")
-        denominator = float(a.std(ddof=1))
-        if denominator <= 0:
+        unit = common_scale(a)
+        a = a / unit
+        denominator = float((a - a[0]).std(ddof=1))
+        if np.all(a == a[0]) or denominator <= 0:
             raise ValueError("Effect size is undefined for a constant sample.")
-        return {"cohens_d": float((a.mean() - float(p.get("popmean", 0))) / denominator), "design": "one_sample"}
+        null = float(p.get("popmean", 0)) / unit
+        effect = finite_mean(a - null) / denominator
+        if not np.isfinite(effect):
+            raise ValueError("Cohen's d must be finite.")
+        return {"cohens_d": effect, "design": "one_sample"}
     if not isinstance(groups, (tuple, list)) or len(groups) < 2:
         raise ValueError("Supply explicit groups for this effect size.")
     values = [finite_vector(v, name="group") for v in groups]
+    unit = common_scale(*values)
+    origin = values[0][0] / unit
+    values = [v / unit - origin for v in values]
     if op == "eta_squared":
         pooled = np.concatenate(values)
         total = np.sum((pooled - pooled.mean()) ** 2)
@@ -181,7 +217,7 @@ def effect_size(call: ScientificInputs) -> Any:
         raise ValueError("Two-sample Cohen's d requires exactly two groups.")
     a, b = values
     pooled = np.sqrt(((a.size - 1) * a.var(ddof=1) + (b.size - 1) * b.var(ddof=1)) / (a.size + b.size - 2))
-    if pooled <= 0:
+    if pooled <= 0 or (np.all(a == a[0]) and np.all(b == b[0])):
         raise ValueError("Cohen's d requires nonzero pooled standard deviation.")
     return {"cohens_d": float((a.mean() - b.mean()) / pooled), "design": "independent"}
 
@@ -194,9 +230,12 @@ def describe_or_test(call: ScientificInputs) -> Any:
         data = _array(raw)
         if not data.size or data.ndim not in {1, 2} or not np.isfinite(data).all():
             raise ValueError("Feature extraction requires finite channels-by-time data.")
+        shift = np.frexp(np.max(np.abs(data), axis=-1, keepdims=True))[1]
+        scaled = np.ldexp(data, -shift)
+        std = np.std(scaled - scaled[..., :1], axis=-1)
         return {
-            "mean": np.mean(data, axis=-1).tolist(),
-            "std": np.std(data, axis=-1).tolist(),
+            "mean": np.apply_along_axis(finite_mean, -1, data).tolist(),
+            "std": np.ldexp(std, shift[..., 0]).tolist(),
             "peak": np.max(np.abs(data), axis=-1).tolist(),
         }
     return _stats(op, raw, p)
@@ -206,7 +245,7 @@ def permutation_test(call: ScientificInputs) -> Any:
     p = call.parameters
     return permutation_mean_difference(
         p.get("groups"), design=p.get("design", "independent"),
-        n_permutations=p.get("n_permutations", 1000), random_state=int(p.get("random_state", 0)),
+        n_permutations=p.get("n_permutations", 1000), random_state=random_seed(p.get("random_state", 0)),
     )
 
 
@@ -223,8 +262,13 @@ def compare_groups(call: ScientificInputs) -> Any:
         or not np.isfinite(a).all() or not np.isfinite(b).all() or min(a.shape[-1], b.shape[-1]) < 2
     ):
         raise ValueError("Welch group comparison requires at least two finite observations per group.")
-    r = stats.ttest_ind(a, b, axis=-1, equal_var=False)
-    if not np.isfinite(r.statistic).all():
+    peak = np.maximum(np.max(np.abs(a), axis=-1, keepdims=True), np.max(np.abs(b), axis=-1, keepdims=True))
+    shift = -np.frexp(peak)[1]
+    if np.any(np.all(a == a[..., :1], axis=-1) & np.all(b == b[..., :1], axis=-1)):
+        raise ValueError("Welch group comparison is undefined for constant groups.")
+    origin = np.ldexp(a[..., :1], shift)
+    r = stats.ttest_ind(np.ldexp(a, shift) - origin, np.ldexp(b, shift) - origin, axis=-1, equal_var=False)
+    if not np.isfinite(r.statistic).all() or not np.all((np.asarray(r.pvalue) >= 0) & (np.asarray(r.pvalue) <= 1)):
         raise ValueError("Welch group comparison is undefined for these group variances.")
     return {"statistic": np.asarray(r.statistic), "p_value": np.asarray(r.pvalue), "method": "welch_t"}
 
@@ -241,7 +285,7 @@ def tukey_test(call: ScientificInputs) -> Any:
     from statsmodels.stats.multicomp import pairwise_tukeyhsd
 
     tukey_values = finite_vector(p.get("values", raw), name="Tukey values")
-    group_labels = np.asarray(p.get("groups"))
+    group_labels = checked_groups(p.get("groups"), tukey_values.size)
     alpha = float(p.get("alpha", .05))
     if group_labels.shape != tukey_values.shape or not 0 < alpha < 1 or np.unique(group_labels).size < 2:
         raise ValueError("Tukey HSD requires one label per observation, two groups and alpha in (0, 1).")
@@ -254,6 +298,8 @@ def reliability(call: ScientificInputs) -> Any:
     data = _array(raw)
     if data.ndim != 2 or min(data.shape) < 2 or not np.isfinite(data).all():
         raise ValueError("Cronbach alpha requires at least two finite items and observations.")
+    data = data / common_scale(data)
+    data -= data[:, :1].copy()
     item_var = np.var(data, axis=1, ddof=1)
     total_var = np.var(np.sum(data, axis=0), ddof=1)
     k = data.shape[0]
@@ -273,14 +319,16 @@ def power_analysis(call: ScientificInputs) -> Any:
     alpha = float(p.get("alpha", 0.05))
     count = positive_count(p.get("n_observations"), name="n_observations", minimum=2)
     if not np.isfinite(effect) or effect < 0 or not 0 < alpha < 1:
-        raise ValueError("Power analysis requires a positive effect magnitude and alpha in (0, 1).")
+        raise ValueError("Power analysis requires a nonnegative effect magnitude and alpha in (0, 1).")
     if design == "independent":
         ratio = float(p.get("ratio", 1.0))
-        if not np.isfinite(ratio) or ratio <= 0:
-            raise ValueError("The second-to-first group sample-size ratio must be positive.")
+        if not np.isfinite(count * ratio) or count * ratio < 1:
+            raise ValueError("The sample-size ratio must imply a finite second group size of at least one.")
         power = TTestIndPower().power(effect, nobs1=count, ratio=ratio, alpha=alpha)
     else:
         power = TTestPower().power(effect, nobs=count, alpha=alpha)
+    if not 0 <= power <= 1:
+        raise ValueError("Computed power must be a finite probability.")
     return {"power": float(power), "n_observations": count, "design": design, "alpha": alpha}
 
 
@@ -289,5 +337,5 @@ def bootstrap_ci(call: ScientificInputs) -> Any:
     p = call.parameters
     return bootstrap_mean_ci(
         raw, n_boot=p.get("n_boot", 1000), confidence_level=float(p.get("confidence_level", 0.95)),
-        random_state=int(p.get("random_state", 0)),
+        random_state=random_seed(p.get("random_state", 0)),
     )

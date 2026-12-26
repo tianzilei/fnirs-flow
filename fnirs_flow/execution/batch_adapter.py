@@ -31,6 +31,19 @@ def _get_operation(step: dict[str, Any]) -> str:
     return result
 
 
+def _begin_run(run_ctx: RunContext) -> None:
+    """Discard outputs of an earlier attempt before retrying the same plan."""
+    run_ctx.status = "running"
+    run_ctx.completed_steps.clear()
+    run_ctx.steps_completed.clear()
+    run_ctx.errors.clear()
+    run_ctx.artifacts.clear()
+    run_ctx.skipped_steps.clear()
+    run_ctx.failed_step = ""
+    run_ctx.started_at = datetime.now(timezone.utc).isoformat()
+    run_ctx.completed_at = ""
+
+
 def execute_run_with_adapter(
     adapter: MneNirsAdapter,
     run_ctx: RunContext,
@@ -38,35 +51,46 @@ def execute_run_with_adapter(
     outdir: Path,
 ) -> RunContext:
     """Execute a single run using the MNE-NIRS adapter."""
-    run_ctx.status = "running"
-    run_ctx.started_at = datetime.now(timezone.utc).isoformat()
+    _begin_run(run_ctx)
 
+    step_id = "read_run"
     try:
-        # Read data if a resolved data path is available.
-        if run_ctx.data_path and Path(run_ctx.data_path).exists():
-            raw = adapter.read_run(run_ctx.data_path)
-        else:
-            # Dry-run mode: skip actual execution
+        # Only a pathless placeholder may complete without reading data.
+        source = run_ctx.data_path or run_ctx.relative_path
+        if not source:
             run_ctx.status = "completed"
             run_ctx.completed_at = datetime.now(timezone.utc).isoformat()
             return run_ctx
 
-        # Execute preprocessing chain using atom operation dispatch
+        if not Path(source).is_file():
+            raise FileNotFoundError(f"Recording file unavailable: {source}")
+        raw = adapter.read_run(source)
+        step_id = "preprocessing_atoms"
         for step in plan.get("preprocessing_atoms", []):
+            if not isinstance(step, dict):
+                raise ValueError("Expected a batch preprocessing step object")
             operation = _get_operation(step)
+            step_id = step.get("atom_id") or step.get("step_id") or operation or "preprocessing_atoms"
             params = step.get("parameters", {})
+            if not isinstance(params, dict):
+                raise ValueError(f"Invalid parameters for {step_id}")
 
             if operation == "optical_density":
                 raw = adapter.to_optical_density(raw)
             elif operation == "motion_correction":
-                raw = adapter.apply_motion_correction(raw, method=params.get("method", "tddr"))
+                raw = adapter.apply_motion_correction(raw, **{"method": "tddr", **params})
             elif operation == "filtering":
+                implementation = params.get("implementation", params.get("method", "fir"))
+                if not isinstance(implementation, str) or not implementation:
+                    raise ValueError("Expected a filtering implementation")
+                if "method" in params and implementation != params["method"]:
+                    raise ValueError("Conflicting filtering method and implementation")
                 raw = adapter.apply_filter(
                     raw,
                     l_freq=params.get("l_freq", 0.01),
                     h_freq=params.get("h_freq", 0.2),
                     filter_type=params.get("filter_type", "bandpass"),
-                    implementation=params.get("implementation", params.get("method", "fir")),
+                    implementation=implementation,
                     **{
                         key: value
                         for key, value in params.items()
@@ -74,13 +98,15 @@ def execute_run_with_adapter(
                     },
                 )
             elif operation == "beer_lambert_law":
-                raw = adapter.to_haemoglobin(raw, ppf=params.get("ppf", 6.0))
+                raw = adapter.to_haemoglobin(raw, **{"ppf": 6.0, **params})
+            else:
+                raise ValueError(f"Unsupported batch preprocessing operation: {operation!r}")
 
-            # Use atom_id if available, fallback to step_id
-            atom_id = step.get("atom_id") or step.get("step_id", operation)
-            run_ctx.steps_completed.append(atom_id)
+            run_ctx.completed_steps.append(step_id)
+            run_ctx.steps_completed.append(step_id)
+            step_id = "preprocessing_atoms"
 
-        # Compute QC
+        step_id = "compute_qc"
         qc = adapter.compute_qc(raw)
         run_ctx.artifacts.append({"type": "qc_metrics", "data": qc})
 
@@ -89,6 +115,7 @@ def execute_run_with_adapter(
 
     except (OSError, ValueError, TypeError, RuntimeError, ImportError) as exc:
         run_ctx.status = "failed"
+        run_ctx.failed_step = step_id
         run_ctx.errors.append(str(exc))
         run_ctx.completed_at = datetime.now(timezone.utc).isoformat()
 
@@ -109,10 +136,14 @@ def run_batch_with_adapter(
     shared_provenance = ProvenanceRecord()
 
     def execute_fn(ctx: RunContext) -> None:
-        if not ctx.data_path:
+        source = ctx.data_path or ctx.relative_path
+        if not source:
+            _begin_run(ctx)
             ctx.status = "completed"
             ctx.completed_at = datetime.now(timezone.utc).isoformat()
             return
+        if data_root is not None and not Path(source).is_absolute():
+            ctx.data_path = str(Path(data_root).resolve() / source)
 
         # Create a fresh adapter instance per run for proper isolation
         run_outdir = outdir / ctx.run_id if ctx.run_id else outdir / "default"
@@ -139,6 +170,7 @@ def run_batch_with_adapter(
                 subject=r.subject,
                 session=r.session,
                 run=r.run,
+                atom_id=r.failed_step,
                 message="; ".join(r.errors) if r.errors else "",
                 exception_type="RuntimeError",
             )

@@ -94,7 +94,11 @@ def migrate_legacy_csv(
     sources = _rows(source_path)
     links = _rows(link_path)
     input_sha = _input_sha256((source_path, link_path))
-    source_by_id = {(row.get("source_id") or "").strip(): row for row in sources}
+    source_by_id: dict[str, dict[str, str]] = {}
+    for source_row in sources:
+        identifier = (source_row.get("source_id") or "").strip()
+        if identifier and source_by_id.setdefault(identifier, source_row) != source_row:
+            raise ValueError(f"Conflicting source_id records: {identifier}")
     closed = resolved_reviews(links, source_by_id)
     latest = {(event.object_type, event.object_id): event for event in store.events()}
     seen: set[str] = set()
@@ -103,8 +107,6 @@ def migrate_legacy_csv(
     source_writes = 0
 
     for source_id, row in sorted(source_by_id.items()):
-        if not source_id:
-            continue
         identifiers = {
             key: row[key].strip()
             for key in ("doi", "pmid", "pmcid")
@@ -204,8 +206,6 @@ def migrate_legacy_csv(
             reasons=tuple(sorted(set(reasons))),
         ))
 
-    if not dry_run:
-        store.append_batch(writes)
     counts = Counter(row.status.value for row in results)
     for status in MigrationRowStatus:
         counts.setdefault(status.value, 0)
@@ -221,6 +221,8 @@ def migrate_legacy_csv(
     )
     if not report.conserved:
         raise RuntimeError("Migration row conservation check failed")
+    if not dry_run:
+        store.append_batch(writes)
     return report
 
 

@@ -236,9 +236,14 @@ def _read_with_retries(
     clock: Callable[[], float] = monotonic, pause_for: Callable[[float], None] = sleep,
 ) -> dict[str, Any] | None:
     base_path, _, query = path.partition("?")
-    params = dict(parse_qsl(query)) if server_wait else {}
-    if "wait_seconds" in params:
-        requested_wait = float(params.pop("wait_seconds"))
+    # Keep repeated record IDs and their order when adjusting the long-poll deadline.
+    fields = parse_qsl(query, keep_blank_values=True) if server_wait else []
+    waits = [value for key, value in fields if key == "wait_seconds"]
+    params = [(key, value) for key, value in fields if key != "wait_seconds"]
+    if len(waits) > 1:
+        raise ValueError("wait_seconds may be specified only once.")
+    if waits:
+        requested_wait = float(waits[0])
         if not 0 <= requested_wait <= server_wait:
             raise ValueError("wait_seconds is outside the server's supported range.")
         server_wait = requested_wait
@@ -250,7 +255,7 @@ def _read_with_retries(
         remaining = deadline - started
         # Leave time for the server to serialize the receipt before the client deadline.
         wait = int(min(server_wait, max(remaining - 0.2, 0)) * 1000) / 1000
-        route = f"{base_path}?{urlencode({**params, 'wait_seconds': wait})}" if wait else path
+        route = f"{base_path}?{urlencode([*params, ('wait_seconds', wait)])}" if wait else path
         pause = delay
         try:
             if creation_key:

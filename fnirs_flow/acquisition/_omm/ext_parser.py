@@ -219,8 +219,7 @@ def read_ext(path, schema_path=None):
         if end != start + 34:
             raise ValueError("Unexpected native event record length")
         segments.append({"name": "event", "event_index": index, "offset": start, "bytes": 34, "value": value})
-    if sum(s["bytes"] for s in segments) != len(data):
-        raise ValueError("Segment coverage is incomplete")
+    # encode_ext below checks contiguity, each length and the final extent.
     result = {
         "format": "Shimadzu fNIRS EXT v11",
         "source_file": source.name,

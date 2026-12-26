@@ -48,7 +48,13 @@ def _read_result_file(path: Path, logical_name: str, row_limit: int) -> dict[str
         return {"path": logical_name, "data": path.read_bytes().decode("utf-8"), "size_bytes": size_bytes}
     if path.suffix == ".csv":
         with path.open(newline="", encoding="utf-8-sig") as stream:
-            rows = list(itertools.islice(csv.DictReader(stream), row_limit + 1))
+            reader = csv.DictReader(stream, strict=True)
+            columns = reader.fieldnames or []
+            if len(set(columns)) != len(columns):
+                raise ValueError("Duplicate result columns")
+            rows = list(itertools.islice(reader, row_limit + 1))
+            if any(None in row or None in row.values() for row in rows):
+                raise ValueError("Result row width does not match the header")
         truncated = len(rows) > row_limit
         data = rows[:row_limit]
         return {
@@ -58,11 +64,10 @@ def _read_result_file(path: Path, logical_name: str, row_limit: int) -> dict[str
             "returned_rows": len(data),
             "rows_truncated": truncated,
         }
-    return {
-        "path": logical_name,
-        "data": json.loads(path.read_text(encoding="utf-8")),
-        "size_bytes": size_bytes,
-    }
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    # JSON parsing also accepts non-finite values and overflowed exponents.
+    json.dumps(payload, allow_nan=False)
+    return {"path": logical_name, "data": payload, "size_bytes": size_bytes}
 
 
 def _load_project_results(
@@ -101,9 +106,13 @@ def _load_project_results(
         for base in (outdir / "derivatives" / "group", outdir / "compiled" / "derivatives" / "group"):
             if base.is_dir():
                 figure_paths.extend(base.glob("*.svg"))
+    # A compiled import is only a fallback for missing live derivatives.
+    def priority(path: Path) -> tuple[bool, Path]:
+        return path.is_relative_to(outdir / "compiled"), path
+
     files: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for path in sorted(paths):
+    for path in sorted(paths, key=priority):
         relative = path.relative_to(outdir).as_posix()
         logical_name = relative.removeprefix("compiled/")
         if is_macos_metadata_path(relative) or logical_name in seen:
@@ -113,11 +122,11 @@ def _load_project_results(
             continue
         try:
             files.append(_read_result_file(path, logical_name, row_limit))
-        except (OSError, json.JSONDecodeError, UnicodeError, csv.Error):
+        except (OSError, ValueError, csv.Error):
             continue
     figures: list[dict[str, str]] = []
     seen_figures: set[str] = set()
-    for path in sorted(figure_paths):
+    for path in sorted(figure_paths, key=priority):
         relative = path.relative_to(outdir).as_posix()
         logical_name = relative.removeprefix("compiled/")
         if is_macos_metadata_path(relative) or logical_name in seen_figures:
@@ -129,7 +138,7 @@ def _load_project_results(
             if path.stat().st_size > MAX_RESULT_FIGURE_BYTES:
                 continue
             svg = sanitize_svg(path.read_text(encoding="utf-8"))
-        except OSError:
+        except (OSError, UnicodeError):
             continue
         figures.append({"path": logical_name, "svg": svg})
     total_files = len(seen)

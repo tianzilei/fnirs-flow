@@ -5,7 +5,14 @@ from __future__ import annotations
 from typing import Any
 
 from fnirs_flow.flow.serialization import normalize_flow_payload
+from fnirs_flow.history.canonical import canonical_json_bytes
 from fnirs_flow.history.models import DiffChange
+
+
+def _different(left: dict[str, Any], right: dict[str, Any], key: str) -> bool:
+    # Missing and explicit null have different defaulting semantics. Python
+    # equality also conflates JSON booleans with numbers, even inside arrays.
+    return key not in left or key not in right or canonical_json_bytes(left[key]) != canonical_json_bytes(right[key])
 
 
 def compute_flow_diff(from_flow: dict[str, Any], to_flow: dict[str, Any]) -> list[DiffChange]:
@@ -22,6 +29,8 @@ def compute_flow_diff(from_flow: dict[str, Any], to_flow: dict[str, Any]) -> lis
     from_nodes = {n.get("id", ""): n for n in from_flow.get("flow_atoms", [])}
     to_nodes = {n.get("id", ""): n for n in to_flow.get("flow_atoms", [])}
 
+    if len(from_nodes) != len(from_flow.get("flow_atoms", [])) or len(to_nodes) != len(to_flow.get("flow_atoms", [])):
+        raise ValueError("Duplicate node identity in design comparison")
     for nid in sorted(set(from_nodes) - set(to_nodes)):
         changes.append(DiffChange(kind="node_removed", node_id=nid))
     for nid in sorted(set(to_nodes) - set(from_nodes)):
@@ -32,7 +41,7 @@ def compute_flow_diff(from_flow: dict[str, Any], to_flow: dict[str, Any]) -> lis
             if key == "id":
                 continue
             fv, tv = fn.get(key), tn.get(key)
-            if fv != tv:
+            if _different(fn, tn, key):
                 changes.append(
                     DiffChange(
                         kind="node_changed",
@@ -55,6 +64,8 @@ def compute_flow_diff(from_flow: dict[str, Any], to_flow: dict[str, Any]) -> lis
     from_edges = {_edge_key(e): e for e in from_flow.get("edges", [])}
     to_edges = {_edge_key(e): e for e in to_flow.get("edges", [])}
 
+    if len(from_edges) != len(from_flow.get("edges", [])) or len(to_edges) != len(to_flow.get("edges", [])):
+        raise ValueError("Duplicate edge identity in design comparison")
     for eid in sorted(set(from_edges) - set(to_edges)):
         changes.append(DiffChange(kind="edge_removed", edge_id=eid))
     for eid in sorted(set(to_edges) - set(from_edges)):
@@ -65,7 +76,7 @@ def compute_flow_diff(from_flow: dict[str, Any], to_flow: dict[str, Any]) -> lis
             if key == "id":
                 continue
             fv, tv = fe.get(key), te.get(key)
-            if fv != tv:
+            if _different(fe, te, key):
                 changes.append(
                     DiffChange(
                         kind="edge_changed",
@@ -79,7 +90,7 @@ def compute_flow_diff(from_flow: dict[str, Any], to_flow: dict[str, Any]) -> lis
     # --- Top-level fields (settings, metadata, schema_version, ...) ---
     for key in sorted((set(from_flow) | set(to_flow)) - {"flow_atoms", "edges"}):
         fv, tv = from_flow.get(key), to_flow.get(key)
-        if fv != tv:
+        if _different(from_flow, to_flow, key):
             changes.append(
                 DiffChange(
                     kind="flow_changed",

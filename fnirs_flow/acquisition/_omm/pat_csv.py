@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import math
 import struct
 from bisect import bisect_left
 from collections.abc import Sequence
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -176,8 +177,13 @@ def hms_seconds(text: str) -> float:
     pieces = text.split(":")
     if len(pieces) != 3:
         raise ValueError(f"Expected an HH:MM:SS.ss time, received {text!r}")
-    hours, minutes, seconds = map(Decimal, pieces)
-    if hours < 0 or not 0 <= minutes < 60 or (not 0 <= seconds < 60):
+    try:
+        hours, minutes, seconds = map(Decimal, pieces)
+    except InvalidOperation as exc:
+        raise ValueError("Invalid event clock") from exc
+    if (not all(v.is_finite() for v in (hours, minutes, seconds)) or hours < 0
+            or hours != hours.to_integral_value() or minutes != minutes.to_integral_value()
+            or not 0 <= minutes < 60 or not 0 <= seconds < 60 or not math.isfinite(float(hours) * 3600)):
         raise ValueError("Invalid event clock")
     return float(hours * 3600 + minutes * 60 + seconds)
 
@@ -204,9 +210,15 @@ def parse_event_csv(path: str | Path, *, encoding: str | None = None) -> Sidecar
         else:
             if len(fields) != 5:
                 raise ValueError(f"Expected 5 event fields at line {line.index + 1}")
-            type_dec = Decimal(fields[1])
-            if type_dec != int(type_dec):
+            try:
+                type_dec = Decimal(fields[1])
+                durations = [float(Decimal(field)) for field in fields[2:]]
+            except InvalidOperation as exc:
+                raise ValueError("Invalid protocol fields") from exc
+            if not type_dec.is_finite() or type_dec != type_dec.to_integral_value():
                 raise ValueError("Nonintegral protocol type")
+            if not all(math.isfinite(v) for v in durations):
+                raise ValueError("Nonfinite protocol duration")
             event = {
                 "event_index": len(events),
                 "line_index": line.index,
@@ -214,9 +226,9 @@ def parse_event_csv(path: str | Path, *, encoding: str | None = None) -> Sidecar
                 "start_time_text": fields[0],
                 "onset_seconds": hms_seconds(fields[0]),
                 "protocol_type": int(type_dec),
-                "pre_rest_seconds": float(Decimal(fields[2])),
-                "task_seconds": float(Decimal(fields[3])),
-                "post_rest_seconds": float(Decimal(fields[4])),
+                "pre_rest_seconds": durations[0],
+                "task_seconds": durations[1],
+                "post_rest_seconds": durations[2],
                 "raw_fields": fields,
             }
             if any(event[x] < 0 for x in ("pre_rest_seconds", "task_seconds", "post_rest_seconds")):
@@ -297,16 +309,21 @@ def relate_events_to_samples(
     all EXT/OMM exports must use this one-frame relation.
     """
     events = document.parsed["events"]
-    indices = [i for i, value in enumerate(flags) if int(value) == task_flag]
+    if len(flags) != len(times) or any(not math.isfinite(value) or int(value) != value for value in flags):
+        raise ValueError("OMM requires one integer event flag per sample")
+    indices = [i for i, value in enumerate(flags) if value == task_flag]
     if len(indices) != len(events):
         raise ValueError("CSV and OMM task-flag counts differ; ordinal matching is invalid")
     if ext_times is not None and len(ext_times) != len(events):
         raise ValueError("EXT time count does not match CSV")
-    if len(times) == 0 or any(float(times[i]) >= float(times[i + 1]) for i in range(len(times) - 1)):
+    times = [float(t) for t in times]
+    if not times or not all(map(math.isfinite, times)) or any(a >= b for a, b in zip(times, times[1:])):
         raise ValueError("OMM times must be nonempty and strictly increasing")
     rows = []
     for ordinal, (event, flag_index) in enumerate(zip(events, indices)):
         clock = float(ext_times[ordinal]) if ext_times is not None else event["onset_seconds"]
+        if not math.isfinite(clock):
+            raise ValueError("Event times must be finite")
         j = bisect_left(times, clock)
         candidates = [k for k in (j - 1, j) if 0 <= k < len(times)]
         nearest = min(candidates, key=lambda k: abs(float(times[k]) - clock))

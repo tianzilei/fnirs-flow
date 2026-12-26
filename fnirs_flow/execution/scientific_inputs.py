@@ -60,5 +60,18 @@ def _read_table(value: Any) -> Any:
         if not all(isinstance(row, dict) for row in value):
             raise ValueError("Table observations must be records with named columns.")
         return pd.DataFrame.from_records(value)
+    import csv
+
+    from fnirs_flow.data.tabular import read_delimited_rows
+
     path = Path(value)
-    return pd.read_csv(path, sep=None, engine="python")
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        header = stream.readline()
+    try:
+        separator = csv.Sniffer().sniff(header, delimiters=",\t;| ").delimiter
+    except csv.Error as exc:
+        raise ValueError("Cannot identify the scientific table delimiter.") from exc
+    # Keep factor and subject spellings intact. Response and event columns
+    # are converted to finite numbers by the corresponding handler.
+    rows = read_delimited_rows(path, delimiter=separator)
+    return pd.DataFrame.from_records(rows, columns=next(csv.reader([header], delimiter=separator))).replace("", np.nan)

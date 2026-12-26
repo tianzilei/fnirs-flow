@@ -23,12 +23,47 @@ from fnirs_flow.execution.result_outputs import ROIResult, compute_group_statist
 from fnirs_flow.execution.service import ExecutionService
 from fnirs_flow.flow.models import FlowEdge, FlowGraph
 from fnirs_flow.registry.atom_templates import create_method_atom_library
+from tests.data_paths import DATA_ROOT
 from tests.test_vendor_processed_hb import _write
 
 _TRACKING = {
     "max_duplicate_fraction": 0.0, "max_jitter_abs_s": .1, "max_jitter_relative": .2,
     "max_interpolation_deviation_s": .1, "target_sfreq_hz": 1.,
 }
+
+
+@pytest.mark.parametrize("sampling", [None, 10.0])
+def test_regularization_preserves_exact_decimal_grid_endpoints(tmp_path, sampling):
+    path = tmp_path / "sample_RE.TXT"
+    time = np.arange(601) / 10
+    _write(path, timestamps=time, points=len(time))
+    recording, _ = parse_vendor_processed_hb(path)
+    result = regularize_processed_hb_time(
+        recording, max_duplicate_fraction=0, max_jitter_abs_s=0, max_jitter_relative=0,
+        max_interpolation_deviation_s=0, target_sfreq_hz=sampling,
+    )
+    np.testing.assert_array_equal(result.timestamps_s, time)
+    np.testing.assert_array_equal(result.hbo, recording.hbo)
+    assert result.max_time_deviation_s == 0
+
+
+def test_regularization_validates_signals_on_an_already_regular_grid(tmp_path):
+    path = tmp_path / "sample_RE.TXT"
+    _write(path)
+    recording, _ = parse_vendor_processed_hb(path)
+    with pytest.raises(ValueError, match="SIGNAL_SHAPE_INVALID"):
+        empty = replace(recording, hbo=recording.hbo[:0], hbr=recording.hbr[:0], channels=())
+        regularize_processed_hb_time(empty, **_TRACKING)
+    with pytest.raises(ValueError, match="SIGNAL_NONFINITE"):
+        regularize_processed_hb_time(replace(recording, hbr=recording.hbr * np.nan), **_TRACKING)
+
+
+def test_regularization_rejects_all_duplicate_times_before_division(tmp_path):
+    path = tmp_path / "sample_RE.TXT"
+    _write(path)
+    recording, _ = parse_vendor_processed_hb(path)
+    with pytest.raises(ValueError, match="DUPLICATE_TIMESTAMP_FRACTION"):
+        regularize_processed_hb_time(replace(recording, native_timestamps_s=np.ones(4)), **_TRACKING)
 
 
 @pytest.mark.parametrize("operation", ["regularize_processed_hb_time"])
@@ -211,11 +246,10 @@ def test_generic_runtime_reference(operation, tmp_path):
 
 
 def assert_generic_reference(execute, operation, tmp_path):
-    from pathlib import Path
 
     if operation == "bids_import":
         mne = pytest.importorskip("mne")
-        root = Path(__file__).resolve().parents[1] / "Sample/BIDS-NIRS-Tapping-master"
+        root = DATA_ROOT / "Sample/BIDS-NIRS-Tapping-master"
         relative = "sub-01/nirs/sub-01_task-tapping_nirs.snirf"
         if not (root / relative).exists():
             pytest.skip("Public BIDS-NIRS tapping fixture unavailable.")
@@ -394,7 +428,6 @@ def test_group_model_template_execution(template_id, tmp_path):
 
 @pytest.mark.parametrize("template_id", ["brainstorm_digitize_import", "omm_reader"])
 def test_dedicated_template_execution(template_id, tmp_path):
-    from pathlib import Path
 
     from fnirs_flow.execution.engine import RunContext
     from fnirs_flow.execution.models import RunExecutionResult
@@ -403,7 +436,7 @@ def test_dedicated_template_execution(template_id, tmp_path):
         source = tmp_path / "head.pos"
         source.write_text("3\n1 T1 0 0 0\n2 R1 3 0 0\n3 R2 0 3 0\n")
     else:
-        directory = Path(__file__).resolve().parents[1] / "References/atom_design_sources/2026-10-19/downloads"
+        directory = DATA_ROOT / "References/atom_design_sources/2026-10-19/downloads"
         sources = sorted(
             file for file in directory.rglob("*")
             if file.suffix.lower() == ".omm" and not file.name.startswith("._")
@@ -468,7 +501,6 @@ def test_vendor_backend_reference(operation, tmp_path):
 
 def assert_vendor_reference(execute, operation, tmp_path):
     import csv
-    from pathlib import Path
 
     if operation == "nirx_reader":
         folder = tmp_path / "nirx"
@@ -480,7 +512,7 @@ def assert_vendor_reference(execute, operation, tmp_path):
         np.testing.assert_array_equal(raw.get_data(), known)
         np.testing.assert_allclose(raw.annotations.onset, [.25])
     else:
-        path = Path(__file__).resolve().parents[1] / (
+        path = DATA_ROOT / (
             "References/NIRS_SPM_v4_r1/NIRS_SPM_v4_r1/Sample_data/NIRS_data_file/Hitachi_ETG4000_SampleData.csv"
         )
         if not path.is_file():
@@ -603,7 +635,6 @@ def test_projection_stage_rejection(operation, tmp_path):
 
 
 def _projection_reference(tmp_path):
-    from pathlib import Path
 
     from scipy.io import loadmat
     from scipy.spatial import KDTree
@@ -611,7 +642,7 @@ def _projection_reference(tmp_path):
     from fnirs_flow.acquisition.reference_data import resolve_nirsspm_reference_dir
 
     try:
-        root = resolve_nirsspm_reference_dir(Path(__file__).resolve().parents[1] / "References/NIRS_SPM_v4_r1")
+        root = resolve_nirsspm_reference_dir(DATA_ROOT / "References/NIRS_SPM_v4_r1")
     except FileNotFoundError:
         pytest.skip("Original NIRS-SPM reference surfaces unavailable.")
     source = root / "nfri_functions" / "mat" / "nfri_mni_estimation"

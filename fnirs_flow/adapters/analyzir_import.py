@@ -7,13 +7,15 @@ Supports:
 
 from __future__ import annotations
 
-import json
 import math
 import re
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, Field
+
+from fnirs_flow.adapters.export_parameters import pathlength_factors, pipeline_json, script_code, spline_frame_size
 
 
 class AnalyzIRImportResult(BaseModel):
@@ -26,6 +28,13 @@ class AnalyzIRImportResult(BaseModel):
     source_path: str = ""
     data_path: str = ""
 
+    def add_step(self, atom: dict[str, Any] | None, unmapped: dict[str, Any] | None) -> None:
+        """The mapper returns exactly one of a runnable atom and an unmapped record."""
+        if atom is not None:
+            self.atoms.append(atom)
+        else:
+            assert unmapped is not None
+            self.unmapped_functions.append(unmapped)
 
 # Reverse mapping: AnalyzIR R function -> fnirs-flow atom type
 ANALYZIR_TO_ATOM: dict[str, dict[str, Any]] = {
@@ -161,12 +170,12 @@ def _parse_spline_r(r_params: str) -> dict[str, Any]:
     """Parse R spline motion correction parameters."""
     params: dict[str, Any] = {"method": "spline"}
     p = _extract_r_param(r_params, "p")
-    frame = _extract_r_param(r_params, "FrameSize")
+    frame = _argument(r_params, "FrameSize")
     weight = _extract_r_param(r_params, "Weight")
     if p is not None:
         params["threshold"] = p
     if frame is not None:
-        params["spline_segments"] = int(frame)
+        params["spline_segments"] = spline_frame_size(frame)
     if weight is not None:
         params["weight"] = weight
     return params
@@ -193,11 +202,11 @@ def _parse_cbsi_r(r_params: str) -> dict[str, Any]:
 def _parse_bll_r(r_params: str) -> dict[str, Any]:
     """Parse R Beer-Lambert law parameters."""
     params: dict[str, Any] = {}
-    dpf_match = re.search(r"DPF\s*=\s*c\(([^)]+)\)", r_params)
-    if dpf_match:
-        vals = [float(v.strip()) for v in dpf_match.group(1).split(",")]
-        if vals:
-            params["ppf"] = vals[0] if all(x == vals[0] for x in vals) else vals
+    source = _argument(r_params, "DPF")
+    if source is not None:
+        vector = re.fullmatch(r"c\s*\(([^()]+)\)", source)
+        vals = pathlength_factors(vector.group(1).split(",") if vector else source)
+        params["ppf"] = vals[0] if all(x == vals[0] for x in vals) else vals
     return params
 
 
@@ -213,10 +222,15 @@ def _parse_sci_r(r_params: str) -> dict[str, Any]:
 def _parse_block_avg_r(r_params: str) -> dict[str, Any]:
     """Parse R block averaging parameters."""
     params: dict[str, Any] = {}
-    tr_match = re.search(r"tRange\s*=\s*c\(([^)]+)\)", r_params)
-    if tr_match:
+    source = _argument(r_params, "tRange")
+    if source is not None:
+        tr_match = re.fullmatch(r"c\s*\(([^()]+)\)", source)
+        if not tr_match:
+            raise ValueError("Expected an explicit numeric tRange vector")
         vals = [float(v.strip()) for v in tr_match.group(1).split(",")]
         if len(vals) == 2:
+            if not all(math.isfinite(v) for v in vals) or not vals[0] < 0 < vals[1]:
+                raise ValueError("Expected a finite tRange spanning event onset")
             params["baseline_window"] = (vals[0], 0.0)
             params["response_window"] = (0.0, vals[1])
     return params
@@ -240,6 +254,38 @@ R_PARAM_PARSERS: dict[str, Any] = {
 _R_NUMERIC_TOKEN = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
 
 
+def _argument(text: str, name: str) -> str | None:
+    """Read a complete named argument, skipping labels and nested calls."""
+    result = None
+    start = depth = 0
+    quote = ""
+    escaped = False
+    for index, char in enumerate(text + ","):
+        if quote:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = ""
+        elif char in "'\"":
+            quote = char
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        elif char == "," and depth == 0:
+            key, equals, value = text[start:index].partition("=")
+            if equals and key.strip() == name:
+                if result is not None:
+                    raise ValueError(f"Duplicate R parameter {name}")
+                result = value.strip()
+            start = index + 1
+    if depth or quote:
+        raise ValueError("Unbalanced R argument list")
+    return result
+
+
 def _extract_r_param(r_params: str, param_name: str) -> float | None:
     """Extract a numeric parameter from an R function call string.
 
@@ -247,16 +293,16 @@ def _extract_r_param(r_params: str, param_name: str) -> float | None:
     cannot be represented as a finite float raises instead of silently
     falling back to a default.
     """
-    pattern = rf"\b{re.escape(param_name)}\s*=\s*({_R_NUMERIC_TOKEN})"
-    match = re.search(pattern, r_params)
-    if match is None:
+    token = _argument(r_params, param_name)
+    if token is None:
         return None
-    try:
-        value = float(match.group(1))
-    except ValueError as exc:  # pragma: no cover - the regex only matches numbers
-        raise ValueError(f"invalid numeric value for R parameter {param_name!r}: {match.group(1)!r}") from exc
+    if not re.fullmatch(_R_NUMERIC_TOKEN, token):
+        raise ValueError(f"Expected one numeric literal for R parameter {param_name!r}")
+    value = float(token)
     if not math.isfinite(value):
-        raise ValueError(f"non-finite numeric value for R parameter {param_name!r}: {match.group(1)!r}")
+        raise ValueError(f"non-finite numeric value for R parameter {param_name!r}: {token!r}")
+    if value == 0 and not Decimal(token).is_zero():
+        raise ValueError(f"R parameter {param_name!r} underflows floating point range")
     return value
 
 
@@ -371,13 +417,7 @@ def parse_analyzir_r_script(r_path: str | Path) -> AnalyzIRImportResult:
         re.MULTILINE,
     )
 
-    for match in pattern.finditer(content):
-        # Skip matches inside comments (# ...)
-        line_start = content.rfind("\n", 0, match.start()) + 1
-        line_prefix = content[line_start : match.start()].lstrip()
-        if line_prefix.startswith("#"):
-            continue
-
+    for match in pattern.finditer(script_code(content, comment_markers="#")):
         func_name = match.group(2)
         # Extract balanced parameters (handles nested parens like c(6.2, 6.2))
         start = match.end()  # Position right after the opening paren
@@ -387,13 +427,10 @@ def parse_analyzir_r_script(r_path: str | Path) -> AnalyzIRImportResult:
 
         # Remove 'data' or 'd' first argument (input handle)
         # hmrR functions typically have (data, ...) format
-        params_str = re.sub(r"^(?:data|d)\s*,?\s*", "", raw_params.strip())
+        params_str = re.sub(r"^(?:data|d)\s*(?:,\s*|$)", "", raw_params.strip())
 
         atom, unmapped = _map_analyzir_function(func_name, params_str)
-        if atom:
-            result.atoms.append(atom)
-        elif unmapped:
-            result.unmapped_functions.append(unmapped)
+        result.add_step(atom, unmapped)
 
     return result
 
@@ -418,7 +455,7 @@ def parse_analyzir_json(json_path: str | Path) -> AnalyzIRImportResult:
         return result
 
     content = json_path.read_text(encoding="utf-8")
-    data = json.loads(content)
+    data = pipeline_json(content)
 
     steps: list[dict[str, Any]] = []
     if isinstance(data, dict):
@@ -443,10 +480,7 @@ def parse_analyzir_json(json_path: str | Path) -> AnalyzIRImportResult:
             r_params = ""
 
         atom, unmapped = _map_analyzir_function(func_name, r_params)
-        if atom:
-            result.atoms.append(atom)
-        elif unmapped:
-            result.unmapped_functions.append(unmapped)
+        result.add_step(atom, unmapped)
 
     return result
 

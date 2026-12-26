@@ -40,7 +40,8 @@ def coral_adaptation(raw: Any, parameters: dict[str, Any]) -> dict[str, Any]:
     if any(left & right for i, left in enumerate(identities) for right in identities[i + 1 :]):
         raise ValueError("CORAL source, calibration and holdout subjects must be disjoint.")
     signatures = [
-        {sha256(np.ascontiguousarray(row).tobytes()).digest() for row in x} for x in (source, target, holdout)
+        {sha256(np.where(row == 0, 0.0, row).tobytes()).digest() for row in x}
+        for x in (source, target, holdout)
     ]
     if any(left & right for i, left in enumerate(signatures) for right in signatures[i + 1 :]):
         raise ValueError("CORAL cannot reuse identical feature rows across partitions.")
@@ -51,9 +52,12 @@ def coral_adaptation(raw: Any, parameters: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("CORAL covariance regularization must be finite and positive.")
 
     def covariance_power(x, power):
-        matrix = np.atleast_2d(np.cov(x, rowvar=False)) + ridge * np.eye(x.shape[1])
+        with np.errstate(over="ignore", invalid="ignore"):
+            matrix = np.atleast_2d(np.cov(x, rowvar=False)) + ridge * np.eye(x.shape[1])
+        if not np.isfinite(matrix).all():
+            raise ValueError("CORAL covariance exceeds numeric range. Rescale the declared features.")
         eigenvalues, eigenvectors = np.linalg.eigh(matrix)
-        if eigenvalues[0] <= 0 or eigenvalues[-1] > 1e8 * eigenvalues[0]:
+        if eigenvalues[0] <= 0 or eigenvalues[-1] / 1e8 > eigenvalues[0]:
             raise ValueError("CORAL covariance is ill-conditioned. Increase ridge for the declared feature scale.")
         return (eigenvectors * eigenvalues**power) @ eigenvectors.T
 

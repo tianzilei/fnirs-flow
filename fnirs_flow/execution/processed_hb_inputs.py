@@ -29,17 +29,21 @@ def read_record_window_config(
         candidates = [bound_path] if bound_path is not None else []
     else:
         original = Path(uri)
-        candidates = [original]
         roots = [manifest_dir, manifest_dir.parent]
         if data_root:
-            roots.append(Path(data_root))
-        for root in roots:
-            candidates.extend((root / original, root / original.name))
-    path = next((candidate for candidate in candidates if candidate.is_file()), None)
-    if path is None:
-        raise FileNotFoundError(uri)
-    content = path.read_bytes()
-    digest = sha256(content).hexdigest()
-    if expected_sha256 and digest != expected_sha256.lower():
+            roots.insert(0, Path(data_root))
+        candidates = [root / original for root in roots]
+        # Only a recorded checksum can disambiguate a move or a renamed root.
+        if expected_sha256:
+            candidates.extend([original, *(root / original.name for root in roots)])
+    found = False
+    for path in dict.fromkeys(candidates):
+        if path.is_file():
+            found = True
+            content = path.read_bytes()
+            digest = sha256(content).hexdigest()
+            if not expected_sha256 or digest == expected_sha256.lower():
+                return content, digest
+    if found:
         raise ValueError("Record window-set SHA-256 mismatch")
-    return content, digest
+    raise FileNotFoundError(uri)

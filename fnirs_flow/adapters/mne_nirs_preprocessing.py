@@ -185,16 +185,15 @@ def filter_raw(
             sos = butter(4, high, btype="low", output="sos")
         else:
             return raw
-        data = sosfiltfilt(sos, raw.get_data(), axis=-1)
-        import mne
-
-        source = raw
-        raw = mne.io.RawArray(data, raw.info, first_samp=raw.first_samp, verbose=False)
-        raw.set_annotations(source.annotations.copy())
-        if hasattr(source, "_fnirs_flow_acquisition"):
-            from copy import deepcopy
-
-            raw._fnirs_flow_acquisition = deepcopy(source._fnirs_flow_acquisition)
+        # Reattaching annotations without an absolute origin would add first_time twice.
+        raw.load_data().apply_function(
+            lambda x: sosfiltfilt(sos, x, axis=-1), picks="all", channel_wise=False,
+        )
+        # apply_function bypasses MNE's filter metadata update. Preserve the
+        # intersection of pass bands so later cardiac QC cannot use removed data.
+        with raw.info._unlock():
+            raw.info["highpass"] = max(raw.info["highpass"] or 0.0, l_freq or 0.0)
+            raw.info["lowpass"] = min(raw.info["lowpass"] or sfreq / 2, h_freq or sfreq / 2)
     elif method == "fir":
         raw.filter(l_freq=l_freq, h_freq=h_freq, **kwargs)
     else:
@@ -234,6 +233,12 @@ def notch_filter(
 # ============================================================================
 
 
+def _rescale(data: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Scale each finite trace by a power of two before sums or products."""
+    exponents = np.frexp(np.max(np.abs(data), axis=-1, keepdims=True))[1]
+    return np.ldexp(data, -exponents), exponents
+
+
 def compute_coefficient_of_variation(
     data: np.ndarray,
 ) -> np.ndarray:
@@ -255,6 +260,7 @@ def compute_coefficient_of_variation(
         if signal.size == 0 or not np.isfinite(signal).all():
             cv_values[ch] = np.inf
             continue
+        signal, _ = _rescale(signal)
         mean_val = np.mean(signal)
         if mean_val != 0:
             cv_values[ch] = np.std(signal) / abs(mean_val)
@@ -307,14 +313,17 @@ def compute_snr(
     for ch in range(n_channels):
         if data.shape[1] <= min_samples or not np.isfinite(data[ch, :]).all():
             continue
-        signal_filtered = sosfiltfilt(sos_signal, data[ch, :])
-        noise_filtered = sosfiltfilt(sos_noise, data[ch, :])
+        if np.all(data[ch] == data[ch, 0]):
+            continue
+        trace, _ = _rescale(data[ch])
+        signal_filtered = sosfiltfilt(sos_signal, trace)
+        noise_filtered = sosfiltfilt(sos_noise, trace)
 
         signal_power = np.mean(signal_filtered**2)
         noise_power = np.mean(noise_filtered**2)
 
         if np.isfinite(signal_power) and np.isfinite(noise_power) and signal_power > 0 and noise_power > 0:
-            snr_values[ch] = 10 * np.log10(signal_power / noise_power)
+            snr_values[ch] = 10 * (np.log10(signal_power) - np.log10(noise_power))
 
     return snr_values
 
@@ -356,6 +365,8 @@ def detect_bad_channels(
     n_channels = data.shape[0]
 
     # Compute CV
+    if not np.isfinite(cv_threshold) or cv_threshold < 0 or not np.isfinite(sci_threshold):
+        raise ValueError("CV and SCI thresholds must be finite and the CV threshold non-negative.")
     cv_values = compute_coefficient_of_variation(data)
     invalid_data = ~np.isfinite(data).all(axis=1) if data.shape[1] else np.ones(n_channels, dtype=bool)
     cv_bad = ~np.isfinite(cv_values) | (cv_values > cv_threshold)
@@ -425,7 +436,7 @@ def wavelet_motion_correction(
         raise ValueError(f"Wavelet level must be between 1 and {max_level} for this recording.")
     if threshold_type not in {"soft", "hard"}:
         raise ValueError("Wavelet shrinkage supports soft or hard thresholding.")
-    corrected = np.zeros_like(data)
+    corrected = np.zeros_like(data, dtype=float)
     n_channels = data.shape[0]
 
     for ch in range(n_channels):
@@ -474,7 +485,7 @@ def spline_motion_correction(
             explicit_mask = np.broadcast_to(explicit_mask, data.shape)
         if explicit_mask.dtype.kind != "b" or explicit_mask.shape != data.shape:
             raise ValueError("Spline artifact mask must contain one Boolean per sample or per channel and sample.")
-    corrected = data.copy()
+    corrected = np.array(data, dtype=float, copy=True)
     n_channels = data.shape[0]
     n_samples = data.shape[1]
 
@@ -610,6 +621,12 @@ def cbsi_motion_correction(
     Returns:
         Tuple of (corrected_hbo, corrected_hbr)
     """
+    hbo = np.asarray(hbo, dtype=float)
+    hbr = np.asarray(hbr, dtype=float)
+    if hbo.ndim != 2 or hbo.shape != hbr.shape or not hbo.size:
+        raise ValueError("CBSI requires aligned, non-empty HbO and HbR channels and samples.")
+    if not np.isfinite(hbo).all() or not np.isfinite(hbr).all():
+        raise ValueError("CBSI requires finite HbO and HbR samples.")
     n_channels = hbo.shape[0]
     corrected_hbo = np.zeros_like(hbo)
     corrected_hbr = np.zeros_like(hbr)
@@ -617,10 +634,18 @@ def cbsi_motion_correction(
     for ch in range(n_channels):
         # CBSI (Cui et al. 2010): remove the negatively correlated HbR
         # component from HbO, then reconstruct HbR from the corrected HbO.
-        hbr_std = float(np.std(hbr[ch, :]))
-        alpha = float(np.std(hbo[ch, :])) / hbr_std if hbr_std > 0 else 1.0
-        corrected_hbo[ch, :] = (hbo[ch, :] - alpha * hbr[ch, :]) / 2
-        corrected_hbr[ch, :] = -corrected_hbo[ch, :] / alpha if alpha > 0 else 0.0
+        oxy, eo = _rescale(hbo[ch])
+        deoxy, er = _rescale(hbr[ch])
+        if np.all(deoxy == deoxy[0]):
+            corrected_hbo[ch] = hbo[ch] / 2 - hbr[ch] / 2
+            corrected_hbr[ch] = -corrected_hbo[ch]
+        elif np.all(oxy == oxy[0]):
+            corrected_hbo[ch] = hbo[ch] / 2
+        else:
+            alpha = np.std(oxy) / np.std(deoxy)
+            corrected = (oxy - alpha * deoxy) / 2
+            corrected_hbo[ch] = np.ldexp(corrected, eo)
+            corrected_hbr[ch] = np.ldexp(-corrected / alpha, er)
 
     return corrected_hbo, corrected_hbr
 
@@ -649,6 +674,12 @@ def short_channel_regression(
     """
     if method not in SHORT_CHANNEL_METHODS:
         raise ValueError(f"Unsupported short-channel regression method {method!r}.")
+    haemoglobin = np.asarray(haemoglobin, dtype=float)
+    short_channel_mask = np.asarray(short_channel_mask)
+    if haemoglobin.ndim != 2 or not haemoglobin.shape[1]:
+        raise ValueError("Short-channel regression requires a channels-by-samples array with samples.")
+    if short_channel_mask.dtype.kind != "b" or short_channel_mask.shape != (len(haemoglobin),):
+        raise ValueError("Provide one Boolean short-channel indicator per channel.")
     if not short_channel_mask.any():
         return haemoglobin
 
@@ -657,27 +688,50 @@ def short_channel_regression(
         # Historical workflows used sample covariance with population variance.
         # Preserve their coefficient and original regressor order during replay.
         cleaned = haemoglobin.copy()
+        regressors = []
+        for trace in short_channels:
+            if np.isfinite(trace).all() and np.any(trace != trace[0]):
+                scaled, _ = _rescale(trace)
+                centered = scaled - scaled[0]
+                centered -= centered.mean()
+                regressors.append((scaled, centered, np.var(centered)))
         for index in np.flatnonzero(~short_channel_mask):
             signal = haemoglobin[index]
-            for short_signal in short_channels:
-                if np.std(short_signal) > 0:
-                    beta = np.cov(signal, short_signal)[0, 1] / np.var(short_signal)
-                    signal = signal - beta * short_signal
+            if not np.isfinite(signal).all():
+                continue
+            for regressor, centered, variance in regressors:
+                scaled, exponent = _rescale(signal)
+                beta = np.cov(scaled - scaled[0], centered)[0, 1] / variance
+                with np.errstate(over="ignore"):
+                    signal = np.ldexp(scaled - beta * regressor, exponent)
+                if not np.isfinite(signal).all():
+                    raise ValueError("Short-channel regression exceeds numeric range.")
             cleaned[index] = signal
         return cleaned
 
     short_channels = short_channels[np.isfinite(short_channels).all(axis=1)]
     if not short_channels.size:
         return haemoglobin.copy()
-    short_channels = short_channels[np.ptp(short_channels, axis=1) > 0]
+    short_channels = short_channels[np.any(short_channels != short_channels[:, :1], axis=1)]
     if not short_channels.size:
         return haemoglobin.copy()
-    nuisance = (short_channels - short_channels.mean(axis=1, keepdims=True)).T
     usable = ~short_channel_mask & np.isfinite(haemoglobin).all(axis=1)
-    signals = haemoglobin[usable].T
     cleaned = haemoglobin.copy()
-    coefficients = np.linalg.lstsq(nuisance, signals, rcond=None)[0]
-    cleaned[usable] = (signals - nuisance @ coefficients).T
+    if not usable.any():
+        return cleaned
+    # Remove the offset first, then equilibrate the design so the rank cutoff
+    # cannot drop an independent channel solely because of its measurement unit.
+    short, _ = _rescale(short_channels)
+    short -= short[:, :1].copy()
+    nuisance, _ = _rescale(short - short.mean(axis=1, keepdims=True))
+    signals, powers = _rescale(haemoglobin[usable])
+    centered = signals - signals[:, :1]
+    centered -= centered.mean(axis=1, keepdims=True)
+    coefficients = np.linalg.lstsq(nuisance.T, centered.T, rcond=None)[0]
+    with np.errstate(over="ignore"):
+        cleaned[usable] = np.ldexp(signals - coefficients.T @ nuisance, powers)
+    if not np.isfinite(cleaned[usable]).all():
+        raise ValueError("Short-channel regression exceeds numeric range.")
     return cleaned
 
 

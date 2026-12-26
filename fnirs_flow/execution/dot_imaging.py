@@ -13,6 +13,7 @@ from typing import Any
 import numpy as np
 from scipy.linalg import solve
 
+from fnirs_flow.analysis.numerics import finite_matmul
 from fnirs_flow.execution.scientific_inputs import ScientificInputs, _array
 
 
@@ -41,8 +42,8 @@ def _metadata(model, rows, columns):
     if (
         not isinstance(labels, (list, tuple))
         or len(labels) != rows
+        or not all(isinstance(x, str) and x.strip() for x in labels)
         or len(set(labels)) != rows
-        or not all(isinstance(x, str) and x for x in labels)
     ):
         raise ValueError("Provide distinct channel_names in measurement order.")
     brain = np.asarray(model.get("brain_mask"))
@@ -81,7 +82,20 @@ def adjoint_sensitivity(call: ScientificInputs):
     ):
         raise ValueError("Need matched nonnegative fluences and two positive reciprocal measurements per row.")
     volume = _positive(call.parameters.get("voxel_volume_mm3"), "voxel_volume_mm3")
-    matrix = src * det * volume / reciprocal.mean(axis=1, keepdims=True)
+    # Only the final quotient needs to fit float64. Neither the unscaled
+    # product nor the sum of reciprocal measurements necessarily does.
+    s, se = np.frexp(src)
+    d, de = np.frexp(det)
+    v, ve = np.frexp(volume)
+    re = np.frexp(reciprocal.max(axis=1, keepdims=True))[1]
+    mean = np.ldexp(reciprocal, -re).mean(axis=1, keepdims=True)
+    try:
+        with np.errstate(over="raise"):
+            matrix = np.ldexp(s * d * v / mean, se + de + ve - re)
+    except FloatingPointError as exc:
+        raise ValueError("Sensitivity exceeds the numeric range.") from exc
+    if not np.isfinite(matrix).all() or np.any(np.max(matrix, axis=1) == 0):
+        raise ValueError("Every measurement requires positive finite sensitivity.")
     return {**_metadata(obj, *src.shape), "sensitivity_mm": matrix}
 
 
@@ -111,21 +125,23 @@ def spatial_inverse(call: ScientificInputs):
         covered.dtype.kind != "b"
         or covered.shape != brain.shape
         or not covered.any()
-        or np.any(covered & (~brain | (a.sum(axis=0) == 0)))
+        or np.any(covered & (~brain | ~a.any(axis=0)))
     ):
         raise ValueError("Run cortical reachability first. Only sensitive brain columns can be covered.")
     penalty = _positive(call.parameters.get("lambda1"), "lambda1")
-    s = np.einsum("ij,ij->j", a, a)
+    s = np.hypot.reduce(a, axis=0)
     scale = np.zeros_like(s)
     for mask, key in ((brain, "lambda2_brain"), (~brain, "lambda2_scalp")):
         if mask.any():
             reg = _positive(call.parameters.get(key), key, zero=True)
-            denom = s[mask] + reg * s[mask].max()
-            scale[mask] = np.divide(1.0, np.sqrt(denom), where=denom > 0, out=np.zeros_like(denom))
+            denom = np.hypot(s[mask], np.sqrt(reg) * s[mask].max())
+            scale[mask] = np.divide(1.0, denom, where=denom > 0, out=np.zeros_like(denom))
     # Solve in measurement space. Never construct a voxel-by-voxel Gram matrix.
     weighted = a * scale
-    gram = weighted @ weighted.T
-    ridge = penalty**2 * np.linalg.eigvalsh(gram)[-1]
+    gram = finite_matmul(weighted, weighted.T)
+    ridge = penalty * penalty * float(np.linalg.eigvalsh(gram)[-1])
+    if not np.isfinite(ridge) or ridge <= 0:
+        raise ValueError("Regularization exceeds the supported numeric range.")
     gram.flat[:: len(gram) + 1] += ridge
     inverse = solve(gram, weighted, assume_a="pos").T * scale[:, None]
     return {**meta, "inverse_per_mm": inverse, "covered": covered, "summed_mm": a.sum(axis=0), "ridge": float(ridge)}
@@ -181,7 +197,7 @@ def reconstruct(call: ScientificInputs):
     return {
         "alignment_sha256": provenance,
         "sample_grid": grid,
-        "absorption_per_mm": w[use] @ data[picks],
+        "absorption_per_mm": finite_matmul(w[use], data[picks]),
         "source_indices": np.flatnonzero(use),
         "mni_mm": meta["mni_mm"][use],
         "wavelength_nm": meta["wavelength_nm"],
@@ -196,7 +212,7 @@ def unmix(call: ScientificInputs):
     if not isinstance(b, dict):
         raise ValueError("Connect the second_image at a different wavelength.")
     p = call.parameters
-    wavelengths = [a["wavelength_nm"], b["wavelength_nm"]]
+    wavelengths = [_positive(image.get("wavelength_nm"), "wavelength_nm") for image in (a, b)]
     if wavelengths[0] == wavelengths[1] or not np.array_equal(wavelengths, np.asarray(p.get("wavelengths_nm"))):
         raise ValueError("Specify two distinct wavelengths_nm in extinction row and image order.")
     ext = _array_field(p.get("extinction_per_mm_molar"), "extinction_per_mm_molar", 2)
@@ -208,17 +224,25 @@ def unmix(call: ScientificInputs):
         raise ValueError("Images require matching recording time, sampling rate and first sample.")
     if not a.get("sample_grid") or not a.get("alignment_sha256") or a["alignment_sha256"] != b.get("alignment_sha256"):
         raise ValueError("Images require the same subject, recording and sample alignment.")
-    if images[0].shape[1] != images[1].shape[1] or any(
-        idx.dtype.kind not in "iu" or idx.shape != (len(img),) or len(np.unique(idx)) != len(idx)
+    if any(
+        idx.dtype.kind not in "iu" or np.any(idx < 0) or idx.shape != (len(img),)
+        or len(np.unique(idx)) != len(idx) or img.shape[1] != a["sample_grid"][0]
         for idx, img in zip(ids, images, strict=True)
     ):
         raise ValueError("Images require aligned sample axes and unique source indices.")
+    coordinates = [_array_field(x.get("mni_mm"), "mni_mm", 2) for x in (a, b)]
+    sensitivities = [_array_field(x.get("summed_mm"), "summed_mm", 1) for x in (a, b)]
+    for idx, points, weights in zip(ids, coordinates, sensitivities, strict=True):
+        if points.shape != (len(idx), 3) or weights.shape != idx.shape or np.any(weights <= 0):
+            raise ValueError("Source coordinates and positive sensitivities must match the image rows.")
     shared, i, j = np.intersect1d(ids[0], ids[1], return_indices=True)
-    xyz = np.asarray(a["mni_mm"])[i]
-    if not shared.size or not np.allclose(xyz, np.asarray(b["mni_mm"])[j], rtol=0, atol=1e-6):
+    xyz = coordinates[0][i]
+    if not shared.size or not np.allclose(xyz, coordinates[1][j], rtol=0, atol=1e-6):
         raise ValueError("Images must have common covered locations with matching coordinates.")
     stack = np.stack((images[0][i], images[1][j]))
     hbo, hbr = np.linalg.solve(ext, stack.reshape(2, -1)).reshape(stack.shape)
+    if not np.isfinite([hbo, hbr]).all():
+        raise ValueError("Unmixed concentration exceeds the numeric range.")
     return {
         "source_indices": shared,
         "alignment_sha256": a["alignment_sha256"],
@@ -227,7 +251,7 @@ def unmix(call: ScientificInputs):
         "hbo": hbo,
         "hbr": hbr,
         "unit": "M",
-        "summed_mm": np.minimum(np.asarray(a["summed_mm"])[i], np.asarray(b["summed_mm"])[j]),
+        "summed_mm": np.minimum(sensitivities[0][i], sensitivities[1][j]),
     }
 
 
@@ -264,7 +288,8 @@ def parcels(call: ScientificInputs):
             continue
         chosen = labels[idx] == label
         if chosen.any():
-            signals.append(np.average(data[chosen], axis=0, weights=weight[chosen]))
+            local = weight[chosen]
+            signals.append(np.average(data[chosen], axis=0, weights=local / local.max()))
             names.append(label)
         else:
             missing.append(label)
@@ -289,7 +314,7 @@ def localization_error(call: ScientificInputs):
     field = _array_field(obj.get("activation"), "activation", 1)
     if xyz.shape != (len(field), 3) or truth.shape != (3,) or field.max() <= 0:
         raise ValueError("Provide matched MNI coordinates, a positive activation peak and ground truth.")
-    distances = np.linalg.norm(xyz - truth, axis=1)
+    distances = np.hypot.reduce(xyz - truth, axis=1)
     return {
         "peak_error_mm": float(distances[field.argmax()]),
         "containment_diameter_50_mm": float(2 * distances[field >= field.max() / 2].max()),
@@ -307,7 +332,7 @@ def activation_map(call: ScientificInputs) -> dict[str, Any]:
     if len(contrast) != signal.shape[1] or not np.any(contrast):
         raise ValueError("Specify a nonzero contrast with one coefficient per sample.")
     return {key: obj[key] for key in ("source_indices", "mni_mm", "sample_grid", "alignment_sha256") if key in obj} | {
-        "activation": signal @ contrast,
+        "activation": finite_matmul(signal, contrast),
         "chromophore": kind,
     }
 

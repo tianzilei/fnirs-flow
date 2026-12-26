@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib
 import json
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -54,7 +55,7 @@ def _split_non_user_config(
 def _portable_template_record(template: MethodAtomTemplate) -> tuple[dict[str, Any], dict[str, Any]]:
     """Remove machine-local source locations before a template enters a Flow."""
     snapshot = template.model_dump(mode="json", by_alias=True, exclude_none=True)
-    metadata = dict(template.metadata)
+    metadata = deepcopy(template.metadata)
     for record in (metadata, snapshot.get("metadata", {})):
         if isinstance(record, dict) and record.get("local_atom_file"):
             record["local_atom_file"] = Path(str(record["local_atom_file"])).name
@@ -194,8 +195,7 @@ class MethodAtomLibrary:
             return None
 
         # Merge config
-        config = dict(template.default_config)
-        metadata = dict(template.metadata)
+        config = deepcopy(template.default_config)
         readiness_value = (
             template.default_readiness_status.value
             if template.default_readiness_status is not None
@@ -205,12 +205,12 @@ class MethodAtomLibrary:
         if config_override:
             (
                 override_config,
-                override_metadata,
+                _override_metadata,
                 override_readiness,
                 override_scope,
             ) = _split_non_user_config(config_override)
-            config.update(override_config)
-            metadata.update(override_metadata)
+            # Provenance belongs to the registered template, not an editable override.
+            config.update(deepcopy(override_config))
             if override_readiness:
                 readiness_value = override_readiness
             if override_scope:

@@ -9,6 +9,14 @@ import numpy as np
 from fnirs_flow.analysis.hrf import canonical_hrf, stimulus_mass
 
 
+def _center_scaled(values: np.ndarray) -> np.ndarray:
+    """Remove the baseline after an exact binary rescaling, before squaring."""
+    power = np.frexp(np.max(np.abs(values)))[1]
+    scaled = np.ldexp(values, -power)
+    relative = scaled - scaled[0]
+    return np.asarray(relative - relative.mean())
+
+
 def _scores(
     traces: np.ndarray, template: np.ndarray, *, projection_sd: np.ndarray | None = None,
 ) -> np.ndarray:
@@ -34,10 +42,12 @@ def _scores(
         finite = np.isfinite(trace)
         if not finite.any():
             continue
-        sd = np.std(trace[finite])
+        centered = _center_scaled(trace[finite])
+        sd = np.std(centered)
         if not np.isfinite(sd) or sd <= 0:
             continue
-        x = np.where(finite, (trace - np.mean(trace[finite])) / sd, 0.0)
+        x = np.zeros_like(trace, dtype=float)
+        x[finite] = centered / sd
         energy = running_sum(x * x) - running_sum(x) ** 2 / size - correlate(x, axis, "valid") ** 2
         good = (energy > size * 1e-10) & (running_sum(~finite) == 0)
         projection = correlate(x, target, "valid")[good]
@@ -51,15 +61,15 @@ def _scores(
 
 def _cbsi_contrast(oxy: np.ndarray, deoxy: np.ndarray) -> np.ndarray:
     """Cui et al. (2010) contrast up to a positive scale and intercept per pair."""
-    contrast = np.full_like(oxy, np.nan)
+    contrast = np.full_like(oxy, np.nan, dtype=float)
     for i, (o, r) in enumerate(zip(oxy, deoxy, strict=True)):
         valid = np.isfinite(o) & np.isfinite(r)
         if valid.sum() < 2:
             continue
-        x, y = o[valid], r[valid]
+        x, y = _center_scaled(o[valid]), _center_scaled(r[valid])
         sx, sy = x.std(), y.std()
         if min(sx, sy) > 0:
-            contrast[i, valid] = (x - x.mean()) / sx - (y - y.mean()) / sy
+            contrast[i, valid] = x / sx - y / sy
     return contrast
 
 
@@ -177,8 +187,13 @@ def match_onsets(targets, predictions, tolerance: float) -> list[float]:
     if (not np.isfinite(tolerance) or tolerance < 0
             or any(v.ndim != 1 or not np.isfinite(v).all() for v in (targets, predictions))):
         raise ValueError("Provide finite onset vectors and a finite nonnegative tolerance.")
-    errors = np.subtract.outer(predictions, targets)
+    # Overflowing distances exceed every finite tolerance. Scale valid
+    # assignment costs so a forbidden edge costs more than all matches.
+    with np.errstate(over="ignore"):
+        errors = np.subtract.outer(predictions, targets)
     distance = np.abs(errors)
-    penalty = (min(distance.shape) + 1) * (tolerance + 1)
-    i, j = linear_sum_assignment(np.where(distance <= tolerance, distance, penalty))
+    valid = distance <= tolerance
+    largest = np.max(distance, where=valid, initial=0.0)
+    costs = np.ldexp(np.where(valid, distance, 0.0), -np.frexp(largest)[1])
+    i, j = linear_sum_assignment(np.where(valid, costs, min(distance.shape) + 1))
     return [float(error) for error in errors[i, j][distance[i, j] <= tolerance]]

@@ -152,7 +152,7 @@ def _scientific_json_value(value: Any) -> Any:
     if isinstance(value, WorkerValue):
         if value.preview is None:
             raise ValueError(f"Backend worker value {value.type_name} has no scientific artifact representation")
-        return value.preview
+        return _scientific_json_value(value.preview)
     if hasattr(value, "get_data") and hasattr(value, "ch_names"):
         data = np.ascontiguousarray(value.get_data(), dtype="<f8")
         return {
@@ -196,19 +196,24 @@ def _scientific_json_value(value: Any) -> Any:
 
 def write_run_result_tables(run_result: RunResultLike, outdir: Path) -> None:
     """Persist finite channel and ROI tables for one completed run."""
-    for kind, rows in (("channel", run_result.channel_results), ("roi", run_result.roi_results)):
-        if not rows:
-            continue
+    tables = (("channel", run_result.channel_results), ("roi", run_result.roi_results))
+    payloads = {}
+    for kind, rows in tables:
         for row_index, row in enumerate(rows):
             for key, value in row.items():
                 if isinstance(value, float) and not math.isfinite(value):
                     raise ValueError(f"Non-finite {kind} result at row {row_index}, field '{key}'")
+        # Check nested arrays/objects as well, before publishing either table.
+        payloads[kind] = json.dumps(rows, indent=2, allow_nan=False)
+    for kind, rows in tables:
+        if not rows:
+            continue
         result_dir = outdir / "derivatives" / kind
         result_dir.mkdir(parents=True, exist_ok=True)
         stem = f"{run_result.run_id}_{kind}_results"
         json_path = result_dir / f"{stem}.json"
         csv_path = result_dir / f"{stem}.csv"
-        json_path.write_text(json.dumps(rows, indent=2), encoding="utf-8")
+        json_path.write_text(payloads[kind], encoding="utf-8")
         fieldnames = list(dict.fromkeys(key for row in rows for key in row))
         with csv_path.open("w", newline="", encoding="utf-8") as stream:
             writer = csv.DictWriter(stream, fieldnames=fieldnames)

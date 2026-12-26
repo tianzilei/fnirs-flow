@@ -11,9 +11,36 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 
+from fnirs_flow.analysis.numerics import finite_matmul
+
 
 def _signal(value, key="conc"):
     return value.get_timeseries(key) if hasattr(value, "get_timeseries") else value
+
+
+def _check_sensitivity_column(column, source, detector, mappings, normalization, volume):
+    """Independently integrate voxel contributions in float64 for non-unit grids."""
+    if not np.isfinite(normalization) or normalization <= 0:
+        raise ValueError("Missing positive source-detector fluence for normalization")
+    if source.shape != detector.shape or source.ndim != 3:
+        raise ValueError("Fluence grids do not match")
+    left, right = source.ravel(), detector.ravel()
+    expected = []
+    for mapping in mappings:
+        if mapping.shape[0] != left.size:
+            raise ValueError("Fluence grid does not match the vertex map")
+        # Accumulate individual voxel weights directly by vertex rather than
+        # validating one sparse matrix product against another.
+        weights = left[mapping.row].astype(float) * right[mapping.row] * mapping.data
+        expected.append(np.bincount(mapping.col, weights=weights, minlength=mapping.shape[1]))
+    reference = np.concatenate(expected) * (volume / normalization)
+    if not np.isfinite(reference).all() or not np.any(reference > 0):
+        raise ValueError("Invalid voxel integral for sensitivity")
+    # Cedalion stores the fluence and final sensitivity in float32.
+    if column.shape != reference.shape or not np.allclose(
+        column, reference, rtol=2e-5, atol=1e-12 * np.max(reference)
+    ):
+        raise ValueError("Sensitivity normalization disagrees with the voxel integral")
 
 
 def _forward(method, /, head_model, geo3d, measurement_list, **parameters):
@@ -31,17 +58,38 @@ def _forward(method, /, head_model, geo3d, measurement_list, **parameters):
         model = method(head_model, geo3d, measurements, fluence_path=fluence, **parameters)
         model.compute_sensitivity(fluence, sensitivity)
         matrix = load_Adot(sensitivity)
+        transform = model.head_model.t_ijk2ras.pint.to("mm").pint.dequantify()
+        volume = abs(float(np.linalg.det(np.asarray(transform, dtype=float)[:3, :3])))
+        if not np.isfinite(volume) or volume <= 0:
+            raise ValueError("Invalid voxel volume")
+        check_integral = not np.isclose(volume, 1.0, rtol=1e-7, atol=0)
+        if matrix.attrs.get("units") != "mm" or not np.isfinite(matrix.values).all() or np.any(matrix.values < 0):
+            raise ValueError("Expected finite nonnegative sensitivity in mm")
+        if not np.all(np.any(matrix.values > 0, axis=1)):
+            raise ValueError("No usable sensitivity for a channel. Check geometry and photon count.")
         with FluenceFile(fluence, "r") as file:
             at_optodes = file.get_fluence_at_optodes().load()
-        values = np.array(
-            [
-                at_optodes.sel(optode1=s, optode2=d).values
-                for s, d in zip(matrix.source.values, matrix.detector.values, strict=True)
-            ]
-        )
-        if not np.isfinite(matrix.values).all() or not np.all(np.any(matrix.values > 0, axis=1)):
-            raise ValueError("No usable sensitivity for a channel. Check geometry and photon count.")
-        return {"fluence_per_channel": values, "fluence_units": "1/mm^2", "sensitivity_matrix": matrix}
+            if check_integral:
+                mappings = [getattr(model.head_model, f"voxel_to_vertex_{key}").tocoo()
+                            for key in ("brain", "scalp")]
+            values = []
+            for index, (s, d) in enumerate(zip(matrix.source.values, matrix.detector.values, strict=True)):
+                direct = at_optodes.sel(optode1=s, optode2=d, wavelength=matrix.wavelength).values
+                reverse = at_optodes.sel(optode1=d, optode2=s, wavelength=matrix.wavelength).values
+                if not np.isfinite([direct, reverse]).all() or np.any(direct <= 0) or np.any(reverse < 0):
+                    raise ValueError("Invalid source-detector fluence. Check geometry and photon count.")
+                values.append(direct)
+                if check_integral:
+                    for j, wavelength in enumerate(matrix.wavelength.values):
+                        _check_sensitivity_column(
+                            matrix.values[index, :, j], file.get_fluence(s, wavelength),
+                            file.get_fluence(d, wavelength), mappings,
+                            (float(direct[j]) + float(reverse[j])) / 2, volume,
+                        )
+        return {
+            "fluence_per_channel": np.asarray(values), "fluence_units": "1/mm^2", "sensitivity_matrix": matrix,
+            "voxel_volume_mm3": volume, "voxel_integral_checked": check_integral,
+        }
 
 
 def _fit(method, /, design_matrix, data, confidence_level=0.95, **parameters):
@@ -163,13 +211,27 @@ def _decompose(name, method, /, fnirs_data, chromophore=None, **parameters):
     from fnirs_flow.adapters.cedalion_steps import _decomposition_matrix
 
     matrix = _decomposition_matrix(x)
+    if not matrix.size:
+        raise ValueError("ICA requires nonempty channels and samples")
     weights = method(matrix, **parameters)
-    if not np.isfinite(weights).all():
-        raise ValueError("ICA returned nonfinite weights")
+    if weights.shape != (len(matrix), len(matrix)) or not np.isfinite(weights).all():
+        raise ValueError("ICA returned invalid weights")
+    if np.linalg.matrix_rank(weights) != len(matrix):
+        raise ValueError("ICA returned a rank-deficient unmixing matrix")
+    mixing = np.linalg.inv(weights)
+    if not np.isfinite(mixing).all():
+        raise ValueError("ICA returned a nonfinite mixing matrix")
+    components = finite_matmul(weights, matrix)
+    # Full rank alone does not guarantee a useful inverse. Require the round
+    # trip to retain half the float64 precision at each channel's own scale.
+    peak = np.max(np.abs(matrix), axis=1)
+    error = np.max(np.abs(finite_matmul(mixing, components) - matrix), axis=1)
+    if np.any(error > np.sqrt(np.finfo(float).eps) * peak):
+        raise ValueError("ICA reconstruction is unstable. Check for nearly dependent channels.")
     return {
-        "independent_components": weights @ matrix,
+        "independent_components": components,
         "unmixing_matrix": weights,
-        "mixing_matrix": np.linalg.inv(weights),
+        "mixing_matrix": mixing,
         "channel_names": x.channel.values if hasattr(x, "channel") else np.arange(len(matrix)),
     }
 

@@ -195,8 +195,8 @@ def migrate_snapshots_to_history(
                     reason="migration_current_state",
                 )
                 svc.store.put_commit(c, cid)
-                branch = state.head.branch or "main"
-                state.refs.heads[branch] = cid
+                if state.head.branch:
+                    state.refs.heads[state.head.branch] = cid
                 state.head.commit_id = cid
             # When the current flow already matches HEAD, leave main/HEAD
             # untouched: migration must not rewind them to the legacy chain.

@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import logging
 import re
+from copy import deepcopy
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
 from typing import Any, cast
-from zipfile import BadZipFile, ZipFile
+from zipfile import BadZipFile
 
 from fnirs_flow.domain.errors import ProjectBundleError
 from fnirs_flow.domain.project_flow import DATA_WORKSPACE_FILE
@@ -48,7 +49,7 @@ class ProjectReadMixin(StoreAccess):
             if workspace_settings is None:
                 workspace_settings = self._active_workspace_settings(project_id)
             if isinstance(workspace_settings, dict) and workspace_settings.get("dataset_id") == dataset_id:
-                key = str(workspace_settings.get("binding_key", ""))
+                key = str(workspace_settings.get("binding_key") or "")
                 if re.fullmatch(r"workspace-[0-9a-f]{64}", key) and bindings.has_binding(key):
                     return bindings.get_binding(key)
                 root = self.get_project_data_root(project_id)
@@ -61,6 +62,9 @@ class ProjectReadMixin(StoreAccess):
                     except (OSError, ValueError):
                         return None
                     return candidate if candidate.is_relative_to(base) and candidate.is_dir() else None
+                if key:
+                    # Another revision or project can reuse this dataset name.
+                    return None
             if bindings.has_binding(dataset_id) or not legacy_fallback:
                 return bindings.get_binding(dataset_id)
         return self._uri_bindings.get_binding(dataset_id)
@@ -193,7 +197,8 @@ class ProjectReadMixin(StoreAccess):
         """Read metadata, output JSON, and a directory listing from one bundle revision."""
         output_dir = PurePosixPath("outputs", directory)
         try:
-            with ZipFile(self.get_package_path(project_id)) as bundle:
+            package = self.get_package_path(project_id)
+            with self._bundles.open_verified(package, expected_project_id=project_id) as (bundle, _):
                 metadata = json.loads(bundle.read("project.json"))
                 output_files = sorted(
                     path.name for entry in bundle.infolist()
@@ -204,7 +209,7 @@ class ProjectReadMixin(StoreAccess):
                     name: json.loads(bundle.read((output_dir / name).as_posix()))
                     for name in filenames if not allow_missing or name in output_files
                 }
-        except (BadZipFile, KeyError, ValueError, OSError):
+        except (ProjectBundleError, BadZipFile, KeyError, ValueError, OSError):
             return None
         return metadata, outputs, output_files
 
@@ -301,18 +306,15 @@ class ProjectReadMixin(StoreAccess):
 
     def get_recommendation_decision(self, project_id: str, decision_id: str | None = None) -> dict[str, Any] | None:
         """Return the stored decision record as JSON; callers validate it."""
-        self.ensure_project_loaded(project_id)
-        project = self._projects.get(project_id)
-        if project is None:
+        if not self.ensure_project_loaded(project_id):
             return None
+        project = self._projects[project_id]
         target = decision_id or project.get("current_recommendation_decision_id")
         for raw in project.get("recommendation_decisions", []):
             if raw.get("decision_id") == target:
-                return dict(raw)
+                return deepcopy(dict(raw))
         return None
 
     def get_lock_info(self, project_id: str) -> dict[str, Any]:
         """Return the current lock status for a project."""
-        lock_dir = self._base_dir / ".locks"
-        registry = get_lock_registry(lock_dir=lock_dir)
-        return registry.get_lock_info(project_id)
+        return get_lock_registry(self._base_dir / ".locks").get_lock_info(project_id)

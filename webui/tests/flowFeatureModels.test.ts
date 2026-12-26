@@ -4,11 +4,28 @@ import { canvasPositions } from '../src/features/flow/canvasModel.ts';
 import { deleteAtomCommand } from '../src/features/flow/commands.ts';
 import { syncCanvasFlow } from '../src/features/flow/canvasModel.ts';
 import { toCanvasEdges } from '../src/features/flow/edgeModel.ts';
-import { withDiscoveredDatasetDefault } from '../src/features/flow/normalization.ts';
+import { normalizeValidation, withDiscoveredDatasetDefault } from '../src/features/flow/normalization.ts';
 import { selectAtomDetail } from '../src/features/flow/selectionModel.ts';
 import { parameterOptionsForNode, parameterSpecForNode } from '../src/features/flow/nodeModel.ts';
-import { parseContrastWeight } from '../src/features/flow/studyDesignModel.ts';
+import { parseContrastWeight, contrastWeights, namedContrast } from '../src/features/flow/studyDesignModel.ts';
 import { makeCanonicalFlow } from './fixtures.ts';
+
+test('validation fills optional lists and preserves failures on every response path', () => {
+  assert.deepEqual(normalizeValidation({ is_valid: true }), {
+    is_valid: true, errors: [], warnings: [], risks: [],
+  });
+  assert.equal(normalizeValidation({ is_valid: false }).is_valid, false);
+  assert.equal(normalizeValidation({ is_valid: true, errors: ['Failed'] }).is_valid, false);
+  const fatal = { severity: 'fatal', message: 'Blocked' };
+  const blocked = normalizeValidation({ is_valid: true, risks: [fatal] });
+  assert.equal(blocked.is_valid, false);
+  assert.deepEqual(blocked.risks, [fatal]);
+  for (const value of [{}, null, { is_valid: true, risks: [null] }, { is_valid: true, errors: 'Failed' }]) {
+    const result = normalizeValidation(value as Parameters<typeof normalizeValidation>[0]);
+    assert.equal(result.is_valid, false);
+    assert.equal(result.errors.length, 1);
+  }
+});
 
 test('a saved local node keeps its defaults, options and limits after a preset changes or disappears', () => {
   const snapshot = {
@@ -105,4 +122,16 @@ test('editing the canvas keeps existing link bindings, metadata and handles', ()
   const saved = syncCanvasFlow(initial, nodes, toCanvasEdges(initial));
   assert.deepEqual(saved.edges, initial.edges);
   assert.deepEqual(syncCanvasFlow(initial, nodes.slice(0, 1), toCanvasEdges(initial)).edges, []);
+});
+
+test('weights distinguish an underflow from real zero', () => {
+  assert.equal(parseContrastWeight('-1e-999'), null);
+  assert.equal(parseContrastWeight('0.00e-999'), 0);
+  assert.equal(parseContrastWeight('5e-324'), Number.MIN_VALUE);
+});
+
+test('editing the condition list preserves the named single-condition contrast', () => {
+  const weights = contrastWeights('right', ['left', 'right']);
+  assert.deepEqual(namedContrast('right', ['left', 'distractor', 'right'], weights).weights, [0, 0, 1]);
+  assert.deepEqual(namedContrast('right', ['left'], weights).weights, [0]);
 });

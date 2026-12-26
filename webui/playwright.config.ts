@@ -6,8 +6,7 @@ export default defineConfig({
   testDir: './e2e',
   testIgnore: '**/._*',
   fullyParallel: true,
-  // The packaged AI tests replace one provider catalog in the shared test server.
-  workers: process.env.FNIRS_AI_PROVIDER_E2E === '1' ? 1 : undefined,
+  workers: process.env.FNIRS_AI_PROVIDER_E2E === '1' ? 3 : undefined,
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 1 : 0,
   outputDir: './test-results',

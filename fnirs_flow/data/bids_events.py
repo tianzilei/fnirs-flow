@@ -10,6 +10,8 @@ from typing import Any
 
 import numpy as np
 
+from fnirs_flow.data.tabular import inclusion_flag, numeric_cell
+
 
 @dataclass(frozen=True)
 class BidsEventAudit:
@@ -22,9 +24,19 @@ class BidsEventAudit:
     exclusion: str = ""
 
 
+def onset_sample_index(onset: float, sfreq: float) -> int:
+    """Find the containing bin, accounting for roundoff at grid boundaries."""
+    position = onset * sfreq
+    if not isfinite(position) or not isfinite(sfreq) or sfreq <= 0:
+        raise ValueError("Expected finite onset and positive sampling frequency")
+    nearest = round(position)
+    sample = nearest if isclose(position, nearest, abs_tol=1e-8, rel_tol=0) else floor(position)
+    return min(sample, -1) if onset < 0 else sample
+
+
 def _optional_time(value: Any) -> float | None:
     try:
-        seconds = float(value)
+        seconds = numeric_cell(value)
     except (TypeError, ValueError):
         return None
     return seconds if isfinite(seconds) else None
@@ -36,7 +48,13 @@ def read_bids_rows(events_path: str, *, strict: bool = False) -> list[dict[str, 
         reader = csv.DictReader(f, delimiter="\t")
         if strict and not {"onset", "duration", "trial_type"}.issubset(reader.fieldnames or []):
             raise ValueError("Expected onset, duration, and trial_type columns.")
-        return list(reader)
+        fields = reader.fieldnames or []
+        if len(set(fields)) != len(fields):
+            raise ValueError("BIDS event table has duplicate columns")
+        rows = list(reader)
+        if any(None in row or None in row.values() for row in rows):
+            raise ValueError("BIDS event rows must match the declared columns")
+        return rows
 
 
 def parse_bids_events_tsv(
@@ -91,7 +109,7 @@ def parse_event_rows(
     has_include = "include" in rows[0]
 
     def included(row: dict[str, str]) -> bool:
-        return not has_include or str(row.get("include", "1")).strip().lower() in {"1", "true", "yes"}
+        return not has_include or inclusion_flag(row.get("include", "1"))
 
     selected = [row for row in rows if included(row)]
     if not selected:
@@ -114,6 +132,8 @@ def parse_event_rows(
     if not conditions_seen:
         raise ValueError(f"No task events after filtering {events_path}")
     declared = [str(value).strip() for value in (expected_conditions or []) if str(value).strip()]
+    if len(declared) != len(set(declared)):
+        raise ValueError("EVENT_CONDITION_MISMATCH: duplicate declared conditions")
     if declared:
         missing = [condition for condition in declared if condition not in conditions_seen]
         unexpected = [condition for condition in conditions_seen if condition not in declared]
@@ -138,29 +158,28 @@ def parse_event_rows(
                     _optional_time(row.get("duration")), None, None, "include_flag",
                 ))
             continue
-        onset = float(row[onset_key])
+        onset = numeric_cell(row[onset_key])
         declared_duration = row.get("duration")
-        duration = float(declared_duration or 0)
+        duration = numeric_cell(0 if declared_duration in (None, "") else declared_duration)
         position = onset * sfreq
         if not isfinite(position) or not isfinite(duration * sfreq):
             raise ValueError(f"Non-finite timing on events row {row_number}")
         if duration < 0:
             raise ValueError(f"Negative duration on events row {row_number}")
-        # Use the containing sample bin. Snap roundoff at exact grid boundaries,
-        # but never turn a pre-recording impulse into an event at time zero.
-        nearest = round(position)
-        sample = nearest if isclose(position, nearest, abs_tol=1e-8, rel_tol=0) else floor(position)
+        sample = onset_sample_index(onset, sfreq)
         duration_samples = 0 if duration == 0 else max(1, round(duration * sfreq))
-        if onset < 0:
-            sample = min(sample, -1)
-            if duration > 0:
-                # Retain the signed onset for the audit. The design and the
-                # preview clip at zero, so round only the observed duration.
-                end = onset + duration
-                if end > 0:
-                    duration_samples = -sample + max(1, round(end * sfreq))
-                else:
-                    duration_samples = min(duration_samples, -sample)
+        if onset < 0 and duration > 0:
+            # Retain the signed onset for the audit. The design and the
+            # preview clip at zero, so round only the observed duration.
+            end = onset + duration
+            if end > 0:
+                duration_samples = -sample + max(1, round(end * sfreq))
+            else:
+                duration_samples = min(duration_samples, -sample)
+        # Downstream slicing also needs the exclusive stop to fit a signed index.
+        bounds = np.iinfo(np.intp)
+        if sample < bounds.min or max(duration_samples, sample + duration_samples) > bounds.max:
+            raise ValueError(f"Sample range exceeds integer bounds on events row {row_number}")
         eid = 0 if cond in excluded else event_id.get(cond, 0)
         if eid:
             events.append([sample, duration_samples, eid])

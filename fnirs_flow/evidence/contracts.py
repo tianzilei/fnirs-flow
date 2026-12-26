@@ -202,6 +202,10 @@ class EvidenceClaim(EvidenceContract):
     extraction_review_status: str = "not_reviewed"
     created_by: str
     reviewed_by: tuple[str, ...] = ()
+    extractor_id: str | None = None
+    extracted_by: str | None = None
+    review_rationale: str = ""
+    review_record: dict[str, str] | None = None
     record_version: int = Field(default=1, ge=1)
     created_at: datetime
     updated_at: datetime

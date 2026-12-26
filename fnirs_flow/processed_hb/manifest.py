@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import math
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -174,14 +175,18 @@ def join_channel_annotation_table(
     vendor_numbers: set[int] = set()
     source_detector_pairs: set[str] = set()
     for source_row in rows:
-        missing = [f for f in required_fields if not str(source_row.get(f, "")).strip()]
-        coord_ok = all(str(source_row.get(k, "")).strip() for k in ("mni_x", "mni_y", "mni_z")) or all(
-            str(source_row.get(k, "")).strip() for k in ("x", "y", "z")
-        )
-        if not coord_ok:
-            missing.append("mni_x/mni_y/mni_z")
+        missing = [f for f in required_fields if not str(source_row.get(f) or "").strip()]
         if missing:
             raise ValueError(f"channel annotation missing required fields: {missing}")
+        axes = ("mni_x", "mni_y", "mni_z")
+        if not any(str(source_row.get(k, "")).strip() for k in axes):
+            axes = ("x", "y", "z")
+        try:
+            coords = [float(source_row[k]) for k in axes]
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("channel annotation missing or invalid coordinates") from exc
+        if not all(map(math.isfinite, coords)):
+            raise ValueError("channel annotation coordinates must be finite")
         vendor_number = parse_channel_number(source_row["vendor_channel_number"])
         channel_number = parse_channel_number(source_row["channel_id"])
         if vendor_number is None or channel_number != vendor_number:
@@ -222,10 +227,8 @@ def join_channel_annotation_table(
         item["channel_id"] = name
         item["vendor_channel_number"] = number
         item["mapping_sha256"] = digest
-        item["mapping_version"] = str(item.get("mapping_version") or mapping_version)
+        item["mapping_version"] = str(item.get("mapping_version") or mapping_version).strip()
         if not item["mapping_version"]:
             raise ValueError(f"mapping version is required for channel {name}")
         joined.append(item)
-    if len({str(row["channel_id"]) for row in joined}) != len(names):
-        raise ValueError("channel annotation join is not one-to-one")
     return ChannelAnnotationTable(tuple(joined), mapping_version, digest)

@@ -350,7 +350,12 @@ class FlowAtom(BaseModel):
         if self.operation is None:
             self.operation = self.config.get("operation")
         if not self.evidence_refs and "evidence_refs" in self.metadata:
-            self.evidence_refs = list(self.metadata.get("evidence_refs", []))
+            refs = self.metadata["evidence_refs"]
+            if isinstance(refs, str):
+                refs = [refs]
+            if not isinstance(refs, list) or not all(isinstance(ref, str) for ref in refs):
+                raise ValueError("metadata.evidence_refs must contain string identifiers")
+            self.evidence_refs = list(refs)
         elif self.evidence_refs:
             self.metadata.setdefault("evidence_refs", list(self.evidence_refs))
         return self

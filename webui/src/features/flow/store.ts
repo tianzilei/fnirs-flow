@@ -144,11 +144,8 @@ export function createFlowActions(set: StoreSet, get: StoreGet) {
           await persist(request);
           if (!request.isCurrent()) return;
         }
-        const result = await api.validateFlow(project.id);
+        const validation = await api.validateFlow(project.id);
         if (!request.isCurrent()) return;
-        const risks = result.risks ?? [];
-        const valid = result.is_valid && !result.errors.length && !risks.some(risk => risk.severity === 'fatal');
-        const validation = valid === result.is_valid && result.risks ? result : { ...result, risks, is_valid: valid };
         set({ validation, validationRefresh: null, loading: false, validating: false });
         void get().refreshStatus();
       } catch (error: unknown) {

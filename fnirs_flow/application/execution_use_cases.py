@@ -11,7 +11,12 @@ from typing import Any
 
 from fnirs_flow.application.data_use_cases import load_data_manifest
 from fnirs_flow.application.errors import ProjectDataNotReadyError, ProjectQuarantineError
-from fnirs_flow.application.flow_use_cases import assert_compiled_plan_current, create_snapshot
+from fnirs_flow.application.flow_use_cases import (
+    assert_compiled_plan_current,
+    create_snapshot,
+    read_compiled_documents,
+    verify_compiled_documents,
+)
 from fnirs_flow.application.models import (
     ArtifactSummary,
     AtomResultSummary,
@@ -123,8 +128,8 @@ def validate_project_execution(store: ProjectStore, project_id: str) -> bool:
         return False
     from fnirs_flow.execution.dag_payload import assert_atom_security
 
-    assert_atom_security(json.loads(dag_path.read_text(encoding="utf-8")))
     assert_compiled_plan_current(store, project_id)
+    assert_atom_security(json.loads(dag_path.read_text(encoding="utf-8")))
     manifest = load_data_manifest(compiled_dir) or {}
     dataset_id = str(manifest.get("dataset_id", ""))
     binding = store.get_dataset_binding(dataset_id, project_id=project_id) if dataset_id else None
@@ -389,36 +394,25 @@ def _runnable_manifest_runs(
             return 0
     if manifest is None or manifest.get("data_branch") == "standalone":
         return 0
-    from fnirs_flow.infrastructure.uri import ProjectURI
-
-    local_root = data_root
-    runnable = 0
     if manifest.get("data_branch") == "vendor_processed_hb":
+        from fnirs_flow.execution.processed_hb_preflight import _resolve
+
+        runnable = 0
         for run in manifest.get("runs", []):
-            value = str(run.get("signal_uri", ""))
-            if value.startswith("external-data://") and local_root is not None:
-                relative = value.split("external-data://", 1)[1]
-                relative = relative.split("/", 1)[1] if "/" in relative else relative
-                candidate = local_root / relative
-                if not candidate.is_file():
-                    candidate = local_root / Path(relative).name
-            else:
-                candidate = Path(value) if value else Path()
-            if value and candidate.is_file():
-                runnable += 1
-        return runnable
-    for run in manifest.get("subject_session_runs", []):
-        value = str(run.get("uri") or run.get("path", ""))
-        if value.startswith("external-data://") and local_root is not None:
             try:
-                candidate = local_root / Path(*ProjectURI(value).path.parts)
-            except ValueError:
+                _resolve(str(run.get("signal_uri", "")), data_root)
+            except FileNotFoundError:
                 continue
-        else:
-            candidate = Path(value) if value else Path()
-        if value and candidate.is_file():
             runnable += 1
-    return runnable
+        return runnable
+
+    from fnirs_flow.execution.plan_loader import resolve_recording_path
+
+    root = data_root or manifest.get("local_root")
+    return sum(bool(resolve_recording_path(
+        str(run.get("uri") or run.get("path", "")), str(run.get("relative_path", "")),
+        Path(root) if root else None, manifest.get("dataset_id"),
+    )) for run in manifest.get("subject_session_runs", []))
 
 
 def _assert_project_data_ready(compiled_dir: Path, data_root: Path | None = None) -> None:
@@ -439,31 +433,26 @@ def get_project_status(store: ProjectStore, project_id: str) -> ProjectStatus | 
     flow_revision = int(project.revision)
     state = store.get_project_state(project_id)
     compiled_dir = store.get_output_dir(project_id) / "compiled"
-    compiled_flow_path = compiled_dir / "flow.json"
-    compiled_flow: dict[str, Any] = {}
-    if compiled_flow_path.exists():
-        try:
-            compiled_flow = json.loads(compiled_flow_path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
-            compiled_flow = {}
     metadata = get_import_metadata(store, project_id)
     quarantined_atoms = list(metadata.get("quarantined_atoms", []))
-    dag_path = compiled_dir / "execution_dag.json"
-    if dag_path.exists():
-        try:
-            dag = json.loads(dag_path.read_text(encoding="utf-8"))
-            from fnirs_flow.execution.dag_payload import execution_atoms
-
-            quarantined_atoms.extend(
-                str(atom.get("atom_id") or atom.get("atom_type") or "<unknown>")
-                for atom in execution_atoms(dag)
-                if str(atom.get("security_status", "trusted")) in {"quarantined", "blocked"}
-            )
-        except (json.JSONDecodeError, OSError):
-            pass
-    quarantined_atoms = list(dict.fromkeys(quarantined_atoms))
     read_only = bool(metadata.get("read_only", False))
-    compiled = bool(compiled_flow and (read_only or flows_match(compiled_flow, flow)))
+    compiled = False
+    try:
+        from fnirs_flow.execution.dag_payload import execution_atoms
+
+        documents = read_compiled_documents(compiled_dir)
+        # Surface restrictions even when the edited DAG is no longer executable.
+        atoms = execution_atoms(documents["execution_dag.json"])
+        quarantined_atoms.extend(
+            str(atom.get("atom_id") or atom.get("atom_type") or "<unknown>")
+            for atom in atoms
+            if str(atom.get("security_status", "trusted")) in {"quarantined", "blocked"}
+        )
+        verify_compiled_documents(compiled_dir, documents, read_only=read_only)
+        compiled = bool(atoms and (read_only or flows_match(documents["flow.json"], flow)))
+    except (OSError, TypeError, ValueError):
+        logger.debug("Incomplete compilation for project %s", project_id, exc_info=True)
+    quarantined_atoms = list(dict.fromkeys(quarantined_atoms))
     manifest = load_data_manifest(compiled_dir) or {}
     dataset_id = str(manifest.get("dataset_id", ""))
     binding = store.get_dataset_binding(dataset_id, project_id=project_id) if dataset_id else None

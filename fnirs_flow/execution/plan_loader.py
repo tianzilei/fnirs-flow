@@ -29,6 +29,28 @@ def load_dag(compiled_dir: Path) -> dict[str, Any]:
     return cast(dict[str, Any], json.loads(path.read_text(encoding="utf-8")))
 
 
+def resolve_recording_path(value: str, relative: str, root: Path | None, dataset_id: str | None) -> str:
+    """Resolve portable inputs without falling back to a previous dataset after rebinding."""
+    if value.startswith("external-data://"):
+        try:
+            uri = ProjectURI(value)
+        except ValueError:
+            return ""
+        if root is None or (dataset_id and dataset_id != uri.dataset_id):
+            return ""
+        if relative and Path(relative) != Path(*uri.path.parts):
+            return ""
+        relative = str(uri.path)
+    if root is not None and relative:
+        base = root.resolve()
+        name = Path(relative)
+        if name.is_absolute() or ".." in name.parts:
+            return ""
+        candidate = (base / name).resolve()
+        return str(candidate) if candidate.is_relative_to(base) and candidate.is_file() else ""
+    return value if value and Path(value).is_file() else ""
+
+
 def resolve_runs(compiled_dir: Path, request: ExecutionRequest) -> list[RunContext]:
     manifest_path = compiled_dir / "data_manifest.json"
     if not manifest_path.exists():
@@ -44,28 +66,14 @@ def resolve_runs(compiled_dir: Path, request: ExecutionRequest) -> list[RunConte
             return [RunContext(run_id=kind, source_file_role="project_inputs")]
     if manifest is None or manifest.get("data_branch") == "standalone":
         raise FileNotFoundError(f"data_manifest.json not found in {compiled_dir}")
+    dataset_id = manifest.get("dataset_id")
     root_value = request.data_root or manifest.get("local_root", "")
     data_root = Path(root_value).resolve() if root_value else None
     runs: list[RunContext] = []
     seen_run_ids: set[str] = set()
 
     def resolve_data_path(value: str, relative_path: str = "") -> str:
-        if value.startswith("external-data://"):
-            try:
-                uri = ProjectURI(value)
-            except ValueError:
-                return ""
-            if data_root is not None:
-                candidate = data_root / Path(*uri.path.parts)
-                return str(candidate) if candidate.exists() else ""
-            return ""
-        if data_root is not None and relative_path:
-            candidate = data_root / relative_path
-            if candidate.exists():
-                return str(candidate)
-        if value and Path(value).exists():
-            return str(Path(value))
-        return ""
+        return resolve_recording_path(value, relative_path, data_root, dataset_id)
 
     filters = {
         "subject": normalize_entity_labels("subject", request.participant_labels),

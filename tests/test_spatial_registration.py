@@ -2,7 +2,6 @@
 
 import json
 from copy import deepcopy
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -19,6 +18,7 @@ from fnirs_flow.acquisition.spatial import (
     transform_points,
     write_registration,
 )
+from tests.data_paths import DATA_ROOT
 
 
 def test_horn_recovers_scale_rotation_translation_and_explicit_correspondence():
@@ -332,7 +332,7 @@ def test_direct_mni_handler_accepts_brainstorm_points_and_explicit_mapping(tmp_p
 
 @pytest.mark.real_data
 def test_mri_route_matches_original_24_channel_output():
-    root = resolve_nirsspm_reference_dir(Path(__file__).parents[1] / "References/NIRS_SPM_v4_r1")
+    root = resolve_nirsspm_reference_dir(DATA_ROOT / "References/NIRS_SPM_v4_r1")
     source = root / "Sample_data/Registration/channel_NIRS_fMRI.mat"
     transform = root / "Sample_data/T1_MRimage/uniform_sn.mat"
     if not source.exists() or not transform.exists():

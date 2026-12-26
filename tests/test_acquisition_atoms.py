@@ -10,6 +10,7 @@ import pytest
 from fnirs_flow.acquisition.geometry import build_geometry, pathlength_factors, read_digitize
 from fnirs_flow.acquisition.signals import OpticalSignal, dark_correct, native_hb, select, validity
 from fnirs_flow.execution.operation_contracts import canonical_operation
+from tests.data_paths import DATA_ROOT
 
 
 @pytest.fixture
@@ -405,7 +406,6 @@ def test_registration_json_and_native_mat_import_preserve_identity(tmp_path):
 @pytest.mark.real_data
 def test_bundled_nfri_matches_saved_matlab_result():
     import csv
-    from pathlib import Path
 
     from scipy.io import loadmat
 
@@ -413,7 +413,7 @@ def test_bundled_nfri_matches_saved_matlab_result():
     from fnirs_flow.acquisition.reference_data import resolve_nirsspm_reference_dir
     from fnirs_flow.acquisition.registration import register_nfri
 
-    root = resolve_nirsspm_reference_dir(Path(__file__).parents[1] / "References/NIRS_SPM_v4_r1")
+    root = resolve_nirsspm_reference_dir(DATA_ROOT / "References/NIRS_SPM_v4_r1")
     sample = root / "Sample_data/Registration"
     if not (sample / "nfri_mni_estimation_origin.csv").exists():
         pytest.skip("optional NIRS-SPM reference data is not distributed")
@@ -461,11 +461,10 @@ def test_omm_discovery_includes_raw_runs_and_sidecars(tmp_path):
 
 @pytest.mark.real_data
 def test_local_omm_native_hb_exactly_matches_official_exports():
-    from pathlib import Path
 
     from fnirs_flow.acquisition.signals import read_omm
 
-    root = Path(__file__).parents[1] / "References/atom_design_sources/2026-10-19/downloads"
+    root = DATA_ROOT / "References/atom_design_sources/2026-10-19/downloads"
     sources = sorted(p for p in root.rglob("*") if p.suffix.lower() == ".omm" and not p.name.startswith("._"))
     if not sources:
         pytest.skip("optional acquisition references are not distributed")

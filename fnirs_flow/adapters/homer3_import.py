@@ -16,6 +16,15 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from fnirs_flow.adapters.export_parameters import (
+    block_range,
+    pathlength_factors,
+    pipeline_json,
+    pipeline_number,
+    script_code,
+    spline_frame_size,
+)
+
 
 class Homer3ImportResult(BaseModel):
     """Result of importing a Homer3 configuration."""
@@ -26,6 +35,13 @@ class Homer3ImportResult(BaseModel):
     source_format: str = ""
     source_path: str = ""
 
+    def add_step(self, atom: dict[str, Any] | None, unmapped: dict[str, Any] | None) -> None:
+        """The mapper returns exactly one of a runnable atom and an unmapped record."""
+        if atom is not None:
+            self.atoms.append(atom)
+        else:
+            assert unmapped is not None
+            self.unmapped_functions.append(unmapped)
 
 # Reverse mapping: Homer3 function name -> fnirs-flow atom type
 HOMER3_TO_ATOM: dict[str, dict[str, Any]] = {
@@ -140,13 +156,13 @@ def _map_bandpass_params(homer3_params: dict[str, Any]) -> tuple[dict[str, Any],
     params: dict[str, Any] = {}
     consumed: set[str] = set()
     if "lpf" in homer3_params:
-        params["h_freq"] = homer3_params["lpf"]
+        params["h_freq"] = pipeline_number(homer3_params["lpf"])
         consumed.add("lpf")
     if "hpf" in homer3_params:
-        params["l_freq"] = homer3_params["hpf"]
+        params["l_freq"] = pipeline_number(homer3_params["hpf"])
         consumed.add("hpf")
     # Detect notch filter (lpf=-1, hpf=-1)
-    if homer3_params.get("lpf") == -1 and homer3_params.get("hpf") == -1:
+    if params.get("h_freq") == -1 and params.get("l_freq") == -1:
         params = {"filter_type": "notch"}
     else:
         params["filter_type"] = "bandpass"
@@ -158,7 +174,7 @@ def _map_wavelet_params(homer3_params: dict[str, Any]) -> tuple[dict[str, Any], 
     params: dict[str, Any] = {"method": "wavelet"}
     consumed: set[str] = set()
     if "iqr" in homer3_params:
-        params["threshold"] = homer3_params["iqr"]
+        params["threshold"] = pipeline_number(homer3_params["iqr"])
         consumed.add("iqr")
     return params, consumed
 
@@ -171,10 +187,10 @@ def _map_spline_params(homer3_params: dict[str, Any]) -> tuple[dict[str, Any], s
     params: dict[str, Any] = {"method": "spline"}
     consumed: set[str] = set()
     if "p" in homer3_params:
-        params["threshold"] = homer3_params["p"]
+        params["threshold"] = pipeline_number(homer3_params["p"])
         consumed.add("p")
     if "FrameSize" in homer3_params:
-        params["spline_segments"] = homer3_params["FrameSize"]
+        params["spline_segments"] = spline_frame_size(homer3_params["FrameSize"])
         consumed.add("FrameSize")
     return params, consumed
 
@@ -184,7 +200,7 @@ def _map_pca_params(homer3_params: dict[str, Any]) -> tuple[dict[str, Any], set[
     params: dict[str, Any] = {"method": "pca"}
     consumed: set[str] = set()
     if "SVDCut" in homer3_params:
-        params["n_components"] = homer3_params["SVDCut"]
+        params["n_components"] = pipeline_number(homer3_params["SVDCut"])
         consumed.add("SVDCut")
     return params, consumed
 
@@ -194,7 +210,7 @@ def _map_cbsi_params(homer3_params: dict[str, Any]) -> tuple[dict[str, Any], set
     params: dict[str, Any] = {"method": "cbsi"}
     consumed: set[str] = set()
     if "alpha" in homer3_params:
-        params["alpha"] = homer3_params["alpha"]
+        params["alpha"] = pipeline_number(homer3_params["alpha"])
         consumed.add("alpha")
     return params, consumed
 
@@ -207,11 +223,8 @@ def _map_bll_params(homer3_params: dict[str, Any]) -> tuple[dict[str, Any], set[
     params: dict[str, Any] = {}
     consumed: set[str] = set()
     if "DPF" in homer3_params:
-        dpf = homer3_params["DPF"]
-        if isinstance(dpf, list) and len(dpf) >= 1:
-            params["ppf"] = dpf[0] if all(x == dpf[0] for x in dpf) else list(dpf)
-        else:
-            params["ppf"] = float(dpf)
+        dpf = pathlength_factors(homer3_params["DPF"])
+        params["ppf"] = dpf[0] if all(x == dpf[0] for x in dpf) else list(dpf)
         consumed.add("DPF")
     return params, consumed
 
@@ -221,7 +234,7 @@ def _map_sci_params(homer3_params: dict[str, Any]) -> tuple[dict[str, Any], set[
     params: dict[str, Any] = {}
     consumed: set[str] = set()
     if "sciThresh" in homer3_params:
-        params["sci_threshold"] = homer3_params["sciThresh"]
+        params["sci_threshold"] = pipeline_number(homer3_params["sciThresh"])
         consumed.add("sciThresh")
     return params, consumed
 
@@ -237,8 +250,9 @@ def _map_block_avg_params(homer3_params: dict[str, Any]) -> tuple[dict[str, Any]
     if "tRange" in homer3_params:
         tr = homer3_params["tRange"]
         if isinstance(tr, list) and len(tr) == 2:
-            params["baseline_window"] = (float(tr[0]), 0.0)
-            params["response_window"] = (0.0, float(tr[1]))
+            start, end = block_range({"tRange": tr})
+            params["baseline_window"] = (start, 0.0)
+            params["response_window"] = (0.0, end)
             consumed.add("tRange")
     return params, consumed
 
@@ -357,31 +371,37 @@ def parse_homer3_cfg(cfg_path: str | Path) -> Homer3ImportResult:
         re.MULTILINE,
     )
 
-    for match in pattern.finditer(content):
-        # Skip commented-out steps (MATLAB `%` and `#` comments).
-        line_start = content.rfind("\n", 0, match.start()) + 1
-        line_prefix = content[line_start : match.start()].lstrip()
-        if line_prefix.startswith(("%", "#")):
-            continue
-
+    for match in pattern.finditer(script_code(content, comment_markers="%#")):
         func_name = match.group(1)
-        raw_params = match.group(2).strip()
+        raw_params = content[match.start(2):match.end(2)].strip()
 
         # Parse parameters.  `.cfg` files use positional arguments, which must
         # be mapped through the function's known parameter order; the leading
         # data handle is not a parameter.
-        params = _parse_homer3_params(raw_params)
-        if "positional" in params:
-            params = _positional_to_dict(func_name, _strip_data_handle(list(params["positional"])))
+        params = _parse_homer3_params(raw_params, func_name)
 
         atom, unmapped, warnings = _map_homer3_function(func_name, params)
         result.warnings.extend(warnings)
-        if atom:
-            result.atoms.append(atom)
-        elif unmapped:
-            result.unmapped_functions.append(unmapped)
+        result.add_step(atom, unmapped)
 
     return result
+
+
+def _normalize_step(step: dict[str, Any]) -> dict[str, Any]:
+    """Name positional arguments before converting decimal values to floats."""
+    name = step.get("func", step.get("name"))
+    if not isinstance(name, str):
+        return step
+    keys = step.keys() & {"param", "params", "parameters"}
+    if len(keys) > 1:
+        raise ValueError(f"Conflicting parameter lists for {name}")
+    params = step.get(next(iter(keys), "params"))
+    if isinstance(params, list):
+        params = _positional_to_dict(name, _strip_data_handle(params))
+    if params is not None and not isinstance(params, dict):
+        raise ValueError(f"Expected a parameter object or list for {name}")
+    step["params"] = params or {}
+    return step
 
 
 def parse_homer3_json(json_path: str | Path) -> Homer3ImportResult:
@@ -407,7 +427,7 @@ def parse_homer3_json(json_path: str | Path) -> Homer3ImportResult:
         return result
 
     content = json_path.read_text(encoding="utf-8")
-    data = json.loads(content)
+    data = pipeline_json(content, normalize=_normalize_step)
 
     # Handle different JSON structures
     steps: list[dict[str, Any]] = []
@@ -425,10 +445,7 @@ def parse_homer3_json(json_path: str | Path) -> Homer3ImportResult:
 
         atom, unmapped, warnings = _map_homer3_function(func_name, params)
         result.warnings.extend(warnings)
-        if atom:
-            result.atoms.append(atom)
-        elif unmapped:
-            result.unmapped_functions.append(unmapped)
+        result.add_step(atom, unmapped)
 
     return result
 
@@ -455,10 +472,7 @@ def parse_homer3_process_func(process_func: list[dict[str, Any]]) -> Homer3Impor
 
         atom, unmapped, warnings = _map_homer3_function(func_name, params)
         result.warnings.extend(warnings)
-        if atom:
-            result.atoms.append(atom)
-        elif unmapped:
-            result.unmapped_functions.append(unmapped)
+        result.add_step(atom, unmapped)
 
     return result
 
@@ -498,7 +512,7 @@ def _split_top_level(raw: str) -> list[str]:
     return parts
 
 
-def _parse_homer3_params(raw: str) -> dict[str, Any]:
+def _parse_homer3_params(raw: str, func_name: str = "") -> dict[str, Any]:
     """Parse Homer3 parameter string into a dict.
 
     Handles formats like:
@@ -513,7 +527,7 @@ def _parse_homer3_params(raw: str) -> dict[str, Any]:
     # Try JSON first
     if raw.startswith("{"):
         try:
-            result: dict[str, Any] = json.loads(raw)
+            result: dict[str, Any] = pipeline_json(raw)
             return result
         except json.JSONDecodeError:
             pass
@@ -524,12 +538,20 @@ def _parse_homer3_params(raw: str) -> dict[str, Any]:
         for part in _split_top_level(raw):
             if "=" in part:
                 key, val = part.split("=", 1)
-                params[key.strip()] = _try_parse_value(val.strip())
+                key = key.strip()
+                if key in params:
+                    raise ValueError(f"Duplicate pipeline parameter: {key}")
+                params[key] = spline_frame_size(val.strip()) if key == "FrameSize" else _try_parse_value(val.strip())
         return params
 
-    # Positional format - return as list wrapped in dict
-    values = [_try_parse_value(v.strip()) for v in _split_top_level(raw)]
-    return {"positional": values}
+    tokens = _split_top_level(raw)
+    if not func_name:
+        return {"positional": [_try_parse_value(v) for v in tokens]}
+    values = _positional_to_dict(func_name, _strip_data_handle(tokens))
+    return {
+        k: spline_frame_size(v) if k == "FrameSize" else _try_parse_value(v)
+        for k, v in values.items()
+    }
 
 
 def _try_parse_value(val: str) -> Any:
@@ -543,16 +565,17 @@ def _try_parse_value(val: str) -> Any:
         return False
     # Number (including scientific notation such as 1e-3)
     try:
-        lowered = val.lower()
-        if "." in val or "e" in lowered:
-            return float(val)
-        return int(val)
+        if "." not in val and "e" not in val.lower():
+            return int(val)
+        float(val)
     except ValueError:
         pass
+    else:
+        return pipeline_number(val)
     # Array
     if val.startswith("["):
         try:
-            return json.loads(val)
+            return pipeline_json(val)
         except json.JSONDecodeError:
             pass
     # String (remove quotes)
@@ -602,9 +625,9 @@ def import_homer3(source: str | Path) -> Homer3ImportResult:
     """
     source = Path(source)
 
-    if source.suffix == ".cfg":
+    if source.suffix.lower() == ".cfg":
         return parse_homer3_cfg(source)
-    elif source.suffix == ".json":
+    elif source.suffix.lower() == ".json":
         return parse_homer3_json(source)
     else:
         result = Homer3ImportResult(source_path=str(source))

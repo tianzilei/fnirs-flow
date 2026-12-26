@@ -182,10 +182,7 @@ class ZipJsonHistoryStore:
             if cid in visited:
                 continue
             visited.add(cid)
-            try:
-                commit = self.get_commit(cid)
-            except CommitNotFound:
-                break
+            commit = self.get_commit(cid)
             if skipped < offset:
                 skipped += 1
             else:

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .signals import OpticalSignal, aligned_acquisition_samples, optode_labels
+from .signals import OpticalSignal, acquisition_events, aligned_acquisition_samples, optode_labels
 
 
 def write_snirf(
@@ -37,6 +37,7 @@ def write_snirf(
         if position.shape != (3,) or not np.isfinite(position).all():
             raise ValueError(f"SNIRF_LANDMARK_POSITION: {label}")
         landmarks[canonical] = position * scale
+    events = acquisition_events(signal) if include_events else []
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     sources, detectors = optode_labels(signal, geometry)
@@ -101,19 +102,12 @@ def write_snirf(
             string(aux, "name", "Dark_ADC_counts")
             aux.create_dataset("dataTimeSeries", data=signal.dark.astype("f8"))
             aux.create_dataset("time", data=signal.time.astype("f8"))
-        if include_events:
-            events = signal.metadata.get("events", [])
-            labels = [str(e.get("trial_type", f"protocol_type_{e['protocol_type']}")) for e in events]
-            for index, kind in enumerate(sorted(set(labels)), start=1):
-                stim = nirs.create_group(f"stim{index}")
-                string(stim, "name", kind)
-                stim.create_dataset(
-                    "data",
-                    data=np.array(
-                        [[e["onset"], e["duration"], 1.0]
-                         for e, label in zip(events, labels, strict=True) if label == kind]
-                    ),
-                )
+        for index, kind in enumerate(sorted({label for _, _, label in events}), start=1):
+            stim = nirs.create_group(f"stim{index}")
+            string(stim, "name", kind)
+            stim.create_dataset(
+                "data", data=np.array([[t, d, 1.0] for t, d, label in events if label == kind])
+            )
     return target
 
 
@@ -159,26 +153,43 @@ def write_nirs_spm(signal, directory, *, formats=None):
 
     if not isinstance(signal, OpticalSignal):
         signal = hb_from_mne(signal)
-    if signal.stage not in {"native_hb", "concentration"} or not np.isfinite(signal.data).all():
+    if (signal.stage not in {"native_hb", "concentration"} or signal.data.dtype.kind not in "iuf"
+            or not np.isfinite(signal.data).all()):
         raise ValueError("HB_EXPORT_QUANTITY: finite concentration or native pathlength data required")
     formats = ["mat", "txt"] if formats is None else formats
     if not formats or set(formats) - {"mat", "txt"}:
         raise ValueError("NIRS_SPM_EXPORT_FORMAT")
     out = Path(directory)
-    out.mkdir(parents=True, exist_ok=True)
     paths = [out / f"nirs_data.{kind}" for kind in formats] + [out / "hb_metadata.json"]
-    if any(p.exists() for p in paths):
+    if any(p.exists() or p.is_symlink() for p in paths):
         raise FileExistsError("NIRS-SPM output already exists")
     native = signal.stage == "native_hb"
-    time = vendor_round(signal.time, 3) if native else signal.time
+    species = ["HbO", "HbR", "HbT"] if native else ["HbO", "HbR"]
+    if signal.data.shape[-1] != len(species) or list(signal.metadata.get("species", species)) != species:
+        raise ValueError("HB_EXPORT_SPECIES: expected ordered " + ", ".join(species))
+    # NIRS-SPM uses one rate for the entire matrix. Validate the exported
+    # timestamps, including the native profile's millisecond quantization.
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        time = vendor_round(signal.time, 3) if native else np.asarray(signal.time, dtype="f8")
+        dt = np.diff(time)
+        step = np.mean(dt)
+        fs = float(1 / step)
+    if (not np.isfinite(fs) or fs <= 0 or np.any(dt <= 0)
+            or not np.allclose(dt, step, rtol=1e-6, atol=0)):
+        raise ValueError("HB_EXPORT_TIME: a regular, representable sampling rate is required")
     task = task_flags(signal.flags).astype("f8") if signal.flags is not None else np.zeros(len(time))
-    hbo, hbr = signal.data[:, :, 0], signal.data[:, :, 1]
-    total = signal.data[:, :, 2] if native else hbo + hbr
+    with np.errstate(over="ignore", invalid="ignore"):
+        values = np.asarray(signal.data, dtype="f8")
+        hbo, hbr = values[:, :, 0], values[:, :, 1]
+        total = values[:, :, 2] if native else hbo + hbr
+    if not np.isfinite(total).all() or not np.isfinite(values).all():
+        raise ValueError("HB_EXPORT_TOTAL: result outside finite double precision range")
+    out.mkdir(parents=True, exist_ok=True)
     data = {
         "oxyData": hbo,
         "dxyData": hbr,
         "tHbData": total,
-        "fs": float(1 / np.mean(np.diff(time))),
+        "fs": fs,
         "nch": float(len(signal.channels)),
     }
     if "mat" in formats:

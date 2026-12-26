@@ -8,6 +8,7 @@ import re
 import threading
 import uuid
 from collections.abc import Callable
+from copy import deepcopy
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
@@ -372,7 +373,7 @@ class ProjectWriteMixin(StoreAccess):
             records = self._projects[project_id].setdefault("recommendation_decisions", [])
             if any(item.get("decision_id") == payload["decision_id"] for item in records):
                 raise ValueError(f"Recommendation decision already exists: {payload['decision_id']}")
-            records.append(payload)
+            records.append(deepcopy(payload))
             self._projects[project_id]["current_recommendation_decision_id"] = payload["decision_id"]
             self._projects[project_id]["current_recommendation_rules_version"] = payload.get("rules_version", "")
             # Materialize the selected decision for package/report consumers.
@@ -388,12 +389,11 @@ class ProjectWriteMixin(StoreAccess):
 
 def _recommendation_decision_payload(decision: Any) -> dict[str, Any]:
     """Serialize a decision model or mapping into a stable JSON payload."""
-    if isinstance(decision, dict):
-        payload = dict(decision)
-    elif hasattr(decision, "model_dump"):
-        payload = decision.model_dump(mode="json")
-    else:
+    payload = decision.model_dump(mode="json") if hasattr(decision, "model_dump") else decision
+    if not isinstance(payload, dict):
         raise TypeError("A recommendation decision must be a model or a mapping")
-    if not payload.get("decision_id"):
+    if not isinstance(payload.get("decision_id"), str) or not payload["decision_id"].strip():
         raise ValueError("Recommendation decision requires a decision_id")
-    return payload
+    # Snapshot nested values using the same finite JSON contract as persisted records.
+    snapshot: dict[str, Any] = json.loads(json.dumps(payload, allow_nan=False))
+    return snapshot

@@ -16,6 +16,7 @@ import numpy as np
 import fnirs_flow
 from fnirs_flow.adapters.vendor_processed_hb import PARSER_VERSION
 from fnirs_flow.analysis.design_models import DESIGN_IMPLEMENTATION_VERSION
+from fnirs_flow.analysis.first_level_solvers import SOLVER_IMPLEMENTATION_VERSION
 from fnirs_flow.data.processed_hb_models import DataManifest
 from fnirs_flow.execution.method_files import publish_processed_methods
 from fnirs_flow.execution.processed_hb_outputs import write_processed_hb_derivatives
@@ -132,7 +133,7 @@ def publish_run(ctx: PublishContext) -> dict[str, Any]:
         "time_regularization": preset["time_regularization"],
         "parser": {"name": "vendor_processed_hb", "version": PARSER_VERSION},
         "design_implementation_version": DESIGN_IMPLEMENTATION_VERSION,
-        "solver_implementation_version": "processed_hb_solver_v2",
+        "solver_implementation_version": SOLVER_IMPLEMENTATION_VERSION,
         "execution": {"record_concurrency": 1, "blas_threads": "environment", "random_seed": None},
         "frozen_input_sha256": manifest.frozen_input_sha256,
         "filters": {"fnirs_record_ids": fnirs_record_ids or [], "record_pair_ids": record_pair_ids or []},

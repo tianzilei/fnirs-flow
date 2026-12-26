@@ -39,10 +39,11 @@ def read_techen_cw6(path: str | Path, *, position_unit: str | None = None):
         or len(wavelengths) != 2
         or not all(np.isfinite(values).all() for values in (samples, times, mapping, wavelengths))
         or np.any(samples < 0)
-        or np.any(wavelengths != wavelengths.astype(int))
+        or np.any(wavelengths != np.trunc(wavelengths))
         or len(set(wavelengths)) != 2
         or np.any(wavelengths <= 0)
-        or np.any(mapping != mapping.astype(int))
+        or np.any(wavelengths >= 2**53) or np.any(mapping >= 2**53)
+        or np.any(mapping != np.trunc(mapping))
         or np.any(mapping[:, 2] != 1)
         or np.any(mapping[:, :2] < 1)
         or np.any((mapping[:, 3] < 1) | (mapping[:, 3] > 2))
@@ -53,16 +54,20 @@ def read_techen_cw6(path: str | Path, *, position_unit: str | None = None):
         active = np.asarray(probe["MeasListAct"])
         if active.shape != (len(mapping),) or not np.all(active == 1):
             raise ValueError("TechEn CW6 requires both wavelengths to be active for every decoded channel pair.")
-    intervals = np.diff(times)
-    interval = float(np.median(intervals))
-    if interval <= 0 or not np.allclose(intervals, interval, rtol=1e-6, atol=0):
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        intervals = np.diff(times)
+        interval = np.median(intervals)
+        sfreq = 1 / interval
+        duration = times[-1] - times[0]
+    if (not np.isfinite(sfreq) or sfreq <= 0 or not np.isfinite(duration)
+            or not np.allclose(intervals, interval, rtol=1e-6, atol=0)):
         raise ValueError("TechEn CW6 requires increasing, uniformly spaced samples.")
     channels = [(a, b, int(wavelengths[w - 1])) for a, b, _, w in mapping.astype(int)]
     if len(channels) != len(set(channels)) or len(channels) != 2 * len({pair[:2] for pair in channels}):
         raise ValueError("Every TechEn channel pair must contain both distinct wavelength measurements.")
     index_order = sorted(range(len(channels)), key=channels.__getitem__)
     names = [f"S{a}_D{b} {w}" for a, b, w in (channels[i] for i in index_order)]
-    info = mne.create_info(names, 1 / interval, "fnirs_cw_amplitude")
+    info = mne.create_info(names, sfreq, "fnirs_cw_amplitude")
     info["description"] = (
         f"TechEn CW6 intensity as stored. Instrument gain vector: {gain.tolist()}. "
         "No channel-level gain correction was applied."
@@ -73,7 +78,7 @@ def read_techen_cw6(path: str | Path, *, position_unit: str | None = None):
         channel["loc"][9] = wavelength
         if geometry is not None:
             source_xyz, detector_xyz = geometry[0][a - 1], geometry[1][b - 1]
-            channel["loc"][:9] = np.concatenate(((source_xyz + detector_xyz) / 2, source_xyz, detector_xyz))
+            channel["loc"][:9] = np.concatenate((source_xyz / 2 + detector_xyz / 2, source_xyz, detector_xyz))
     raw = mne.io.RawArray(samples[:, index_order].T.copy(), info, verbose="ERROR")
     if "s" in file:
         events = np.asarray(file["s"], dtype=float)

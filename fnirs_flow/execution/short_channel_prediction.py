@@ -6,7 +6,7 @@ from typing import Any
 
 import numpy as np
 
-from fnirs_flow.execution.scientific_inference import positive_count
+from fnirs_flow.execution.scientific_inference import positive_count, positive_float32_parameter, random_seed
 
 
 def fit_short_channel_predictor(x: np.ndarray, holdout: np.ndarray, parameters: dict[str, Any]) -> dict[str, Any]:
@@ -35,13 +35,11 @@ def fit_short_channel_predictor(x: np.ndarray, holdout: np.ndarray, parameters: 
         raise ValueError("Provide aligned finite nuisance_train, nuisance_holdout and long_holdout targets.")
     if parameters.get("model_type", "cnn") != "cnn":
         raise ValueError("The verified supervised nuisance predictor is an instantaneous CNN.")
-    rate = float(parameters.get("learning_rate", 0.01))
-    if not np.isfinite(rate) or rate <= 0:
-        raise ValueError("A positive finite learning_rate is required.")
+    rate = positive_float32_parameter(parameters.get("learning_rate", 0.01), name="learning_rate")
     epochs = positive_count(parameters.get("epochs", 50), name="epochs")
     hidden = positive_count(parameters.get("hidden_size", 8), name="hidden_size")
     batch = positive_count(parameters.get("batch_size", 16), name="batch_size")
-    seed = int(parameters.get("random_state", 0))
+    seed = random_seed(parameters.get("random_state", 0))
     try:
         import torch
         from torch import nn
@@ -62,11 +60,11 @@ def fit_short_channel_predictor(x: np.ndarray, holdout: np.ndarray, parameters: 
                 optimizer.step()
         with torch.no_grad():
             predictor = model.eval()(torch.tensor(holdout)).numpy()
-    error = float(np.mean((predictor - target_test) ** 2))
+    error = float(np.mean((predictor.astype(float) - target_test) ** 2))
     if not np.isfinite(predictor).all() or not np.isfinite(error):
         raise ValueError("Short-channel model fitting produced non-finite predictions.")
     return {
-        "corrected_data": observed_long - predictor,
+        "corrected_data": observed_long.astype(float) - predictor,
         "predicted_scalp_signal": predictor,
         "holdout_mse": error,
         "prediction_scope": "subject_disjoint_holdout",

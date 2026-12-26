@@ -239,7 +239,7 @@ def generate_draft_flow(
             config_override=params,
         )
         if atom is None:
-            continue
+            raise ValueError(f"Could not instantiate required MethodAtom template: {template_id}")
         node = atom.model_dump(mode="json", by_alias=True, exclude_none=True)
         node["label"] = template.name
         node["readiness_status"] = "configured"

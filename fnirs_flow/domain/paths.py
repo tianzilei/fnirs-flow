@@ -12,7 +12,7 @@ def is_absolute_local_path(value: str) -> bool:
     """Return whether *value* is a machine-local absolute path."""
     stripped = value.strip()
     return bool(
-        stripped.startswith(("/", "~/", "file://", "\\\\"))
+        stripped.startswith(("/", "~/", "file://", "\\"))
         or _WINDOWS_ABSOLUTE.match(stripped)
     )
 
@@ -27,10 +27,6 @@ def normalize_project_relative_path(value: str, *, label: str = "Project data pa
     normalized = raw.replace("\\", "/").strip("/")
     if is_absolute_local_path(raw) or raw.startswith("~") or "://" in raw:
         raise ValueError(f"{label} must be project-relative; absolute paths are not allowed")
-    if not normalized:
-        if allow_empty:
-            return ""
-        raise ValueError(f"{label} must be a non-empty project-relative path")
     parts = normalized.split("/")
     if any(part in {"", ".", ".."} for part in parts):
         raise ValueError(f"{label} contains an unsafe path segment")

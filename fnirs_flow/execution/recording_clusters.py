@@ -15,6 +15,7 @@ _MIN_PAIRED_SAMPLES = 20
 _MAX_SAMPLED_TIMES = 4096
 _THRESHOLD = 0.8
 _NO_OVERLAP_DISTANCE = 3.0
+_MAX_MEDOID_UPDATES = 30
 
 
 class RecordingSignalCluster(BaseModel):
@@ -119,7 +120,7 @@ def _fixed_k(data: np.ndarray, finite: np.ndarray, channels: np.ndarray, k: int)
         medoids.append(next_medoid)
         nearest = np.minimum(nearest, distances[:, next_medoid])
 
-    for _ in range(30):
+    for _ in range(_MAX_MEDOID_UPDATES):
         assigned = _nearest_medoids(distances, medoids)
         updated = []
         for label, medoid in enumerate(medoids):
@@ -131,8 +132,9 @@ def _fixed_k(data: np.ndarray, finite: np.ndarray, channels: np.ndarray, k: int)
         if updated == medoids:
             break
         medoids = updated
+    else:
+        raise ValueError("Channel medoids did not converge within the iteration limit.")
 
-    assigned = _nearest_medoids(distances, medoids)
     return [
         channels[(assigned == label) & (distances[:, medoid] < _NO_OVERLAP_DISTANCE)].tolist()
         for label, medoid in enumerate(medoids)

@@ -5,6 +5,7 @@ Set FNIRS_CEDALION_REFERENCES=1 to allow Cedalion's hash-checked downloads.
 
 # ruff: noqa: E402
 import json
+import math
 import os
 
 import numpy as np
@@ -23,7 +24,6 @@ from fnirs_flow.execution.operations import OperationContext, create_default_reg
 # flags in finite GEMM results, so the reference checks below also require finite JSON.
 pytestmark = [
     pytest.mark.filterwarnings("default:.*encountered in matmul:RuntimeWarning"),
-    pytest.mark.filterwarnings("default:.*get_colin27_segmentation.*:DeprecationWarning"),
     pytest.mark.filterwarnings("default:Bitwise inversion.*:DeprecationWarning:cedalion"),
     pytest.mark.filterwarnings("default:voxel size is not 1 mm:UserWarning:cedalion"),
     pytest.mark.cedalion,
@@ -71,10 +71,22 @@ def rec():
 
 @pytest.fixture(scope="module")
 def head(run):
-    directory, files, landmarks = cd.get_colin27_segmentation(downsampled=True)
+    # Keep the hash-pinned 3 mm reference grid. The current atlas helper
+    # selects a different grid and would no longer exercise volume scaling.
+    from pathlib import Path
+
+    import pooch
+
+    paths = cd.DATASETS.fetch("colin27_segmentation_downsampled_3x3x3.zip", processor=pooch.Unzip())
+    landmarks = "landmarks.mrk.json"
+    directory, = [Path(p).parent for p in paths if Path(p).name == landmarks]
+    files = {
+        "csf": "mask_csf.nii", "gm": "mask_gray.nii", "scalp": "mask_skin.nii",
+        "skull": "mask_bone.nii", "wm": "mask_white.nii",
+    }
     return run(
         "head_model_construction",
-        directory,
+        str(directory),
         mask_files=files,
         landmarks_file=landmarks,
         brain_face_count=None,
@@ -105,6 +117,8 @@ def forward(run, head, rec):
 
 def test_forward(run, forward, head):
     assert forward["sensitivity_matrix"].shape == (2, 31342, 2)
+    assert forward["voxel_integral_checked"] is True
+    assert forward["voxel_volume_mm3"] == pytest.approx(27.0)
     assert (forward["fluence_per_channel"] > 0).all()
     with pytest.raises(RuntimeError, match="n_photons"):
         run("forward_model_simulation", head, geo3d=[], measurement_list=[], n_photons=0)
@@ -184,8 +198,14 @@ def test_spoc(run, signal):
 
 def test_ica(run, signal, fixed_start):
     result = run("ica_signal_decomposition", signal, chromophore="HbO")
+    # Reference reconstruction independent of the adapter's array contraction.
+    components = result["independent_components"]
+    reference = [
+        [math.fsum(row * sample) for sample in components.T]
+        for row in result["mixing_matrix"]
+    ]
     np.testing.assert_allclose(
-        result["mixing_matrix"] @ result["independent_components"],
+        reference,
         signal.sel(chromo="HbO").pint.dequantify(),
         atol=1e-12,
     )

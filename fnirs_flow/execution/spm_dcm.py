@@ -105,6 +105,17 @@ def _connections(value):
     return matrix.reshape(1, 1) if matrix.ndim == 0 else matrix
 
 
+def _valid_covariance(matrix):
+    # Covariances may be singular when a parameter is fixed by the prior.
+    scale = float(np.max(np.abs(matrix), initial=0)) or 1.0
+    normalized = matrix / scale
+    return (
+        np.all(np.diag(matrix) >= 0)
+        and np.allclose(normalized, normalized.T, rtol=1e-10, atol=1e-12)
+        and np.linalg.eigvalsh(normalized).min(initial=0) >= -1e-10
+    )
+
+
 def _prepared_model(model):
     if not isinstance(model, dict) or not isinstance(model.get("M"), dict):
         raise ValueError("Supply an SPM DCM with a prepared observation series, model and priors.")
@@ -118,7 +129,8 @@ def _prepared_model(model):
         series, regressors, inputs = map(_dense, (observations["y"], observations["X0"], stimuli["u"]))
         log_precision_prior, precision_covariance = map(_dense, (settings["hE"], settings["hC"]))
         parameter_covariance = _dense(settings["pC"])
-        parameter_count = sum(_dense(value).size for value in settings["pE"].values())
+        priors = [_dense(value) for value in settings["pE"].values()]
+        parameter_count = sum(value.size for value in priors)
         connections = _connections(settings["pE"]["A"])
         if connections.shape == (1, 1):
             # A single observation or input column is squeezed by simplify_cells.
@@ -130,18 +142,24 @@ def _prepared_model(model):
                 precision_covariance = precision_covariance.reshape(1, 1)
             if parameter_covariance.ndim == 0:
                 parameter_covariance = parameter_covariance.reshape(1, 1)
-        q = np.atleast_1d(observations["Q"])
+        components = observations["Q"]
+        # A single cell may be unwrapped to a dense or sparse matrix.
+        q = [components] if log_precision_prior.size == 1 else np.atleast_1d(components)
+        precision_values = [component.data if issparse(component) else _dense(component) for component in q]
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         raise ValueError("Prepared SPM DCM is missing its observations, precision components or priors.") from exc
     if (
         series.ndim != 2 or not series.size or series.shape[0] != settings.get("ns")
-        or regressors.shape[0] != len(series) or inputs.ndim != 2 or len(inputs) < len(series)
-        or len(q) != log_precision_prior.size or precision_covariance.shape != (len(q), len(q))
+        or regressors.ndim not in (1, 2) or regressors.shape[0] != len(series)
+        or inputs.ndim != 2 or len(inputs) < len(series)
+        or not len(q) or len(q) != log_precision_prior.size or precision_covariance.shape != (len(q), len(q))
         or parameter_covariance.shape != (parameter_count, parameter_count)
         or connections.ndim != 2 or connections.shape[0] != connections.shape[1]
         or not all(np.isfinite(x).all() for x in (
-            series, regressors, inputs, log_precision_prior, precision_covariance, parameter_covariance, connections,
+            series, regressors, inputs, log_precision_prior, precision_covariance, parameter_covariance,
+            *priors, *precision_values,
         ))
+        or not _valid_covariance(parameter_covariance) or not _valid_covariance(precision_covariance)
     ):
         raise ValueError("Prepared SPM observations, inputs and prior dimensions must agree.")
     return connections.shape
@@ -219,8 +237,7 @@ def read_spm_dcm_result(path, connection_shape):
         or not all(np.isfinite(value).all() for value in posterior.values())
         or covariance.shape != (parameter_count, parameter_count)
         or not np.isfinite(covariance).all() or not np.isfinite(energy)
-        or not np.allclose(covariance, covariance.T, atol=1e-10, rtol=1e-10)
-        or np.linalg.eigvalsh(covariance)[0] < -1e-9
+        or not _valid_covariance(covariance)
     ):
         raise ValueError("SPM returned an invalid DCM posterior, covariance or free energy.")
     result = {
@@ -303,6 +320,8 @@ def invert_spm_dcm(parameters):
         if (
             len(set(ordered_names)) != len(ordered_names) or set(ordered_names) != runs.keys()
             or not isinstance(options, dict) or bool(options.get("stochastic")) or bool(options.get("nonlinear"))
+            or endogenous.ndim != 2 or not endogenous.size or endogenous.shape[0] != endogenous.shape[1]
+            or not np.isfinite(endogenous).all()
             or not np.any(driving_inputs) or not np.any(driving_connections)
             or not np.isfinite(driving_inputs).all() or not np.isfinite(driving_connections).all()
         ):
@@ -325,8 +344,15 @@ def invert_spm_dcm(parameters):
                     metadata["ns"], metadata["nch"], len(wavelengths)
                 )
                 aligned = (
-                    aligned and np.array_equal(metadata["wav"], wavelengths)
+                    aligned and wavelengths.ndim == 1 and wavelengths.size > 0
+                    and np.isfinite(wavelengths).all() and np.all(wavelengths > 0)
+                    and len(np.unique(wavelengths)) == len(wavelengths)
+                    and np.array_equal(metadata["wav"], wavelengths)
+                    and np.isfinite(metadata["fs"]) and metadata["fs"] > 0
                     and np.isclose(metadata["fs"], recorded["fs"], rtol=1e-9, atol=0)
+                    and indices.ndim == 1 and indices.size > 0 and indices.dtype.kind in "iuf"
+                    and np.isfinite(indices).all() and np.all(indices == np.floor(indices))
+                    and len(np.unique(indices)) == len(indices)
                     and np.all((indices >= 1) & (indices <= metadata["nch"]))
                     and np.isfinite(observed).all()
                 )

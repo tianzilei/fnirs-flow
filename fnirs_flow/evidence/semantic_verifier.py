@@ -43,7 +43,7 @@ def semantic_result_is_admissible(
 ) -> bool:
     if result.verdict is not SemanticVerdict.ENTAILED or not result.evidence_spans:
         return False
-    if any(value is not SemanticVerdict.ENTAILED for value in result.checks.values()):
+    if not result.checks or any(value is not SemanticVerdict.ENTAILED for value in result.checks.values()):
         return False
     return all(
         span.segment_id == segment_id and span.char_end <= segment_length

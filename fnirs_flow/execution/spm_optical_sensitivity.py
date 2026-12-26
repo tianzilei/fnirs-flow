@@ -73,6 +73,7 @@ def spm_optical_sensitivity(parameters):
         or not np.isfinite(channel_indices).all() or np.any(channel_indices != np.floor(channel_indices))
         or np.any(channel_indices < 1) or np.any(channel_indices > len(channel_map))
         or len(np.unique(channel_indices)) != len(channel_indices)
+        or not np.array_equal(channel_map[:, 0], np.arange(1, len(channel_map) + 1))
         or not all(np.isfinite(data).all() for data in (xyz, detector_xyz, source_green, detector_green))
         or np.any(source_green < 0) or np.any(detector_green < 0)
         or not isinstance(region_list, (tuple, list)) or not region_list
@@ -116,9 +117,14 @@ def spm_optical_sensitivity(parameters):
     if np.any(normalization <= 0):
         raise ValueError("SPM source-to-detector fluence must be strictly positive.")
     result = []
+    names = set()
     for region in region_list:
         if not isinstance(region, dict) or not isinstance(region.get("name"), str):
             raise ValueError("Each SPM region needs a name and a finite MNI coordinate.")
+        name = region["name"].strip()
+        if not name or name in names:
+            raise ValueError("Each SPM region needs a unique, nonempty name.")
+        names.add(name)
         center = np.asarray(region.get("xyz"), dtype=float)
         if center.shape != (3,) or not np.isfinite(center).all():
             raise ValueError("Each SPM region needs a name and a finite MNI coordinate.")
@@ -128,15 +134,17 @@ def spm_optical_sensitivity(parameters):
         if not len(selected):
             raise ValueError("The declared source radius contains no gray-matter nodes.")
         chosen = nodes[selected]
-        sensitivity = (
-            source_green[np.asarray(sources)[:, None], chosen, :]
-            * detector_green[np.asarray(detectors)[:, None], chosen, :]
-            / normalization[:, None, :]
-        )
-        if not np.isfinite(sensitivity).all():
-            raise ValueError("SPM sensitivity contains non-finite values.")
+        # Split the exponents before multiplying. Intermediate Green products
+        # can overflow or underflow while the normalized sensitivity is finite.
+        s, se = np.frexp(source_green[np.asarray(sources)[:, None], chosen, :])
+        d, de = np.frexp(detector_green[np.asarray(detectors)[:, None], chosen, :])
+        norm, ne = np.frexp(normalization[:, None, :])
+        with np.errstate(over="ignore", under="ignore"):
+            sensitivity = np.ldexp(s * d / norm, se + de - ne)
+        if not np.isfinite(sensitivity).all() or np.any((s > 0) & (d > 0) & (sensitivity == 0)):
+            raise ValueError("SPM sensitivity exceeds the numeric range.")
         result.append({
-            "region": region["name"],
+            "region": name,
             "node_indices": chosen + 1,
             "mni_mm": xyz[chosen],
             "distance_mm": distance[selected],

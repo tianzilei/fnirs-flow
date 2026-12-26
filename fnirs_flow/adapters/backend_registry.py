@@ -154,7 +154,7 @@ class BackendRegistry:
                 return False
 
         # Fallback: check if module exists
-        module_path = entry.class_path.split(":")[0]
+        module_path, _, _ = entry.class_path.replace(":", ".").rpartition(".")
         try:
             return importlib.util.find_spec(module_path) is not None
         except (ImportError, ModuleNotFoundError, ValueError):
@@ -187,11 +187,7 @@ class BackendRegistry:
             return None
 
         # Parse class path (module:ClassName)
-        if ":" in entry.class_path:
-            module_path, class_name = entry.class_path.rsplit(":", 1)
-        else:
-            module_path = entry.class_path
-            class_name = entry.class_path.rsplit(".", 1)[-1]
+        module_path, _, class_name = entry.class_path.replace(":", ".").rpartition(".")
 
         try:
             module = importlib.import_module(module_path)
@@ -199,7 +195,7 @@ class BackendRegistry:
             self._loaded_classes[backend_id] = backend_class
             logger.info("Loaded backend: %s", backend_id)
             return backend_class
-        except (ImportError, AttributeError) as e:
+        except (ImportError, AttributeError, ValueError) as e:
             logger.warning("Failed to load backend '%s' from '%s': %s", backend_id, entry.class_path, e)
             return None
 

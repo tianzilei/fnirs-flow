@@ -7,11 +7,42 @@ only want to validate a frozen manifest without importing MNE.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Literal
 
 import numpy as np
 from pydantic import BaseModel, Field
+
+
+def total_hb_error(hbt: np.ndarray, hbo: np.ndarray, hbr: np.ndarray) -> np.ndarray:
+    """Absolute discrepancy with the low-order bits of the HbO + HbR sum restored."""
+    # TwoSum recovers the part lost when adding unequal chromophore magnitudes.
+    hbt, hbo, hbr = (np.asarray(v, dtype=float) for v in (hbt, hbo, hbr))
+    if hbt.shape != hbo.shape or hbt.shape != hbr.shape:
+        raise ValueError("HbT, HbO and HbR must have the same shape")
+    with np.errstate(over="ignore", invalid="ignore"):
+        total = hbo + hbr
+        part = total - hbo
+        lost = (hbo - (total - part)) + (hbr - part)
+        delta = hbt - total
+        error = np.asarray(np.abs(delta - lost))
+        # Sterbenz's lemma guarantees exact subtraction when the two
+        # operands are within a factor of two. Outside that range both
+        # operations can round, even if the final error looks finite.
+        uncertain = (lost != 0) & (np.abs(delta) > np.minimum(np.abs(hbt), np.abs(total)))
+        fallback = uncertain | ~np.isfinite(error)
+    if np.any(fallback):
+        t, o, r, summed = hbt, hbo, hbr, total
+        for i in np.flatnonzero(fallback):
+            a, b, c = -float(o.flat[i]), -float(r.flat[i]), float(t.flat[i])
+            # If HbO + HbR overflows, subtract a component from HbT first.
+            terms = (a, b, c) if math.isfinite(summed.flat[i]) else (c, a, b)
+            try:
+                error.flat[i] = abs(math.fsum(terms))
+            except (OverflowError, ValueError):
+                error.flat[i] = math.inf
+    return np.asarray(error)
 
 
 class ProcessedHbRun(BaseModel):

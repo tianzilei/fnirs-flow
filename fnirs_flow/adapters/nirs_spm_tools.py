@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import re
 from collections.abc import Iterable
 from pathlib import Path
@@ -195,7 +196,8 @@ def split_probe_layout_csv(
     resolved_label = header_map.get(label_column.casefold())
     coords = list(coordinate_columns)
     resolved_coords = [header_map.get(column.casefold()) for column in coords]
-    if resolved_label is None or any(column is None for column in resolved_coords):
+    if (len(header_map) != len(headers) or len(coords) != 3 or len(set(resolved_coords)) != 3
+            or resolved_label is None or resolved_label in resolved_coords or None in resolved_coords):
         required = [label_column, *coords]
         raise ValueError(f"PROBE_LAYOUT_COLUMNS_MISSING: required columns {required}; found {headers}")
 
@@ -206,6 +208,7 @@ def split_probe_layout_csv(
     }
     split_rows: dict[str, list[dict[str, str]]] = {"source": [], "detector": [], "channel": []}
     unclassified: list[str] = []
+    seen: set[str] = set()
     for row in rows:
         label = str(row.get(resolved_label, "")).strip()
         normalized = label.upper()
@@ -213,14 +216,17 @@ def split_probe_layout_csv(
         if kind is None:
             unclassified.append(label)
             continue
-        split_rows[kind].append(
-            {
-                "Label": label,
-                "X": str(row.get(resolved_coords[0], "")).strip(),
-                "Y": str(row.get(resolved_coords[1], "")).strip(),
-                "Z": str(row.get(resolved_coords[2], "")).strip(),
-            }
-        )
+        if normalized in seen:
+            raise ValueError(f"PROBE_LAYOUT_DUPLICATE: repeated label {label!r}")
+        seen.add(normalized)
+        xyz = [(row.get(key) or "").strip() for key in resolved_coords]
+        try:
+            valid = all(math.isfinite(float(x)) for x in xyz)
+        except ValueError:
+            valid = False
+        if not valid or None in row:
+            raise ValueError(f"PROBE_LAYOUT_COORDINATE: invalid coordinates for {label!r}")
+        split_rows[kind].append({"Label": label, "X": xyz[0], "Y": xyz[1], "Z": xyz[2]})
 
     outdir = Path(output_dir)
     outdir.mkdir(parents=True, exist_ok=True)
@@ -296,17 +302,30 @@ def _inspect_nirs_spm_header(
         if in_condition:
             wavelengths.extend(float(value) for value in re.findall(r"\d+\.\d+", line))
 
-    sample_line = next((line for line in lines[header_end:] if len(line.split()) >= 5), "")
-    column_count = len(sample_line.split()) if sample_line else 0
+    sample_line = next((line.strip() for line in lines[header_end:] if line.strip()), "")
+    if sample_line.startswith("Time("):
+        sample_line = ""
+    column_count = len(sample_line.split())
     measurement_columns = max(column_count - 4, 0)
     inferred_channels = 0
-    if measurement_columns:
-        inferred_channels = measurement_columns // (3 if measurement_columns % 3 == 0 else 2)
     issues: list[str] = []
-    if data_line_number is None:
+    if not data_line_number:
         issues.append("data_line_not_found")
     if not sample_line:
         issues.append("data_preview_not_found")
+    else:
+        try:
+            valid = all(math.isfinite(float(x)) for x in sample_line.split())
+        except ValueError:
+            valid = False
+        if not valid:
+            issues.append("invalid_preview")
+        # Six measurements could describe three two-wavelength channels
+        # or two three-component channels. Only the paired header can tell.
+        if channel_pairs and measurement_columns in (2 * len(channel_pairs), 3 * len(channel_pairs)):
+            inferred_channels = len(channel_pairs)
+        else:
+            issues.append("measurement_count_mismatch")
     if not channel_pairs:
         issues.append("channel_pairs_not_found")
     report: dict[str, Any] = {

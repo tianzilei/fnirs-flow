@@ -12,6 +12,33 @@ import numpy as np
 from .signals import file_hash
 
 
+def scale_wavelength_rows(data: np.ndarray, factors: object, coefficients: object) -> np.ndarray:
+    """Apply the per-row dry-run conversion without changing wavelength order."""
+    values = np.asarray(data, dtype=float)
+    if values.ndim != 2 or not values.size or not np.isfinite(values).all():
+        raise ValueError("mbll_conversion requires finite wavelength/channel by observation data")
+    path = np.asarray(factors, dtype=float)
+    coeff = np.asarray(coefficients, dtype=float)
+    if path.ndim == 0:
+        path = np.full(len(values), path.item())
+    if path.shape != (len(values),):
+        raise ValueError("Expected one pathlength factor per wavelength")
+    if coeff.shape != path.shape:
+        raise ValueError("Expected one extinction coefficient per wavelength")
+    if not np.isfinite(path).all() or not np.isfinite(coeff).all() or np.any(path <= 0) or np.any(coeff <= 0):
+        raise ValueError("Pathlengths and extinction coefficients must be positive and finite")
+    # Compute the quotient even when the product of the two divisors would
+    # overflow, underflow or be smaller than machine epsilon.
+    a, ea = np.frexp(values)
+    b, eb = np.frexp(path[:, None])
+    c, ec = np.frexp(coeff[:, None])
+    with np.errstate(over="ignore"):
+        output = np.ldexp(a / (b * c), ea - eb - ec)
+    if not np.isfinite(output).all() or np.any((values != 0) & (output == 0)):
+        raise ValueError("Converted wavelength samples exceed the numeric range")
+    return np.asarray(output)
+
+
 def geometry_distances(raw, acquisition, geometry):
     """Bind physical distances to the actual acquisition pair identities."""
     if geometry.get("unit") != "mm" or geometry.get("stage") != "subject":
@@ -23,6 +50,8 @@ def geometry_distances(raw, acquisition, geometry):
     if len(by_id) != len(rows):
         raise ValueError("MBLL_GEOMETRY_DUPLICATE_ID")
     mapping = {row["name"]: row for row in acquisition["mapping"]}
+    if len(mapping) != len(acquisition["mapping"]) or len(set(raw.ch_names)) != len(raw.ch_names):
+        raise ValueError("MBLL_CHANNEL_MAPPING_CHANGED: duplicate measurement name")
     distances = []
     for name in raw.ch_names:
         if name not in mapping:
@@ -58,7 +87,7 @@ def explicit_distance_mbll(raw, factors, distances):
     if ppf.ndim == 0:
         ppf = np.full(len(waves), ppf)
     if (
-        len(waves) < 2
+        len(waves) < 2 or not np.isfinite(waves).all()
         or ppf.shape != waves.shape
         or not np.isfinite(ppf).all()
         or np.any(ppf <= 0)
@@ -78,10 +107,17 @@ def explicit_distance_mbll(raw, factors, distances):
             raise ValueError("MBLL_INCOMPLETE_WAVELENGTH_PAIR")
         if not np.allclose(distances[picks], distances[picks[0]], rtol=0, atol=1e-12):
             raise ValueError("MBLL_PAIR_DISTANCE_MISMATCH")
-        design = extinction * (distances[picks[0]] * ppf[:, None])
-        if np.linalg.matrix_rank(design) < 2:
+        with np.errstate(over="ignore"):
+            design = extinction * (distances[picks[0]] * ppf[:, None])
+        optical = np.asarray(raw.get_data(picks=picks), dtype=float)
+        if not np.isfinite(design).all() or not np.isfinite(optical).all():
+            raise ValueError("MBLL_NONFINITE_INPUT")
+        concentrations, _, rank, _ = np.linalg.lstsq(design, optical, rcond=None)
+        if rank < 2:
             raise ValueError("MBLL_SPECTRUM_RANK")
-        values.extend(np.linalg.pinv(design) @ raw.get_data(picks=picks) * 1e-3)
+        if not np.isfinite(concentrations).all():
+            raise ValueError("MBLL_NONFINITE_RESULT")
+        values.extend(concentrations * 1e-3)
         for kind in ("hbo", "hbr"):
             name = f"{prefix} {kind}"
             names.append(name)

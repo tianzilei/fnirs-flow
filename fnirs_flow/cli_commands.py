@@ -273,7 +273,12 @@ def cmd_dry_run(args: argparse.Namespace) -> int:
         compiled = compiled / "compiled"
     manifest_path = compiled / "data_manifest.json"
     if manifest_path.exists():
-        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+        from fnirs_flow.application.data_use_cases import load_data_manifest
+
+        payload = load_data_manifest(compiled)
+        if payload is None:
+            print(f"Error: invalid or unreadable data manifest: {manifest_path}")
+            return 1
         if payload.get("data_branch") == "vendor_processed_hb":
             from fnirs_flow.execution.processed_hb_pipeline import dry_run_processed_hb
 
@@ -333,7 +338,12 @@ def cmd_run(args: argparse.Namespace) -> int:
         compiled = compiled / "compiled"
     manifest_path = compiled / "data_manifest.json"
     if manifest_path.exists():
-        payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+        from fnirs_flow.application.data_use_cases import load_data_manifest
+
+        payload = load_data_manifest(compiled)
+        if payload is None:
+            print(f"Error: invalid or unreadable data manifest: {manifest_path}")
+            return 1
         if payload.get("data_branch") == "vendor_processed_hb":
             from fnirs_flow.execution.processed_hb_pipeline import run_processed_hb
 
@@ -553,7 +563,11 @@ def cmd_import_homer3(args: argparse.Namespace) -> int:
     outdir = Path(args.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
 
-    result = import_homer3(source)
+    try:
+        result = import_homer3(source)
+    except (ValueError, OSError) as exc:
+        print(f"Error: {exc}")
+        return 1
 
     # Print summary
     print(f"Homer3 import: {source}")
@@ -580,6 +594,9 @@ def cmd_import_homer3(args: argparse.Namespace) -> int:
         print()
         for w in result.warnings:
             print(f"  Warning: {w}")
+
+    if not result.source_format:
+        return 1
 
     # Write report
     report_path = write_import_report(result, outdir)
@@ -609,7 +626,11 @@ def cmd_import_analyzir(args: argparse.Namespace) -> int:
     outdir = Path(args.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
 
-    result = import_analyzir(source)
+    try:
+        result = import_analyzir(source)
+    except (ValueError, OSError) as exc:
+        print(f"Error: {exc}")
+        return 1
 
     # Print summary
     print(f"AnalyzIR import: {source}")
@@ -638,6 +659,9 @@ def cmd_import_analyzir(args: argparse.Namespace) -> int:
         print()
         for w in result.warnings:
             print(f"  Warning: {w}")
+
+    if not result.source_format:
+        return 1
 
     # Write report
     report_path = write_import_report(result, outdir)
@@ -1105,10 +1129,12 @@ def cmd_run_fixed_event_processed_hb(args: argparse.Namespace) -> int:
         return 1
 
     output = Path(args.outdir).expanduser().resolve()
-    print("Processed-Hb analysis complete")
+    counts = summary["counts"]
+    complete = counts["failed_records"] == 0 and counts.get("partial_records", 0) == 0
+    print("Processed-Hb analysis complete" if complete else "Processed-Hb analysis incomplete")
     print(f"  Counts: {json.dumps(summary['counts'], sort_keys=True)}")
     print(f"  Output: {output}")
-    return 0 if summary["counts"]["failed_records"] == 0 else 1
+    return 0 if complete else 1
 
 
 def cmd_generate_draft(args: argparse.Namespace) -> int:

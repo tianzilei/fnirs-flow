@@ -16,12 +16,14 @@ from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
+from uuid import uuid4
 
 from fnirs_flow.domain.errors import ProjectBundleError, ProjectLockTimeoutError
 from fnirs_flow.infrastructure.concurrency import get_lock_registry
 from fnirs_flow.infrastructure.filesystem import (
     is_macos_metadata_path,
     macos_metadata_ignore,
+    remove_macos_metadata_entries,
     remove_macos_metadata_paths,
 )
 from fnirs_flow.infrastructure.portability import (
@@ -127,11 +129,22 @@ class ProjectBundleManager:
                 continue
 
             # Use staging for atomic migration
-            staging = staging_root / f"{project_id}-migration"
+            staging = staging_root / f"{project_id}-{uuid4().hex}"
             try:
-                if workspace.exists() or not (candidate / "project.json").is_file():
+                if (
+                    workspace.exists() or self.bundle_path(project_id).exists()
+                    or not (candidate / "project.json").is_file()
+                ):
                     continue
-                shutil.copytree(candidate, staging, dirs_exist_ok=True, ignore=macos_metadata_ignore)
+                shutil.copytree(candidate, staging, symlinks=True, ignore=macos_metadata_ignore)
+                # Leave the original intact when the lightweight bundle cannot retain every file.
+                if any(
+                    path.is_symlink() or (path.is_file() and not is_trackable_bundle_path(
+                        PurePosixPath(path.relative_to(staging).as_posix())
+                    ))
+                    for path in staging.rglob("*")
+                ):
+                    raise ProjectBundleError("Legacy folder contains untrackable files")
                 self._portableize_legacy_staging(staging)
                 self.save_from_staging(
                     project_id, staging, reason="legacy_folder_migration", keep_previous=False
@@ -292,12 +305,9 @@ class ProjectBundleManager:
         previous_manifest: dict[str, Any] = {}
         bundle_was_valid = False
         if bundle.exists():
-            try:
-                previous_manifest = self.verify(bundle, expected_project_id=project_id)
-                bundle_was_valid = True
-            except ProjectBundleError:
-                self._retain_corrupt(project_id, bundle)
-                previous_manifest = {"revision": self._highest_retained_revision(project_id)}
+            # A normal edit cannot authorize recovery from a damaged canonical revision.
+            previous_manifest = self.verify(bundle, expected_project_id=project_id)
+            bundle_was_valid = True
         self._ensure_lossless_legacy_upgrade(previous_manifest, reason)
         revision = int(previous_manifest.get("revision", 0)) + 1
         saved_at = datetime.now(timezone.utc).isoformat()
@@ -325,8 +335,8 @@ class ProjectBundleManager:
                         relative = source.relative_to(workspace).as_posix()
                         try:
                             current_size = source.stat().st_size
-                        except OSError:
-                            continue
+                        except OSError as exc:
+                            raise ProjectBundleError(f"Cannot inspect bundle member {relative}: {exc}") from exc
                         prev_entry = previous_files.get(relative)
                         # Change detection: skip re-read/re-compress if file is unchanged
                         if (prev_entry
@@ -403,19 +413,27 @@ class ProjectBundleManager:
                 # Some systems don't support fsync on directories
                 pass
 
-            remove_macos_metadata_paths(workspace)
-            remove_macos_metadata_paths(self.base_dir)
-            self._prune_versions(project_id)
+            self._post_commit_cleanup(project_id)
             return manifest
         finally:
             temp_path.unlink(missing_ok=True)
 
     def verify(self, bundle_path: Path, *, expected_project_id: str | None = None) -> dict[str, Any]:
         """Validate archive paths, project identity, sizes, and SHA-256 checksums."""
-        try:
-            if bundle_path.stat().st_size > MAX_BUNDLE_BYTES:
-                raise ProjectBundleError("Project bundle exceeds the 10 MiB size limit")
-            with zipfile.ZipFile(bundle_path, "r") as archive:
+        with self.open_verified(bundle_path, expected_project_id=expected_project_id) as (_, manifest):
+            return manifest
+
+    @contextmanager
+    def open_verified(
+        self, bundle_path: Path, *, expected_project_id: str | None = None,
+    ) -> Iterator[tuple[zipfile.ZipFile, dict[str, Any]]]:
+        """Keep the verified archive open so a concurrent save cannot change the revision read."""
+        with ExitStack() as stack:
+            try:
+                source = stack.enter_context(bundle_path.open("rb"))
+                if os.fstat(source.fileno()).st_size > MAX_BUNDLE_BYTES:
+                    raise ProjectBundleError("Project bundle exceeds the 10 MiB size limit")
+                archive = stack.enter_context(zipfile.ZipFile(source, "r"))
                 manifest, names, manifest_size = self._verified_header(archive, expected_project_id)
                 schema_version = manifest.get("schema_version")
                 declared = manifest.get("files", {})
@@ -433,8 +451,8 @@ class ProjectBundleManager:
                     mode = info.external_attr >> 16
                     if stat.S_ISLNK(mode):
                         raise ProjectBundleError(f"Symbolic links are not allowed: {name}")
-                    declared_size = int(details.get("size", -1))
-                    if info.file_size != declared_size:
+                    declared_size = details.get("size")
+                    if type(declared_size) is not int or info.file_size != declared_size:
                         raise ProjectBundleError(f"Size mismatch for {name}")
                     total_size += info.file_size
                     if total_size > MAX_BUNDLE_UNCOMPRESSED_BYTES:
@@ -464,15 +482,16 @@ class ProjectBundleManager:
                             )
                 if "project.json" not in declared:
                     raise ProjectBundleError("Project bundle has no project.json")
-                if "project_metadata" in manifest and manifest["project_metadata"] != _project_list_metadata(
-                    archive.read("project.json")
-                ):
+                summary = _project_list_metadata(archive.read("project.json"))
+                if summary.get("id") != manifest.get("project_id"):
+                    raise ProjectBundleError("Project metadata identity does not match bundle manifest")
+                if "project_metadata" in manifest and manifest["project_metadata"] != summary:
                     raise ProjectBundleError("Bundle manifest project metadata does not match project.json")
                 # Validate history integrity if history files are present
                 self._verify_history_integrity(archive, names)
-                return manifest
-        except (zipfile.BadZipFile, json.JSONDecodeError, KeyError, OSError) as exc:
-            raise ProjectBundleError(f"Unreadable project bundle {bundle_path.name}: {exc}") from exc
+            except (zipfile.BadZipFile, UnicodeDecodeError, json.JSONDecodeError, KeyError, OSError) as exc:
+                raise ProjectBundleError(f"Unreadable project bundle {bundle_path.name}: {exc}") from exc
+            yield archive, manifest
 
     def extract_verified(self, project_id: str) -> Path:
         """Replace the disposable workspace while the caller holds its project write lock."""
@@ -539,7 +558,8 @@ class ProjectBundleManager:
                 if member.file_size + manifest_size > MAX_BUNDLE_UNCOMPRESSED_BYTES:
                     raise ProjectBundleCapacityError(f"{member_name} exceeds the extracted bundle size limit")
                 info = declared[member_name]
-                if not isinstance(info, dict) or int(info.get("size", -1)) != member.file_size:
+                size = info.get("size") if isinstance(info, dict) else None
+                if type(size) is not int or size != member.file_size:
                     raise ProjectBundleError(f"Size mismatch for {member_name}")
                 if stat.S_ISLNK(member.external_attr >> 16):
                     raise ProjectBundleError(f"Symbolic links are not allowed in bundles: {member_name}")
@@ -750,8 +770,8 @@ class ProjectBundleManager:
         manifest = self.verify(candidate, expected_project_id=project_id)
         # Clear target before extracting
         if target_dir.exists():
-            shutil.rmtree(target_dir, ignore_errors=True)
-        target_dir.mkdir(parents=True, exist_ok=True)
+            shutil.rmtree(target_dir)
+        target_dir.mkdir(parents=True, exist_ok=False)
         with zipfile.ZipFile(candidate, "r") as archive:
             for name in archive.namelist():
                 if name == BUNDLE_MANIFEST:
@@ -783,7 +803,8 @@ class ProjectBundleManager:
             return 0
         try:
             manifest = self.read_manifest(bundle)
-            return int(manifest.get("revision", 0))
+            revision = manifest.get("revision")
+            return revision if type(revision) is int and revision >= 0 else 0
         except (ProjectBundleError, TypeError, ValueError):
             return 0
 
@@ -911,19 +932,27 @@ class ProjectBundleManager:
                 # Some systems don't support fsync on directories
                 pass
 
-            # The canonical bundle has already been published. Maintenance cannot roll it back.
-            for directory in (workspace, self.base_dir):
-                try:
-                    remove_macos_metadata_paths(directory)
-                except OSError:
-                    logger.warning("Post-commit metadata cleanup failed for %s", project_id, exc_info=True)
-            try:
-                self._prune_versions(project_id)
-            except OSError:
-                logger.warning("Post-commit version pruning failed for %s", project_id, exc_info=True)
+            self._post_commit_cleanup(project_id)
             return manifest
         finally:
             temp_path.unlink(missing_ok=True)
+
+    def _post_commit_cleanup(self, project_id: str) -> None:
+        # Other transactions may rename their staging trees at any moment.
+        # Only descend into the project protected by this writer's lock.
+        for clean, directory in (
+            (remove_macos_metadata_paths, self.workspace_path(project_id)),
+            (remove_macos_metadata_paths, self.version_root / project_id),
+            (remove_macos_metadata_entries, self.base_dir),
+        ):
+            try:
+                clean(directory)
+            except OSError:
+                logger.warning("Post-commit metadata cleanup failed for %s", project_id, exc_info=True)
+        try:
+            self._prune_versions(project_id)
+        except OSError:
+            logger.warning("Post-commit version pruning failed for %s", project_id, exc_info=True)
 
     def _retain_previous(
         self,
@@ -972,8 +1001,6 @@ class ProjectBundleManager:
     def _highest_retained_revision(self, project_id: str) -> int:
         revisions = []
         for path in (self.version_root / project_id).glob(f"revision-*{BUNDLE_SUFFIX}"):
-            if is_macos_metadata_path(path.name):
-                continue
             try:
                 revisions.append(int(path.name.removeprefix("revision-").removesuffix(BUNDLE_SUFFIX)))
             except ValueError:
@@ -984,18 +1011,31 @@ class ProjectBundleManager:
     def _iter_bundle_files(workspace: Path):
         total_size = 0
         file_count = 0
-        for path in sorted(workspace.rglob("*")):
-            if path.is_symlink():
-                raise ProjectBundleError(f"Managed project contains a symbolic link: {path}")
-            relative = path.relative_to(workspace)
-            if is_macos_metadata_path(relative) or any(part == ".git" for part in relative.parts):
-                continue
+
+        def scan(directory: Path) -> Iterator[tuple[Path, int]]:
+            # rglob may silently skip directories it cannot read.
             try:
-                if not path.is_file():
+                entries = sorted(directory.iterdir())
+            except OSError as exc:
+                raise ProjectBundleError(f"Cannot list bundle directory {directory}: {exc}") from exc
+            for entry in entries:
+                if is_macos_metadata_path(entry.name) or entry.name == ".git":
                     continue
-            except OSError:
-                continue
-            relative_posix = PurePosixPath(relative.as_posix())
+                try:
+                    info = entry.lstat()
+                except OSError as exc:
+                    raise ProjectBundleError(f"Cannot inspect bundle member {entry}: {exc}") from exc
+                if stat.S_ISLNK(info.st_mode):
+                    raise ProjectBundleError(f"Managed project contains a symbolic link: {entry}")
+                if stat.S_ISDIR(info.st_mode):
+                    yield from scan(entry)
+                elif stat.S_ISREG(info.st_mode):
+                    yield entry, info.st_size
+                else:
+                    raise ProjectBundleError(f"Unsupported project file type: {entry}")
+
+        for path, member_size in scan(workspace):
+            relative_posix = PurePosixPath(path.relative_to(workspace).as_posix())
             if not is_trackable_bundle_path(relative_posix):
                 continue
             findings = find_absolute_path_records(path) if relative_posix.parts[0] != "legacy" else []
@@ -1003,10 +1043,6 @@ class ProjectBundleManager:
                 raise ProjectBundleError(
                     f"Machine-local absolute path in {relative_posix.as_posix()}: {findings[0]}"
                 )
-            try:
-                member_size = path.stat().st_size
-            except OSError:
-                continue
             if member_size > MAX_MEMBER_BYTES:
                 raise ProjectBundleCapacityError(
                     f"Single file exceeds the 8 MiB per-member limit: {relative_posix.as_posix()} ({member_size} bytes)"
@@ -1028,8 +1064,6 @@ class ProjectBundleManager:
         if any(part in {"", ".", ".."} for part in name.split("/")):
             raise ProjectBundleError(f"Unsafe path in project bundle: {name!r}")
         path = PurePosixPath(name)
-        if path.is_absolute() or not path.parts or any(part in {"", ".", ".."} for part in path.parts):
-            raise ProjectBundleError(f"Unsafe path in project bundle: {name!r}")
         if is_macos_metadata_path(path):
             raise ProjectBundleError(f"macOS metadata file is not allowed in project bundle: {name!r}")
 
@@ -1046,52 +1080,54 @@ class ProjectBundleManager:
         state_path = "history/state.json"
         if state_path not in names:
             return  # no history — nothing to check
+        from fnirs_flow.history.canonical import compute_commit_id, compute_object_id
+        from fnirs_flow.history.models import DesignCommit, HistoryState
+
         try:
-            state_data = json.loads(archive.read(state_path))
-        except (json.JSONDecodeError, KeyError) as exc:
+            state = HistoryState.model_validate_json(archive.read(state_path))
+        except (ValueError, KeyError) as exc:
             raise ProjectBundleError(f"Corrupt history state.json: {exc}") from exc
 
-        head_commit_id = state_data.get("head", {}).get("commit_id", "")
-        refs = state_data.get("refs", {}).get("heads", {})
+        members = set(names)
 
         def _commit_path(cid: str) -> str:
             return f"history/commits/{cid[:2]}/{cid[2:]}.json"
 
-        def _object_path(oid: str) -> str:
-            return f"history/objects/{oid[:2]}/{oid[2:]}.json"
-
-        # Validate HEAD commit exists
-        if head_commit_id and _commit_path(head_commit_id) not in names:
-            raise ProjectBundleError(f"History HEAD commit missing: {head_commit_id[:16]}")
-
-        # Validate all branch refs
-        all_commit_ids: set[str] = set()
+        head = state.head
+        refs = state.refs.heads
+        if head.commit_id and _commit_path(head.commit_id) not in members:
+            raise ProjectBundleError(f"History HEAD commit missing: {head.commit_id[:16]}")
         for branch, cid in refs.items():
-            if _commit_path(cid) not in names:
+            if _commit_path(cid) not in members:
                 raise ProjectBundleError(f"Branch {branch!r} points to missing commit: {cid[:16]}")
-            all_commit_ids.add(cid)
 
-        # Walk reachable commits and validate parents + objects
+        # A detached HEAD can be the only remaining reference to a design.
+        pending = set(refs.values()) | ({head.commit_id} if head.commit_id else set())
         visited: set[str] = set()
-        queue = list(all_commit_ids)
-        while queue:
-            cid = queue.pop(0)
-            if cid in visited:
-                continue
+        checked_objects: set[str] = set()
+        while pending:
+            cid = pending.pop()
             visited.add(cid)
-            cpath = _commit_path(cid)
-            if cpath not in names:
-                raise ProjectBundleError(f"Commit missing: {cid[:16]}")
             try:
-                commit_data = json.loads(archive.read(cpath))
-            except (json.JSONDecodeError, KeyError) as exc:
+                data = json.loads(archive.read(_commit_path(cid)))
+                commit = DesignCommit.model_validate(data)
+                for parent_id in commit.parents:
+                    if _commit_path(parent_id) not in members:
+                        raise ProjectBundleError(f"Parent commit missing: {parent_id[:16]}")
+                    if parent_id not in visited:
+                        pending.add(parent_id)
+                obj_id = commit.design_object_id
+                obj_path = f"history/objects/{obj_id[:2]}/{obj_id[2:]}.json"
+                if obj_path not in members:
+                    raise ProjectBundleError(f"Design object missing: {obj_id[:16]}")
+                payload = {k: v for k, v in data.items() if k != "commit_id"}
+                if commit.commit_id != cid or compute_commit_id(payload) != cid:
+                    raise ProjectBundleError(f"Commit content mismatch: {cid[:16]}")
+                if obj_id not in checked_objects:
+                    if compute_object_id(json.loads(archive.read(obj_path))) != obj_id:
+                        raise ProjectBundleError(f"Design object content mismatch: {obj_id[:16]}")
+                    checked_objects.add(obj_id)
+            except (ValueError, KeyError, TypeError) as exc:
                 raise ProjectBundleError(f"Corrupt commit {cid[:16]}: {exc}") from exc
-            # Validate parent commits
-            for parent_id in commit_data.get("parents", []):
-                if _commit_path(parent_id) not in names:
-                    raise ProjectBundleError(f"Parent commit missing: {parent_id[:16]}")
-                queue.append(parent_id)
-            # Validate design object
-            obj_id = commit_data.get("design_object_id", "")
-            if obj_id and _object_path(obj_id) not in names:
-                raise ProjectBundleError(f"Design object missing: {obj_id[:16]}")
+        if head.mode == "branch" and (not head.branch or refs.get(head.branch) != head.commit_id):
+            raise ProjectBundleError("History HEAD does not match the current branch")

@@ -204,6 +204,46 @@ def load_project_compile_result(store: ProjectStore, project_id: str) -> Compile
     )
 
 
+def read_compiled_documents(directory: Path) -> dict[str, dict[str, Any]]:
+    """Read each compiler output only once for status and integrity checks."""
+    documents = {
+        name: json.loads((directory / name).read_text(encoding="utf-8"))
+        for name in ("flow.json", "plan.json", "execution_dag.json")
+    }
+    if not all(isinstance(doc, dict) and doc for doc in documents.values()):
+        raise ValueError("Expected nonempty Flow, plan and execution DAG objects")
+    return documents
+
+
+def verify_compiled_documents(directory: Path, documents: dict[str, dict[str, Any]], *, read_only: bool) -> None:
+    """Check the documents together before trusting an authored compilation."""
+    from fnirs_flow.domain.canonical_json import canonical_json_sha256
+
+    receipt = directory / "reproducibility_manifest.json"
+    # Portable imports are verified at import and can have rewritten paths.
+    # Older local compilers did not always write a reproducibility manifest.
+    if not read_only and (documents["plan.json"].get("schema_version") == "0.2.0" or receipt.exists()):
+        record = json.loads(receipt.read_text(encoding="utf-8"))
+        hashes = record.get("canonical_json_sha256") if isinstance(record, dict) else None
+        if not isinstance(hashes, dict) or any(
+            hashes.get(name) != canonical_json_sha256(doc) for name, doc in documents.items()
+        ):
+            raise ValueError("Compiled documents do not match the compiler's recorded digests")
+
+
+def record_compiled_trust(directory: Path) -> None:
+    """Refresh only the content hashes after a verified, transactional trust decision."""
+    from fnirs_flow.domain.canonical_json import canonical_json_sha256
+
+    receipt = directory / "reproducibility_manifest.json"
+    if receipt.is_file():
+        record = json.loads(receipt.read_text(encoding="utf-8"))
+        hashes = {name: canonical_json_sha256(doc) for name, doc in read_compiled_documents(directory).items()}
+        record["canonical_json_sha256"].update(hashes)
+        record["flow_hash"] = hashes["flow.json"]
+        receipt.write_text(json.dumps(record, indent=2), encoding="utf-8")
+
+
 def assert_compiled_plan_current(store: ProjectStore, project_id: str) -> None:
     """Fail closed when a run/export action targets an obsolete compiled plan."""
     from fnirs_flow.compiler.matching import flows_match
@@ -212,15 +252,17 @@ def assert_compiled_plan_current(store: ProjectStore, project_id: str) -> None:
     if flow is None or not flow:
         return
     plan_path = store.get_output_dir(project_id) / "compiled" / "plan.json"
-    if not plan_path.exists():
+    if not plan_path.exists() and not (plan_path.parent / "reproducibility_manifest.json").exists():
         return
     if get_import_metadata(store, project_id).get("read_only", False):
         # Imported plans are immutable at the service boundary.
         return
     try:
-        compiled_flow = json.loads((plan_path.parent / "flow.json").read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError) as exc:
-        raise StaleCompiledPlanError("Compiled plan is unreadable; compile the Flow again") from exc
+        documents = read_compiled_documents(plan_path.parent)
+        verify_compiled_documents(plan_path.parent, documents, read_only=False)
+        compiled_flow = documents["flow.json"]
+    except (TypeError, ValueError, OSError) as exc:
+        raise StaleCompiledPlanError("Compiled plan is unreadable or inconsistent. Compile the Flow again") from exc
     if not flows_match(compiled_flow, flow):
         raise StaleCompiledPlanError("STALE_COMPILED_PLAN: the Flow changed after compilation; compile it again")
 

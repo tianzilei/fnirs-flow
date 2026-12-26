@@ -256,11 +256,13 @@ def test_dag_scheduler_rejects_unscheduled_edge_endpoints():
 
 @pytest.fixture
 def score_atom():
-    if not (_ROOT / "tools/audit/evaluate_atom_agi.py").is_file():
-        pytest.skip("The internal scoring tool is outside the public release")
-    from tools.audit.evaluate_atom_agi import score_atom
+    from functools import partial
 
-    return score_atom
+    from tests.atom_scoring import score_atom as score_evidence
+
+    # The test cohort is explicit and independent of the internal inventory.
+    authored = frozenset({"plv_connectivity", "cedalion_optical_density"})
+    return partial(score_evidence, baseline=authored)
 
 
 def test_unmeasured_atom_receives_no_numeric_score(score_atom):

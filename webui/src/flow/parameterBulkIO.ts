@@ -1,8 +1,11 @@
+import { parseDecimal, parseParameterJson } from '../utils/numericInput.ts';
+
 export interface BulkParameter {
   name: string;
   type: string;
   value: unknown;
   description?: string;
+  optional?: boolean;
 }
 
 export interface BulkAtomInfo {
@@ -104,6 +107,7 @@ function parseCsv(text: string): string[][] {
     }
   }
 
+  if (quoted) throw new Error('Unterminated CSV field.');
   if (cell || row.length > 0) {
     row.push(cell);
     rows.push(row);
@@ -111,38 +115,39 @@ function parseCsv(text: string): string[][] {
   return rows.filter((candidate) => candidate.some((item) => item.trim()));
 }
 
-function parseWithPreviousType(previous: BulkParameter | undefined, rawValue: unknown): unknown {
-  if (typeof rawValue !== 'string') return rawValue;
-  const value = rawValue.trim();
-  const previousValue = previous?.value;
-
-  if (Array.isArray(previousValue) || (previousValue && typeof previousValue === 'object')) {
-    try {
-      return JSON.parse(value || (Array.isArray(previousValue) ? '[]' : '{}'));
-    } catch {
-      return rawValue;
+function parseWithPreviousType(previous: BulkParameter, raw: unknown): unknown {
+  const invalid = () => new Error('Invalid value for parameter ' + previous.name);
+  const prior = previous.value;
+  if (raw == null || raw === '') {
+    if (prior == null || previous.optional) return null;
+  }
+  if (previous.type === 'number-list' || Array.isArray(prior) || (prior && typeof prior === 'object')) {
+    const value = typeof raw === 'string' ? parseParameterJson(raw) : raw;
+    if (previous.type === 'number-list') {
+      if (!Array.isArray(value) || !value.every(Number.isFinite)) throw invalid();
+    } else if (!value || typeof value !== 'object' || Array.isArray(value) !== Array.isArray(prior)) {
+      throw invalid();
     }
+    return value;
   }
-
-  if (typeof previousValue === 'boolean' || previous?.type === 'boolean') {
-    if (/^(true|1|yes|y)$/i.test(value)) return true;
-    if (/^(false|0|no|n)$/i.test(value)) return false;
-    return Boolean(value);
+  if (typeof prior === 'boolean' || previous.type === 'boolean') {
+    const text = String(raw).trim();
+    if (!Array.isArray(raw) && /^(true|1|yes|y)$/i.test(text)) return true;
+    if (!Array.isArray(raw) && /^(false|0|no|n)$/i.test(text)) return false;
+    throw invalid();
   }
-
-  if (typeof previousValue === 'number' || previous?.type === 'number') {
-    const numeric = Number(value);
-    return Number.isFinite(numeric) ? numeric : previousValue ?? 0;
+  if (typeof prior === 'number' || previous.type === 'number') {
+    const number = typeof raw === 'string' ? parseDecimal(raw.trim()) : raw;
+    if (typeof number !== 'number' || !Number.isFinite(number)) throw invalid();
+    return number;
   }
-
-  if (value === 'null') return null;
-  if (/^-?\d+(\.\d+)?$/.test(value)) return Number(value);
-  if (/^(true|false)$/i.test(value)) return value.toLowerCase() === 'true';
-  return rawValue;
+  // Text fields include participant and channel identifiers with leading zeros.
+  if (typeof prior === 'string' && typeof raw !== 'string') throw invalid();
+  return raw;
 }
 
 function parseJsonParameters(text: string): Record<string, unknown> | null {
-  const parsed = JSON.parse(text) as unknown;
+  const parsed = parseParameterJson(text);
   if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
     const record = parsed as Record<string, unknown>;
     if (record.parameters && typeof record.parameters === 'object' && !Array.isArray(record.parameters)) {
@@ -194,16 +199,21 @@ export function parseParameterData(
     return { values, ignored };
   }
 
-  const rows = parseCsv(trimmed);
+  const rows = parseCsv(text.replace(/^\uFEFF/, ''));
   const [header, ...body] = rows;
   const normalizedHeader = header.map((name) => name.trim().toLowerCase());
   const nameIndex = normalizedHeader.indexOf('parameter');
   const valueIndex = normalizedHeader.indexOf('value');
   if (nameIndex === -1 || valueIndex === -1) return { values, ignored };
 
+  if (new Set(normalizedHeader).size !== header.length) throw new Error('Duplicate CSV column.');
+  const seen = new Set<string>();
   body.forEach((row) => {
+    if (row.length !== header.length) throw new Error('CSV row does not match the header.');
     const name = row[nameIndex]?.trim();
     if (!name) return;
+    if (seen.has(name)) throw new Error('Duplicate parameter: ' + name);
+    seen.add(name);
     const previous = existing.get(name);
     if (!previous) {
       ignored.push(name);

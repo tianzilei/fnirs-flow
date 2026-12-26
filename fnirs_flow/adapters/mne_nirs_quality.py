@@ -8,6 +8,8 @@ from typing import Any
 import numpy as np
 from scipy.signal import butter, correlate, correlation_lags, periodogram, sosfiltfilt
 
+from .mne_nirs_preprocessing import _rescale
+
 
 def cardiac_coupling_report(
     raw: Any,
@@ -33,6 +35,8 @@ def cardiac_coupling_report(
                    for indices in pairs.values())):
         raise ValueError("Cardiac coupling requires two different optical-density wavelengths per channel.")
 
+    if not np.isfinite([window_seconds * sfreq, step_seconds * sfreq]).all():
+        raise ValueError("Window and step sizes must be finite.")
     window = round(window_seconds * sfreq)
     step = round(step_seconds * sfreq)
     data = raw.get_data()
@@ -44,10 +48,15 @@ def cardiac_coupling_report(
         signal = data[indices]
         if not np.isfinite(signal).all():
             raise ValueError(f"Channel {channel} contains non-finite optical density.")
-        filtered = sosfiltfilt(sos, signal)
+        # SCI is scale invariant. Remove the DC offset before filtering to
+        # keep constant traces exactly flat, even after round-off in the SOS.
+        scaled, _ = _rescale(signal)
+        filtered = sosfiltfilt(sos, scaled - scaled[:, :1])
+        if not np.isfinite(filtered).all():
+            raise ValueError(f"Non-finite cardiac filter output for {channel}.")
         windows = []
         for start in range(0, data.shape[1] - window + 1, step):
-            values = filtered[:, start:start + window]
+            values, _ = _rescale(filtered[:, start:start + window])
             centered = values - values.mean(axis=1, keepdims=True)
             energy = float(np.linalg.norm(centered[0]) * np.linalg.norm(centered[1]))
             row: dict[str, float | str | None] = {

@@ -1,3 +1,4 @@
+import { parseDecimal, parseParameterJson } from '../utils/numericInput';
 import { optionLabel, parameterCopy } from '../features/flow/parameterCopy';
 import { countLabel } from '../utils/wording';
 import { useId, useRef, useState, type ReactNode } from 'react';
@@ -181,7 +182,7 @@ function formatEditableValue(value: unknown): string {
 function parseEditableValue(previousValue: unknown, nextValue: string): unknown {
   if (Array.isArray(previousValue) || (previousValue && typeof previousValue === 'object')) {
     try {
-      return JSON.parse(nextValue);
+      return parseParameterJson(nextValue);
     } catch {
       return nextValue;
     }
@@ -363,8 +364,15 @@ export function ParameterPanel({
                 value={typeof param.value === 'number' ? param.value : ''}
                 placeholder={placeholder}
                 onChange={(e) => {
-                  const val = parseFloat(e.target.value);
-                  onChange(param.name, Number.isNaN(val) ? null : val);
+                  const input = e.currentTarget;
+                  const next = parseDecimal(input.value);
+                  if (next === null && (input.value !== '' || input.validity.badInput)) {
+                    input.setCustomValidity('Enter a representable decimal value.');
+                    input.reportValidity();
+                    return;
+                  }
+                  input.setCustomValidity('');
+                  onChange(param.name, next);
                 }}
               />
             ) : (

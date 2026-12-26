@@ -19,6 +19,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Medical Science Apps.",
 ]
 dependencies = [
+    "packaging>=23",
     "pydantic>=2.0,<3.0",
     "jsonschema>=4.18,<5.0",
 ]
@@ -30,6 +31,8 @@ nimare = [
 ]
 api = [
     "fastapi>=0.100,<1.0",
+    # FastAPI's telemetry adapter uses the pre-1.46 logging API.
+    "opentelemetry-api>=1.44,<1.46",
     "uvicorn>=0.23,<1.0",
     "httpx2>=2.0,<3.0",
     # The API eagerly loads the execution and analysis contracts at startup.
@@ -115,11 +118,7 @@ fnirs-flow = "fnirs_flow.cli:main"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-v --tb=short"
-filterwarnings = [
-    "error",
-    # FastAPI's telemetry adapter still imports the compatibility module on some supported versions.
-    'ignore:^The opentelemetry\._logs module is deprecated since version 1\.46\.0:DeprecationWarning:fastapi\.telemetry\._api$',
-]
+filterwarnings = ["error"]
 markers = [
     "core: marks tests as core (no MNE/Cedalion required)",
     "full: marks tests as full (requires MNE)",
@@ -178,6 +177,7 @@ warn_unused_configs = true
 [[tool.mypy.overrides]]
 module = [
     "cedalion.*",
+    "h5py.*",
     "jsonschema.*",
     "lingam.*",
     "mne.*",
@@ -194,9 +194,15 @@ module = [
     "sklearn.*",
     "statsmodels.*",
     "torch.*",
+    "trimesh.*",
     "xarray.*",
 ]
 ignore_missing_imports = true
+
+[tool.coverage.run]
+branch = true
+source = ["fnirs_flow"]
+relative_files = true
 
 [tool.coverage.report]
 include = ["fnirs_flow/*"]

@@ -216,19 +216,20 @@ def save_provider_file(raw: bytes) -> AIProviderCatalog:
     for entry, provider in zip(document["providers"], config.providers, strict=True):
         entry["api_key"] = provider.api_key.get_secret_value()
 
-    temporary: Path | None = None
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
-            temporary = Path(stream.name)
-            json.dump(document, stream, ensure_ascii=False, indent=2)
-            stream.write("\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        stream = NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False)
+        temporary = Path(stream.name)
+        try:
+            with stream:
+                json.dump(document, stream, ensure_ascii=False, indent=2)
+                stream.write("\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, path)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
     except OSError as exc:
         raise AIProviderConfigError("The server could not save its AI provider file") from exc
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
     return config.catalog()

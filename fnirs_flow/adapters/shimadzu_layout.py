@@ -20,8 +20,12 @@ def _parse_wavelengths(sections: dict[str, dict[str, str]]) -> list[float]:
             normalized = re.sub(r"[^a-z0-9]", "", key.casefold())
             if normalized not in {"wavelength", "wavelengthnm", "wavelengths", "wavelengthsnm"}:
                 continue
-            parsed = [float(token) for token in re.findall(r"\d+(?:\.\d+)?", value)]
-            if not parsed or any(item < 600 or item > 1000 for item in parsed):
+            tokens = re.sub(r"(?<=\d)\s*nm\b", "", value, flags=re.IGNORECASE)
+            try:
+                parsed = [float(token) for token in re.split(r"[,;\s]+", tokens.strip())]
+            except ValueError as exc:
+                raise ShimadzuLayoutError("invalid wavelength metadata") from exc
+            if any(not 600 <= item <= 1000 for item in parsed):
                 raise ShimadzuLayoutError("wavelength metadata must contain values between 600 and 1000 nm")
             candidates.extend(parsed)
     return list(dict.fromkeys(candidates))

@@ -53,6 +53,7 @@ def relink_participants(compiled: Path, manifest: dict[str, Any], root: Path) ->
         # Legacy exports predate input digests. Require a matching source
         # reference and use the original roles, never a truncated preview.
         source = json.loads(evidence.read_text(encoding="utf-8"))
+        required = str(source.get("participant_input_sha256") or "")
         if (not roles.is_file() or Path(source.get("path", "")).name != path.name
                 or source.get("size_bytes") != path.stat().st_size):
             raise ValueError("Re-import the original participant table and column roles before rerunning.")

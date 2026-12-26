@@ -10,15 +10,14 @@ import stat
 import uuid
 import zipfile
 from datetime import datetime, timezone
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
 from fnirs_flow.execution.group_inputs import relink_participants
-from fnirs_flow.exporters.package_policy import ABSOLUTE_MAX_PACKAGE_BYTES, MAX_MANIFEST_BYTES, validate_archive_size
+from fnirs_flow.exporters.package_policy import ABSOLUTE_MAX_PACKAGE_BYTES, is_safe_member_path, validate_archive_size
 from fnirs_flow.infrastructure.concurrency import try_open_file_lock
 from fnirs_flow.infrastructure.filesystem import (
-    is_macos_metadata_path,
     macos_metadata_ignore,
     remove_macos_metadata_paths,
 )
@@ -82,31 +81,11 @@ def _quarantine_imported_atoms(extract_dir: Path, metadata: dict[str, Any]) -> s
             is_custom = not registry.has(operation)
         return _atom_record_identity(atom), is_custom
 
-    def mark_atoms(atoms: Any) -> bool:
-        changed = False
-        if not isinstance(atoms, list):
-            return changed
-        for atom in atoms:
-            if not isinstance(atom, dict):
-                continue
-            atom_id, is_custom = classify(atom)
-            if atom_id in quarantined or (is_custom and atom_id):
-                quarantined.add(atom_id)
-                if atom.get("security_status") != "quarantined":
-                    atom["security_status"] = "quarantined"
-                    changed = True
-        return changed
-
-    plan_path = extract_dir / "plan.json"
-    if plan_path.exists():
-        plan = json.loads(plan_path.read_text(encoding="utf-8"))
-        changed = False
-        for key in ("method_atoms", "preprocessing_atoms", "analysis_atoms", "output_atoms"):
-            changed = mark_atoms(plan.get(key, [])) or changed
-        if changed:
-            plan_path.write_text(json.dumps(plan, indent=2), encoding="utf-8")
-
+    # A later index can identify a custom operation whose earlier entry looks
+    # built in. Resolve all identities before publishing any quarantine status.
+    documents = []
     for filename, keys in (
+        ("plan.json", ("method_atoms", "preprocessing_atoms", "analysis_atoms", "output_atoms")),
         ("flow.json", ("flow_atoms", "nodes")),
         ("execution_dag.json", ("atoms", "nodes")),
         ("method_atom_manifest.json", ("atoms",)),
@@ -115,9 +94,19 @@ def _quarantine_imported_atoms(extract_dir: Path, metadata: dict[str, Any]) -> s
         if not path.exists():
             continue
         payload = json.loads(path.read_text(encoding="utf-8"))
+        records = [atom for key in keys for atom in payload.get(key) or [] if isinstance(atom, dict)]
+        for atom in records:
+            identity, custom = classify(atom)
+            if custom and identity:
+                quarantined.add(identity)
+        documents.append((path, payload, records))
+
+    for path, payload, records in documents:
         changed = False
-        for key in keys:
-            changed = mark_atoms(payload.get(key, [])) or changed
+        for atom in records:
+            if _atom_record_identity(atom) in quarantined and atom.get("security_status") != "quarantined":
+                atom["security_status"] = "quarantined"
+                changed = True
         if changed:
             path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
@@ -130,7 +119,7 @@ def _plan_atom_records(plan: dict[str, Any]) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     seen_objects: set[int] = set()
     for key in ("method_atoms", "preprocessing_atoms", "analysis_atoms", "output_atoms"):
-        for atom in plan.get(key, []):
+        for atom in plan.get(key) or []:
             if isinstance(atom, dict) and id(atom) not in seen_objects:
                 records.append(atom)
                 seen_objects.add(id(atom))
@@ -156,6 +145,13 @@ def _relative_data_path(value: str, old_root: Path | None = None) -> str:
     return path.as_posix()
 
 
+def _local_input(root: Path, relative: str) -> Path:
+    path = root / relative
+    if not path.resolve().is_relative_to(root):
+        raise ValueError(f"Package input resolves outside the data root: {relative}")
+    return path
+
+
 def _relink_manifest(manifest: dict[str, Any], data_root: Path) -> dict[str, Any]:
     """Bind portable data URIs to a local root without replacing stable identifiers."""
     root = data_root.resolve()
@@ -177,19 +173,24 @@ def _relink_manifest(manifest: dict[str, Any], data_root: Path) -> dict[str, Any
                 uri = str(run.get(uri_field, ""))
                 if not uri and uri_field == "artifact_mask_uri":
                     continue
-                relative_text = _relative_data_path(uri, old_root) or Path(uri).name
-                local_path = root / relative_text
-                if not local_path.exists() and relative_text:
-                    basename_candidate = root / Path(relative_text).name
-                    if basename_candidate.exists():
+                expected = str(run.get(hash_field) or "")
+                relative_text = _relative_data_path(uri, old_root)
+                # A flattened legacy export is safe to rebind only if the
+                # original digest can identify the participant's file.
+                if not relative_text and expected and Path(uri).is_absolute():
+                    relative_text = Path(uri).name
+                relative_text = create_external_data_uri(dataset_id, relative_text).path.as_posix()
+                local_path = _local_input(root, relative_text)
+                if not local_path.is_file() and expected:
+                    basename_candidate = _local_input(root, Path(relative_text).name)
+                    if basename_candidate.is_file():
                         local_path = basename_candidate
                         relative_text = Path(relative_text).name
                 run[uri_field] = str(create_external_data_uri(dataset_id, relative_text))
-                if not local_path.exists():
+                if not local_path.is_file():
                     missing_paths.append(str(local_path))
                     continue
-                expected = str(run.get(hash_field, ""))
-                actual = hashlib.sha256(local_path.read_bytes()).hexdigest()
+                actual = _hash_package(local_path)
                 if expected and actual != expected:
                     hash_mismatches.append(
                         {
@@ -207,24 +208,27 @@ def _relink_manifest(manifest: dict[str, Any], data_root: Path) -> dict[str, Any
         relative_text = str(run.get("relative_path", ""))
         if not relative_text:
             relative_text = _relative_data_path(str(run.get("uri") or run.get("path", "")), old_root)
-        if relative_text:
-            portable_run = create_external_data_uri(dataset_id, relative_text)
-            relative_text = portable_run.path.as_posix()
-            run_path = root / relative_text
-            run_uri = str(portable_run)
-            run["relative_path"] = relative_text
-            run["path"] = run_uri
-            run["uri"] = run_uri
-            if not run_path.is_file():
-                missing_paths.append(str(run_path))
+        portable_run = create_external_data_uri(dataset_id, relative_text)
+        relative_text = portable_run.path.as_posix()
+        run_path = _local_input(root, relative_text)
+        run_uri = str(portable_run)
+        run["relative_path"] = relative_text
+        run["path"] = run_uri
+        run["uri"] = run_uri
+        if not run_path.is_file():
+            missing_paths.append(str(run_path))
+        elif run.get("size_bytes") and run_path.stat().st_size != run["size_bytes"]:
+            raise ValueError(f"Package input size mismatch: {relative_text}")
 
         events_text = str(run.get("events_uri") or run.get("events_path") or "")
         events_relative = _relative_data_path(events_text, old_root)
+        if events_text and not events_relative:
+            raise ValueError(f"Invalid package events reference for {relative_text}")
         if not events_relative and relative_text.endswith("_nirs.snirf"):
             events_relative = relative_text.removesuffix("_nirs.snirf") + "_events.tsv"
         if events_relative:
             portable_events = create_external_data_uri(dataset_id, events_relative)
-            events_path = root / portable_events.path
+            events_path = _local_input(root, portable_events.path.as_posix())
             events_uri = str(portable_events)
             run["events_path"] = events_uri if events_path.is_file() else ""
             if events_text and not events_path.is_file():
@@ -248,7 +252,7 @@ def _relink_manifest(manifest: dict[str, Any], data_root: Path) -> dict[str, Any
     manifest["dataset_id"] = dataset_id
     manifest["local_root"] = ""
     manifest["external_data_uri_prefix"] = f"external-data://{dataset_id}/"
-    manifest["requires_data_binding"] = False
+    manifest["requires_data_binding"] = bool(missing_paths)
     return {"data_root": str(root), "missing_paths": missing_paths, "hash_mismatches": hash_mismatches}
 
 
@@ -290,14 +294,7 @@ def relink_package_data(
 def _validate_zip_path(member: str, outdir: Path, *, destination: str | None = None) -> bool:
     """Check that a zip member path doesn't escape the output directory."""
     try:
-        if not member or "\\" in member or member.startswith(("/", "~/", "//")):
-            return False
-        if len(member) >= 3 and member[0].isalpha() and member[1:3] in {":/", ":\\"}:
-            return False
-        path = PurePosixPath(member.rstrip("/"))
-        if is_macos_metadata_path(path):
-            return False
-        if path.is_absolute() or not path.parts or any(part in {"", ".", ".."} for part in path.parts):
+        if not is_safe_member_path(member):
             return False
         target = (outdir / (destination or member)).resolve()
         return target.is_relative_to(outdir.resolve())
@@ -321,16 +318,9 @@ def _hash_package(package_path: Path) -> str:
     return digest.hexdigest()
 
 
-def _verify_declared_manifest(zf: zipfile.ZipFile, names: set[str]) -> None:
-    if "manifest.json" not in names:
+def _verify_declared_manifest(zf: zipfile.ZipFile, names: set[str], manifest: dict[str, Any] | None) -> None:
+    if manifest is None:
         return
-    manifest_info = zf.getinfo("manifest.json")
-    if manifest_info.file_size > MAX_MANIFEST_BYTES:
-        raise ValueError("manifest.json exceeds the 1 MiB size limit")
-    try:
-        manifest = json.loads(zf.read(manifest_info))
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"Invalid manifest.json: {exc}") from exc
     declared = manifest.get("files", {})
     if not isinstance(declared, dict):
         raise ValueError("manifest.json files field must be an object")
@@ -349,7 +339,7 @@ def _verify_declared_manifest(zf: zipfile.ZipFile, names: set[str]) -> None:
 def _validate_zip_for_import(
     package_path: Path, zf: zipfile.ZipFile, extract_dir: Path, *, allow_large_package: bool,
 ) -> tuple[list[zipfile.ZipInfo], dict[str, str]]:
-    validate_archive_size(zf, package_path.stat().st_size, allow_large_package=allow_large_package)
+    manifest = validate_archive_size(zf, package_path.stat().st_size, allow_large_package=allow_large_package)
     infos = zf.infolist()
     names = [info.filename for info in infos]
     # Derive extraction names locally. Never use a supplied manifest as a destination map.
@@ -357,22 +347,19 @@ def _validate_zip_for_import(
     file_infos: list[zipfile.ZipInfo] = []
     for info in infos:
         member = info.filename
-        if member.endswith("/"):
-            if not _validate_zip_path(member.rstrip("/"), extract_dir):
-                raise ValueError(f"Unsafe zip entry: {member}")
-            continue
         if not _validate_zip_path(member, extract_dir, destination=aliases.get(member)):
             raise ValueError(f"Unsafe zip entry: {member}")
         mode = info.external_attr >> 16
         if stat.S_ISLNK(mode):
             raise ValueError(f"Symbolic links are not allowed in packages: {member}")
-        file_infos.append(info)
+        if not info.is_dir():
+            file_infos.append(info)
 
     path_findings = find_archive_absolute_path_records(zf)
     if path_findings:
         raise ValueError(format_archive_portability_error(path_findings))
 
-    _verify_declared_manifest(zf, set(names))
+    _verify_declared_manifest(zf, {info.filename for info in file_infos}, manifest)
     return file_infos, aliases
 
 
@@ -633,7 +620,7 @@ def fork_package(
             if plan_path.exists():
                 plan = json.loads(plan_path.read_text(encoding="utf-8"))
                 for atom in _plan_atom_records(plan):
-                    if atom.get("atom_id") not in metadata.get("quarantined_atoms", []):
+                    if _atom_record_identity(atom) not in metadata.get("quarantined_atoms", []):
                         atom.pop("security_status", None)
                 plan_path.write_text(json.dumps(plan, indent=2), encoding="utf-8")
         else:
@@ -676,7 +663,7 @@ def trust_atom(
     trusted_at = datetime.now(timezone.utc).isoformat()
 
     for atom in _plan_atom_records(plan):
-        if atom.get("atom_id") == atom_id:
+        if (atom.get("atom_id") or atom.get("id") or atom.get("step_id")) == atom_id:
             atom["security_status"] = "trusted"
             atom["trusted_at"] = trusted_at
             found = True
@@ -708,8 +695,9 @@ def trust_atom(
                     atom["trusted_at"] = trusted_at
             manifest_path.write_text(json.dumps(atom_manifest, indent=2), encoding="utf-8")
         metadata_path = project_dir / "import_metadata.json"
-        if not metadata_path.exists() and project_dir.name == "compiled":
-            metadata_path = project_dir.parent / "import_metadata.json"
+        if not metadata_path.exists():
+            owner = project_dir.parent if project_dir.name == "compiled" else compiled_dir
+            metadata_path = owner / "import_metadata.json"
         if metadata_path.exists():
             metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
             metadata["quarantined_atoms"] = [item for item in metadata.get("quarantined_atoms", []) if item != atom_id]
@@ -734,16 +722,18 @@ def check_package_integrity(package_path: str | Path) -> dict[str, Any]:
     if not package_path.exists():
         return {"valid": False, "issues": ["Package file does not exist"], "file_count": 0}
 
-    required_files = ["plan.json", "execution_dag.json"]
-    names: list[str] = []
+    from fnirs_flow.exporters.package_verifier import verify_package
 
+    result = verify_package(package_path)
+    issues.extend(result.errors)
+    issues.extend(f"Missing required file: {member}" for member in result.missing_files)
+    issues.extend(f"Checksum mismatch: {member}" for member in result.checksum_mismatches)
     try:
         with zipfile.ZipFile(package_path, "r") as zf:
             names = zf.namelist()
-            for req in required_files:
-                if req not in names:
-                    issues.append(f"Missing required file: {req}")
-    except zipfile.BadZipFile:
+            if "execution_dag.json" not in names and "execution_dag.json" not in result.missing_files:
+                issues.append("Missing required file: execution_dag.json")
+    except (OSError, zipfile.BadZipFile):
         return {"valid": False, "issues": ["Corrupt zip file"], "file_count": 0}
 
     return {
@@ -813,6 +803,8 @@ def rerun_package(
 
     # Check for quarantined atoms
     metadata_path = package_dir / "import_metadata.json"
+    if package_dir.name == "compiled" and not metadata_path.exists():
+        metadata_path = package_dir.parent / "import_metadata.json"
     quarantined: list[str] = []
     if metadata_path.exists():
         metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
@@ -820,7 +812,7 @@ def rerun_package(
         if quarantined:
             raise ValueError(
                 f"Package has quarantined atoms: {quarantined}. "
-                "Trust them via trust_atom() or fork_package(unfork=True) before rerunning."
+                "Review and trust each one via trust_atom() before rerunning."
             )
 
     if manifest.get("data_branch") == "vendor_processed_hb":

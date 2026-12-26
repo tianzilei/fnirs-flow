@@ -7,8 +7,8 @@ on each DagNode for full traceability.
 from __future__ import annotations
 
 import json
+import sys
 from collections import defaultdict
-from math import isfinite
 from pathlib import Path
 from typing import Any
 
@@ -136,65 +136,44 @@ def _validate_cross_backend_edges(
     dag_nodes: list[DagNode],
     edges: list[Any],
 ) -> None:
-    """Validate cross-backend adapter edges.
-
-    §7.2: Cross-backend edges must pass through an explicit
-    AdapterDefinition or a persisted data boundary. MNE objects must not be
-    passed directly to Cedalion MethodAtoms. Compilation must fail when no
-    validated bridge adapter exists.
-
-    Raises ValueError if cross-backend edge found without explicit adapter.
-    """
-    # Build node_id -> backend_id map
-    node_backend: dict[str, str | None] = {}
-    node_adapter: dict[str, str | None] = {}
-    for node in dag_nodes:
-        node_backend[node.atom_id] = node.backend_id
-        node_adapter[node.atom_id] = node.adapter_id
-
-    # Check each edge
-    cross_backend_edges: list[dict[str, Any]] = []
+    """Schema adapters do not transfer backend-native objects between workers."""
+    backends = {node.atom_id: node.backend_id for node in dag_nodes}
+    conflicts: list[str] = []
     for edge in edges:
         source = edge.source if hasattr(edge, "source") else edge.get("source", "")
         target = edge.target if hasattr(edge, "target") else edge.get("target", "")
+        left, right = backends.get(source), backends.get(target)
+        if left is not None and right is not None and left != right:
+            conflicts.append(f"  {source} ({left}) -> {target} ({right})")
+    if conflicts:
+        raise ValueError("Cross-backend edges require a persisted data boundary:\n" + "\n".join(conflicts))
 
-        source_backend = node_backend.get(source)
-        target_backend = node_backend.get(target)
 
-        # Skip if either node has no backend
-        if source_backend is None or target_backend is None:
-            continue
+def _valid_contrast(names: Any, weights: Any, declared: list[str]) -> bool:
+    return (
+        isinstance(names, list) and all(isinstance(name, str) and name.strip() for name in names)
+        and len(set(names)) == len(names) and (not declared or set(names).issubset(declared))
+        and isinstance(weights, list) and len(names) == len(weights)
+        and all(type(w) in (int, float) and abs(w) <= sys.float_info.max for w in weights)
+        and any(weights)
+    )
 
-        # Skip if same backend
-        if source_backend == target_backend:
-            continue
 
-        # Cross-backend edge detected
-        # Check if target node has an explicit adapter binding
-        target_adapter = node_adapter.get(target)
-        if target_adapter is None:
-            cross_backend_edges.append(
-                {
-                    "source": source,
-                    "target": target,
-                    "source_backend": source_backend,
-                    "target_backend": target_backend,
-                }
-            )
-
-    # Block if cross-backend edges without adapters found
-    if cross_backend_edges:
-        error_lines = ["Cross-backend edges detected without explicit adapter bindings:"]
-        for edge in cross_backend_edges:
-            error_lines.append(
-                f"  {edge['source']} ({edge['source_backend']}) -> {edge['target']} ({edge['target_backend']})"
-            )
-        error_lines.append("")
-        error_lines.append(
-            "Cross-backend data flow requires an explicit AdapterDefinition or "
-            "data serialization boundary. Add an adapter binding to the target node."
-        )
-        raise ValueError("\n".join(error_lines))
+def _inherit_weights(item: dict[str, Any], contract: dict[str, Any], names: list[str],
+                     declared: list[str]) -> list[Any]:
+    condition = item.get("condition", contract.get("condition"))
+    baseline = item.get("baseline", contract.get("baseline"))
+    if condition is not None or baseline is not None:
+        if condition not in names or baseline not in names or condition == baseline:
+            raise ValueError("A contrast must compare two distinct declared conditions.")
+        return [int(label == condition) - int(label == baseline) for label in names]
+    source = contract.get("conditions", declared)
+    weights = contract.get("weights", [])
+    if (not _valid_contrast(source, weights, declared) or not all(isinstance(n, str) for n in names)
+            or set(source) != set(names)):
+        raise ValueError("Cannot inherit contrast weights from a different set of conditions.")
+    mapping = dict(zip(source, weights, strict=True))
+    return [mapping[name] for name in names]
 
 
 def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult:
@@ -221,8 +200,9 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
             template = library.get(node.template_id)
             if template and template.operation == (node.operation or node.atom_type):
                 authored = library.create_atom(node.template_id, atom_id=node.id)
-                if authored:
-                    node.template_snapshot = authored.template_snapshot
+                if authored is None:
+                    raise ValueError(f"Cannot instantiate registered template {node.template_id}.")
+                node.template_snapshot = authored.template_snapshot
     # The project design takes precedence over design-Atom defaults.
     design_atoms = [atom for atom in flow.flow_atoms if (atom.operation or atom.atom_type) == "study_design"]
     if len(design_atoms) > 1:
@@ -241,7 +221,7 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
         for condition in conditions
         if (name := str(condition.get("name", "") if isinstance(condition, dict) else condition).strip())
     ]
-    if declaration.get("conditions"):
+    if conditions:
         if len(declared_condition_names) != len(conditions) or len(set(declared_condition_names)) != len(conditions):
             raise ValueError("Study-design conditions must have unique nonempty names.")
         for contrast in contrasts:
@@ -249,12 +229,7 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
                 continue
             tested = contrast.get("conditions", declared_condition_names)
             weights = contrast["weights"]
-            if (
-                not isinstance(tested, list) or not all(isinstance(name, str) for name in tested)
-                or not set(tested).issubset(declared_condition_names) or len(set(tested)) != len(tested)
-                or not isinstance(weights, list) or len(tested) != len(weights)
-                or any(type(weight) not in {int, float} or not isfinite(weight) for weight in weights)
-            ):
+            if not _valid_contrast(tested, weights, declared_condition_names):
                 raise ValueError("A study-design contrast requires finite weights for distinct declared conditions.")
     excluded_event_conditions = [
         str(value).strip()
@@ -312,9 +287,8 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
             operation = resolve_operation(node.operation, node.config, atom_type)
             canonical = canonical_operation(operation)
             execution_scope = node.execution_scope
-            if "execution_scope" in node.config:
-                execution_scope = str(node.config["execution_scope"])
-            elif operation in GROUP_SCOPE_OPERATIONS or atom_type in GROUP_SCOPE_OPERATIONS:
+            # FlowAtom moves the legacy config field into execution_scope.
+            if operation in GROUP_SCOPE_OPERATIONS or atom_type in GROUP_SCOPE_OPERATIONS:
                 execution_scope = "group"
             elif operation in PROJECT_SCOPE_OPERATIONS or atom_type in PROJECT_SCOPE_OPERATIONS:
                 execution_scope = "project"
@@ -364,7 +338,10 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
             if canonical == "filtering":
                 if operation in {"bandpass", "notch", "lowpass"}:
                     parameter_sources["filter_type"] = "operation_alias"
-                if "method" in node.config and "implementation" not in node.config:
+                if node.config.get("method") in ("bandpass", "lowpass", "notch"):
+                    if "filter_type" not in node.config:
+                        parameter_sources["filter_type"] = "flow_config:method"
+                elif "method" in node.config and "implementation" not in node.config:
                     parameter_sources["implementation"] = "flow_config:method"
             if canonical == "study_design":
                 parameters["design_spec"] = study_design
@@ -397,18 +374,8 @@ def compile_flow(flow_dict: dict[str, Any], outdir: str | Path) -> CompileResult
                     if named:
                         weights = enriched.get("weights")
                         if "weights" not in enriched and isinstance(named, list):
-                            condition = enriched.get("condition", contract.get("condition"))
-                            baseline = enriched.get("baseline", contract.get("baseline"))
-                            if condition in named and baseline in named and condition != baseline:
-                                weights = [int(label == condition) - int(label == baseline) for label in named]
-                            else:
-                                weights = contract.get("weights")
-                        if (
-                            not isinstance(named, list) or not all(isinstance(label, str) for label in named)
-                            or len(set(named)) != len(named)
-                            or not isinstance(weights, list) or len(weights) != len(named)
-                            or any(type(weight) not in {int, float} or not isfinite(weight) for weight in weights)
-                        ):
+                            weights = _inherit_weights(enriched, contract, named, declared_condition_names)
+                        if not _valid_contrast(named, weights, declared_condition_names):
                             raise ValueError(
                                 f"Atom {node.id}: contrast '{item.get('name', 'unnamed')}' needs one finite "
                                 "weight for each distinct, declared condition."

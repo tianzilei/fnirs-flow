@@ -92,6 +92,22 @@ def test_binding_updates_merge_stale_views(tmp_path):
     assert set(URIBindingStore(tmp_path).list_bindings()) == {"a", "b"}
 
 
+def test_post_commit_cleanup_never_descends_into_another_transaction(tmp_path):
+    store = ProjectStore(tmp_path)
+    first, second = store.create("First"), store.create("Second")
+    foreign = store._bundles.workspace_path(second.id) / "._other"
+    staging = tmp_path / ".staging" / "other" / "._active"
+    staging.parent.mkdir(parents=True, exist_ok=True)
+    for path in (foreign, staging):
+        path.write_bytes(b"another writer")
+    store.commit_project(first.id, reason="save")
+    with store.write_transaction(first.id, "update") as tx:
+        store.update_flow(first.id, dict(flow_id="updated"))
+        tx.commit()
+    for path in (foreign, staging):
+        assert path.read_bytes() == b"another writer"
+
+
 def test_post_commit_cleanup_preserves_success_and_stale_restore_conflicts(tmp_path, monkeypatch):
     store = ProjectStore(tmp_path)
     pid = store.create("Cleanup").id

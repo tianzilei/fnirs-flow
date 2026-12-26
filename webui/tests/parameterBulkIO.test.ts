@@ -126,3 +126,27 @@ test('parseParameterData imports generated JSON template entries', () => {
     label: 'template-filled',
   });
 });
+
+test('bulk import preserves numeric-looking text identifiers and real subnormals', () => {
+  const csv = 'parameter,value\nlabel,0007\nalpha,5e-324\n';
+  assert.deepEqual(parseParameterData(csv, 'x.csv', parameters).values, { label: '0007', alpha: Number.MIN_VALUE });
+  assert.equal(parseParameterData('{"label":"false"}', 'x.json', parameters).values.label, 'false');
+});
+
+test('bulk import fails before applying ambiguous rows or wrong scalar types', () => {
+  for (const row of ['alpha,', 'alpha,NaN', 'alpha,1e-999', 'alpha,0x20', 'enabled,fales',
+    'alpha,2.0000000000000001', 'alpha,.3\nalpha,.4', 'channels,"[1,null]"', 'channels,"[1,1e-999]"',
+    'alpha,0.5,2', 'alpha,"0.1']) {
+    assert.throws(() => parseParameterData('parameter,value\n' + row, 'data.csv', parameters), row);
+  }
+  for (const data of ['{"alpha":1e-999}', '{"alpha":1e999}', '{"alpha":false}', '{"channels":[1,"2"]}',
+    '{"alpha":0.1,"\\u0061lpha":0.2}', '{"enabled":2}', '{"alpha":9007199254740993}', '{"alpha":null}']) {
+    assert.throws(() => parseParameterData(data, 'data.json', parameters), data);
+  }
+  assert.throws(() => parseParameterData('parameter,value,value\nalpha,.2,.3', 'x.csv', parameters));
+});
+
+test('nested JSON metadata and escaped text do not affect number validation', () => {
+  const data = { label: '"alpha":1e-999', metadata: { a: { rate: 1 }, b: { rate: 2 } }, alpha: 0 };
+  assert.deepEqual(parseParameterData(JSON.stringify(data), 'x.json', parameters).values, data);
+});

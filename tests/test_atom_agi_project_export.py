@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-from pathlib import Path
 
 import pytest
 
@@ -16,9 +15,10 @@ from fnirs_flow.flow.serialization import load_canonical_flow
 from fnirs_flow.infrastructure.canonical_json import canonical_json_sha256
 from fnirs_flow.infrastructure.uri import ProjectURI
 from fnirs_flow.registry.atom_templates import create_method_atom_library
+from tests.data_paths import DATA_ROOT
 from tests.test_atom_agi_partial import _projection_reference
 
-_DATA = Path(__file__).resolve().parents[1] / "Sample/BIDS-NIRS-Tapping-master"
+_DATA = DATA_ROOT / "Sample/BIDS-NIRS-Tapping-master"
 
 
 def _report_flow(kind="methods_md", *, connect=True):

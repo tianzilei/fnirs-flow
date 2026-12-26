@@ -138,6 +138,41 @@ def test_explicit_qc_preserves_channel_identities():
         qc_exclusion_indices(raw, report)
 
 
+def test_invalid_pairs_and_underresolved_templates():
+    x = np.zeros((2, 100))
+    with pytest.raises(ValueError, match="HB_PAIRS"):
+        infer_hb_stimuli(x, x[:, 1:], 1)
+    with pytest.raises(ValueError, match="HB_PAIRS"):
+        infer_hb_stimuli(x, x, 1, pair_names=["a", "a"])
+    for groups in ([], [[]], [[True]], [[0, 0]], [[2]]):
+        with pytest.raises(ValueError, match="HB_PAIRS"):
+            infer_hb_stimuli(x, x, 1, support_groups=groups)
+    for rate in (1 / 32, 1 / 30):
+        with pytest.raises(ValueError, match="HB_TEMPLATE"):
+            infer_hb_stimuli(x, x, rate)
+    with pytest.raises(ValueError, match="HB_WINDOW"):
+        infer_hb_stimuli(x[:, :39], x[:, :39], 1)
+
+
+def test_degenerate_templates_and_constant_projections():
+    from fnirs_flow.analysis.hb_stimulus import _scores
+
+    trace = np.array([[1., 0., -1., 0., 1., 0., -1.]])
+    with pytest.raises(ValueError, match="HB_TEMPLATE"):
+        _scores(trace, np.arange(4.))
+    projection = np.full((1, 5), np.nan)
+    # Successive second differences of a quadratic have zero spread.
+    scores = _scores(np.arange(7.)[None, :] ** 2, np.array([0., 1., 0.]), projection_sd=projection)
+    np.testing.assert_allclose(scores, -1)
+    assert np.isnan(projection).all()
+
+
+def test_overlapping_templates_do_not_count_the_same_peak_twice():
+    x, y, start = _signals(5, "glover", 0)
+    rows = infer_hb_stimuli(x, y, 5, durations=(0, 1), min_score=0.9)
+    assert len(rows) == 1 and rows[0]["sample"] == start
+
+
 def test_generic_nested_mixed_effects(tmp_path):
     pd = pytest.importorskip("pandas")
     pytest.importorskip("statsmodels")

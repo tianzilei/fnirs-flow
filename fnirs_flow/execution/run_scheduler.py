@@ -77,6 +77,10 @@ def execute_runs(
                         for future in sorted(done, key=pending.__getitem__):
                             index = pending.pop(future)
                             response = RunWorkerResponse.model_validate(future.result())
+                            expected = runs[index].run_id
+                            if (response.run_id != expected or response.result.run_id != expected
+                                    or response.result.status not in {"completed", "failed", "skipped"}):
+                                raise ValueError(f"Invalid worker identity or terminal status for {expected}")
                             results[index] = response.result
                             emit_progress("run_completed", run_id=response.run_id, status=response.result.status)
                             if response.result.status == "failed" and not continue_on_failure:

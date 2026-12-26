@@ -49,7 +49,7 @@ def migrate_literature_evidence_v0_1_to_v0_2(
     Returns:
         Migrated v0.2 evidence dictionary (original is not mutated)
     """
-    result = dict(evidence_dict)
+    result = copy.deepcopy(evidence_dict)
 
     # Migrate evidence links
     if "evidence_links" in result:

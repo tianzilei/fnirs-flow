@@ -105,6 +105,8 @@ def _in_bounds(value: int | float, spec: dict[str, Any]) -> bool:
 def matches_parameter(value: Any, spec: dict[str, Any]) -> bool:
     choices = spec["choices"]
     if choices:
+        if _number(value) and not _in_bounds(value, spec):
+            return False
         return any(type(value) is type(choice) and value == choice for choice in choices) or (
             _number(value) and any(_number(choice) and value == choice for choice in choices)
         )
@@ -149,7 +151,13 @@ def parameter_context(template: MethodAtomTemplate, values: dict[str, Any]) -> d
         for limit in ("exclusive_minimum", "exclusive_maximum"):
             if _number(spec.get(limit)):
                 field[limit] = spec[limit]
-        field.update(_AI_NUMERIC_LIMITS.get(name, {}))
+        # Intersect the draft limits with the template. Local templates can be stricter.
+        for bound, value_limit in _AI_NUMERIC_LIMITS.get(name, {}).items():
+            existing = field.get(bound)
+            if _number(existing) and _number(value_limit):
+                field[bound] = max(existing, value_limit) if "minimum" in bound else min(existing, value_limit)
+            else:
+                field[bound] = value_limit
         fields[name] = {**field, "current": value if matches_parameter(value, field) else None}
     return fields
 
@@ -178,6 +186,12 @@ def validate_parameter_patch(
             widths = width if isinstance(width, list) else [width]
             if not widths or any(not _number(item) or item <= 0 for item in widths):
                 raise ValueError("Notch widths must be positive.")
+        frequencies = patch.get("freqs", current.get("freqs"))
+        configured_widths = patch.get("notch_widths", current.get("notch_widths"))
+        if isinstance(configured_widths, list) and isinstance(frequencies, list) and (
+            len(configured_widths) not in {1, len(frequencies)}
+        ):
+            raise ValueError("Specify one notch width or one per frequency.")
     resolved = resolve_builtin_parameters(operation, {**current, **patch})
     if canonical_operation(operation) != "filtering" or not FILTER_CUTOFFS & patch.keys():
         return []
@@ -185,7 +199,7 @@ def validate_parameter_patch(
     high = resolved.get("high_hz", resolved.get("h_freq"))
     if resolved.get("filter_type") == "bandpass" and _number(low) and _number(high) and not 0 < low < high:
         raise ValueError("The lower bandpass cutoff must be positive and below the upper cutoff.")
-    if sampling_rate_hz is None:
+    if not _number(sampling_rate_hz) or sampling_rate_hz <= 0:
         raise ValueError("Provide the measured sampling rate before suggesting frequency cutoffs.")
     if any(_number(value) and value >= sampling_rate_hz / 2 for value in (low, high)):
         raise ValueError("Frequency cutoffs must be below half the supplied sampling rate.")

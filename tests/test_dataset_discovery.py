@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -126,11 +127,21 @@ class TestDiscovery:
         with pytest.raises(ValueError, match="Ambiguous BIDS events for .*acq-a_nirs.snirf"):
             discover_dataset("fixture", tmp_path / "project", local_root=root)
 
-    def test_discover_local_bids_nirs_tapping(self, tmp_path):
-        dataset_root = Path(__file__).resolve().parents[1] / BUILTIN_DATASETS["bids-nirs-tapping"].folder_name
-        if not dataset_root.is_dir():
-            pytest.skip("Private BIDS-NIRS-Tapping sample dataset is not included in the public release")
+    def test_builtin_tapping_folder_is_relative_to_the_checkout(self, tmp_path):
+        expected = Path(__file__).resolve().parents[1] / BUILTIN_DATASETS["bids-nirs-tapping"].folder_name
         manifest = discover_dataset("bids-nirs-tapping", tmp_path)
+        assert Path(manifest.runtime_local_root) == expected.resolve()
+        assert manifest.local_root == ""
+
+    def test_discover_local_bids_nirs_tapping(self, tmp_path):
+        default = Path(__file__).resolve().parents[1] / BUILTIN_DATASETS["bids-nirs-tapping"].folder_name
+        dataset_root = Path(os.environ.get("FNIRS_RESEARCH_TAPPING_DIR", default))
+        if not dataset_root.is_dir():
+            if os.environ.get("FNIRS_REQUIRE_REAL_DATA") == "1":
+                pytest.fail(f"Missing BIDS-NIRS-Tapping dataset: {dataset_root}")
+            pytest.skip("Private BIDS-NIRS-Tapping sample dataset is not included in the public release")
+        manifest = discover_dataset("bids-nirs-tapping", tmp_path, local_root=dataset_root)
+        assert Path(manifest.runtime_local_root) == dataset_root.resolve()
         assert manifest.dataset_id == "bids-nirs-tapping"
         assert len([f for f in manifest.files if f.role == "raw_snirf"]) == 5
         assert len(manifest.subject_session_runs) == 5

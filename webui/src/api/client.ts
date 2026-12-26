@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { normalizeFlowPayload } from '../features/flow/normalization';
+import { normalizeFlowPayload, normalizeValidation } from '../features/flow/normalization';
 import type * as Generated from './generated';
 
 export { createGeneratedApiClient } from './generated';
@@ -186,26 +186,26 @@ export async function updateFlow(
 ): Promise<Omit<Generated.FlowWriteResult, 'validation'> & { validation?: ValidationResult | null }> {
   const { data } = await api.put(`/projects/${projectId}/flow`, { flow, update_validation: updateValidation },
     { headers: { 'If-Match': `"${version}"` } });
-  return data;
+  return data.validation == null ? data : { ...data, validation: normalizeValidation(data.validation) };
 }
 
 export async function validateFlow(projectId: string): Promise<ValidationResult> {
   const { data } = await api.post(`/projects/${projectId}/validate`);
-  return data;
+  return normalizeValidation(data);
 }
 
 export async function previewFlowValidation(
   projectId: string, flow: Record<string, unknown>, signal: AbortSignal,
 ): Promise<ValidationResult> {
   const { data } = await api.post(`/projects/${projectId}/validate-preview`, { flow }, { signal });
-  return data;
+  return normalizeValidation(data);
 }
 
 export async function getSavedFlowValidation(projectId: string): Promise<
   Omit<Generated.SavedFlowValidation, 'result'> & { result: ValidationResult | null }
 > {
   const { data } = await api.get(`/projects/${projectId}/validate`);
-  return data;
+  return data.result == null ? data : { ...data, result: normalizeValidation(data.result) };
 }
 
 export async function compileFlow(projectId: string): Promise<CompileResult> {

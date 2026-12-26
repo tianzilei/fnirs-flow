@@ -34,6 +34,7 @@ from fnirs_flow.application.run_outputs import check_other_results, other_result
 from fnirs_flow.compiler.matching import flows_match
 from fnirs_flow.execution.method_files import saved_methods_file
 from fnirs_flow.exporters.package_policy import EXPORT_PROFILE
+from fnirs_flow.infrastructure.canonical_json import canonical_json_bytes
 from fnirs_flow.infrastructure.filesystem import (
     is_macos_metadata_path,
     is_visible_data_file,
@@ -148,7 +149,7 @@ def reuse_published_run_package(
     except (OSError, ValueError, KeyError, TypeError, AttributeError, zipfile.BadZipFile):
         _check_package_unchanged(path, before)
         return None
-    equivalent = published == expected_content()
+    equivalent = canonical_json_bytes(published) == canonical_json_bytes(expected_content())
     _check_package_unchanged(path, before)
     return receipt if equivalent else None
 
@@ -465,9 +466,12 @@ def _run_identity(
         raise RunExportError("RUN_SNAPSHOT_MISMATCH", "The run and its provenance identify different snapshots.")
     run_ids = _completed_recording_ids(result["runs"])
     summary_ids = _completed_recording_ids(summary["run_results"])
-    if (not run_ids or run_ids != summary_ids or summary.get("failed_runs") or summary.get("failure_ids")
-            or summary.get("skipped_runs")
-            or len(run_ids) != result["total_runs"] or summary.get("successful_runs") != len(run_ids)):
+    counts = [summary.get("total_runs", len(run_ids)), summary.get("successful_runs"),
+              summary.get("failed_runs", 0), summary.get("skipped_runs", 0)]
+    if (not run_ids or run_ids != summary_ids or summary.get("failure_ids")
+            or any(type(count) is not int for count in counts) or counts != [len(run_ids), len(run_ids), 0, 0]
+            or len(run_ids) != result["total_runs"]
+            or any(row["status"] != "completed" for row in (*result["runs"], *summary["run_results"]))):
         raise RunExportError("RUN_RESULTS_INCOMPLETE", "Execution records do not agree on the completed recordings.")
     return snapshot_id, run_ids
 
@@ -605,6 +609,7 @@ def _require_completed_run(attempt: dict[str, Any], run_id: str) -> None:
             or str(attempt.get("submission_scope", "")).startswith("preview:")
             or not isinstance(result, dict) or result.get("attempt_id") != run_id
             or type(total) is not int or total <= 0 or result.get("failed") != 0 or result.get("failure_ids")
+            or type(result.get("failed")) is not int or type(result.get("successful")) is not int
             or result.get("successful") != total):
         raise RunExportError("RUN_RESULTS_INCOMPLETE", "Only fully successful analysis runs have a result package.")
 
@@ -682,7 +687,9 @@ def open_run_export(
             snapshot = next((row for row in snapshots if row.get("snapshot_id") == original_id), None)
             if snapshot is None or not flows_match(snapshot["flow"], _json(root / "compiled/flow.json")):
                 raise RunExportError("RUN_EVIDENCE_INCOMPLETE", "The original compiled Flow and snapshot do not agree.")
-            if external_snapshot is not None and external_snapshot != snapshot:
+            if external_snapshot is not None and (
+                canonical_json_bytes(external_snapshot) != canonical_json_bytes(snapshot)
+            ):
                 raise ValueError("The external archive and project disagree on the original snapshot")
             _json(root / "compiled/plan.json")
             _json(root / "compiled/execution_dag.json")
@@ -716,7 +723,8 @@ def open_run_results(
     result = attempt.get("result")
     if (attempt.get("project_id") != project_id or attempt.get("attempt_id") != run_id
             or attempt.get("status") not in {"completed", "partial"} or not isinstance(result, dict)
-            or result.get("attempt_id") != run_id or not result.get("successful")
+            or result.get("attempt_id") != run_id or type(result.get("successful")) is not int
+            or result["successful"] <= 0
             or str(attempt.get("submission_scope", "")).startswith("preview:")):
         raise RunExportError("RUN_RESULTS_INCOMPLETE", "No saved results are available for this execution.")
     outputs = committed / "outputs"
@@ -733,8 +741,9 @@ def open_run_results(
             if not snapshot_id or anchors != {snapshot_id} or seal.get("confirmation"):
                 raise ValueError("Run and snapshot disagree")
             snapshots = _json(committed / "project.json")["snapshots"]
-            if not any(row.get("snapshot_id") == snapshot_id for row in snapshots):
-                raise ValueError("The execution snapshot is missing")
+            matches = [row for row in snapshots if row.get("snapshot_id") == snapshot_id]
+            if len(matches) != 1 or not flows_match(matches[0]["flow"], _json(root / "compiled/flow.json")):
+                raise ValueError("The execution snapshot is missing or differs from the compiled Flow")
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             raise RunExportError("RUN_EVIDENCE_INCOMPLETE", "The saved execution could not be verified.") from exc
         yield root

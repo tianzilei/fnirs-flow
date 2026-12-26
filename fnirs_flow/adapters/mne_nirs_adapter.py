@@ -42,6 +42,7 @@ from fnirs_flow.adapters.mne_nirs_preprocessing import (
     temporal_derivative_distribution_repair,
     wavelet_motion_correction,
 )
+from fnirs_flow.data.bids_events import onset_sample_index
 from fnirs_flow.domain.artifacts import ArtifactRecord, ArtifactStore, ProvenanceRecord
 from fnirs_flow.flow.operation_parameters import SHORT_CHANNEL_METHODS
 from fnirs_flow.infrastructure.preprocessing_cache import cached_signal
@@ -59,18 +60,20 @@ def _copy_raw_with_data(raw: Any, new_data: np.ndarray) -> Any:
 def _compute_raw_hash(raw: Any) -> str:
     """Compute a content hash of an MNE Raw object."""
     try:
-        ch_names = str(raw.ch_names).encode()
-        n_channels = str(len(raw.ch_names)).encode()
-        n_times = str(len(raw.times)).encode()
+        data = np.ascontiguousarray(raw.get_data(), dtype="<f8")
+        identity = (list(raw.ch_names), data.shape, float(raw.info["sfreq"]),
+                    int(getattr(raw, "first_samp", 0)), list(raw.get_channel_types()))
+        digest = hashlib.sha256(repr(identity).encode("utf-8"))
+        digest.update(data.data)
+        return digest.hexdigest()
+    except (AttributeError, KeyError, ValueError, TypeError):
+        # An unavailable signal must not look like a verified content digest.
+        return ""
 
-        data = raw.get_data()
-        sample = np.concatenate([data[:, :100], data[:, -100:]]) if data.shape[1] > 200 else data
-        data_bytes = sample.tobytes()
 
-        combined = ch_names + n_channels + n_times + data_bytes
-        return hashlib.sha256(combined).hexdigest()[:16]
-    except (AttributeError, ValueError, TypeError):
-        return hashlib.sha256(str(raw.ch_names).encode()).hexdigest()[:16]
+def _check_channel_metrics(raw: Any, *values: Any) -> None:
+    if any(np.shape(metric) != (len(raw.ch_names),) for metric in values):
+        raise ValueError("Expected one QC value per measurement channel.")
 
 
 class MneNirsAdapter:
@@ -288,13 +291,14 @@ class MneNirsAdapter:
         """Compute QC metrics."""
         if not np.isfinite(sci_threshold) or not 0 <= sci_threshold <= 1:
             raise ValueError("sci_threshold must be between 0 and 1")
-        if not 0 <= sd_distance_min <= sd_distance_max:
+        if not 0 <= sd_distance_min <= sd_distance_max < np.inf:
             raise ValueError("sd_distance_min must not exceed sd_distance_max")
         if min_sci_pass_rate is not None and not 0 <= min_sci_pass_rate <= 1:
             raise ValueError("min_sci_pass_rate must be between 0 and 1")
         sci_values = np.asarray(scalp_coupling_index(raw), dtype=float)
         sd_dists = np.asarray(source_detector_distances(raw.info), dtype=float)
         short_chs = short_channels(raw.info)
+        _check_channel_metrics(raw, sci_values, sd_dists, short_chs)
         finite_sci = sci_values[np.isfinite(sci_values)]
         finite_distances = sd_dists[np.isfinite(sd_dists)]
         bad_channel_mask = ~np.isfinite(sci_values) | (sci_values < sci_threshold)
@@ -442,8 +446,21 @@ class MneNirsAdapter:
 
     def apply_cbsi_correction(self, hbo: Any, hbr: Any) -> tuple[Any, Any]:
         """Apply CBSI motion correction to HbO and HbR signals."""
+        pairs = [name.rsplit(" ", 1)[0] for name in hbo.ch_names]
+        if (
+            set(hbo.get_channel_types()) != {"hbo"}
+            or set(hbr.get_channel_types()) != {"hbr"}
+            or len(set(pairs)) != len(pairs)
+            or pairs != [name.rsplit(" ", 1)[0] for name in hbr.ch_names]
+            or hbo.first_samp != hbr.first_samp
+            or hbo.info["sfreq"] != hbr.info["sfreq"]
+            or hbo.info["meas_date"] != hbr.info["meas_date"]
+        ):
+            raise ValueError("CBSI requires matching HbO/HbR optodes and sample clocks.")
         hbo_data = hbo.get_data()
         hbr_data = hbr.get_data()
+        if any(np.any(np.all(x == x[:, :1], axis=1)) for x in (hbo_data, hbr_data)):
+            raise ValueError("CBSI is undefined for a resting chromophore with zero variance.")
         corrected_hbo, corrected_hbr = cbsi_motion_correction(hbo_data, hbr_data)
 
         hbo = _copy_raw_with_data(hbo, corrected_hbo)
@@ -559,7 +576,12 @@ class MneNirsAdapter:
                 range_text = f"{lower} and {upper}" if upper is not None else f"at least {lower}"
                 raise ValueError(f"{name} must be between {range_text}")
 
-        od = optical_density(raw) if od is None else od
+        if od is None:
+            od = optical_density(raw)
+        elif (od.ch_names != raw.ch_names or set(od.get_channel_types()) != {"fnirs_od"}
+              or od.info["sfreq"] != raw.info["sfreq"] or od.first_samp != raw.first_samp
+              or od.n_times != raw.n_times):
+            raise ValueError("Combined QC requires aligned optical density channels and sampling times.")
         od_data = od.get_data()
         sci_values = np.asarray(scalp_coupling_index(od), dtype=float)
         cv_values = compute_coefficient_of_variation(data)
@@ -568,6 +590,7 @@ class MneNirsAdapter:
         snr_values = compute_snr(od_data, fs=raw.info["sfreq"])
         sd_dists = np.asarray(source_detector_distances(raw.info), dtype=float)
         short_chs = short_channels(raw.info)
+        _check_channel_metrics(raw, sci_values, sd_dists, short_chs, cv_values, snr_values)
 
         bad_mask = (
             ~np.isfinite(cv_values) | (cv_values > cv_threshold)
@@ -642,6 +665,7 @@ class MneNirsAdapter:
         if raw.info.get("lowpass", sfreq / 2) < h_freq or raw.info.get("highpass", 0) > l_freq:
             raise ValueError("The recording's prior filter cuts into the SCI cardiac band.")
         values = np.asarray(scalp_coupling_index(raw, l_freq=l_freq, h_freq=h_freq), dtype=float)
+        _check_channel_metrics(raw, values)
         passed = np.isfinite(values) & (values >= threshold)
         parameters = {"l_freq": l_freq, "h_freq": h_freq, "threshold": threshold}
         result = {
@@ -732,7 +756,7 @@ class MneNirsAdapter:
             if not np.isfinite(samples).all() or (samples[:, 1] < 0).any():
                 raise ValueError("Event rows require finite onsets and nonnegative durations.")
             events = [
-                [int(onset * sfreq), max(1, round(duration * sfreq)), 1] for onset, duration in samples
+                [onset_sample_index(onset, sfreq), max(1, round(duration * sfreq)), 1] for onset, duration in samples
             ]
         result = block_averaging(
             raw.get_data(),
@@ -760,8 +784,10 @@ class MneNirsAdapter:
         short_ch_mask = short_channels(raw.info, threshold=short_channel_threshold)
 
         finite = np.isfinite(data).all(axis=1)
+        usable_channels = ~np.isin(raw.ch_names, raw.info.get("bads", []))
+        finite &= usable_channels
         usable = data[short_ch_mask & finite]
-        n_usable = int(np.count_nonzero(np.ptp(usable, axis=1) > 0))
+        n_usable = int(np.count_nonzero(np.any(usable != usable[:, :1], axis=1)))
         n_targets = int(np.count_nonzero(~short_ch_mask & finite))
         applied = bool(n_usable and n_targets)
         if require_short_channels and not applied:
@@ -776,7 +802,10 @@ class MneNirsAdapter:
         )
         if not applied:
             return raw
-        cleaned_data = short_channel_regression(data, short_ch_mask, method=method)
+        cleaned_data = data.copy()
+        cleaned_data[usable_channels] = short_channel_regression(
+            data[usable_channels], short_ch_mask[usable_channels], method=method
+        )
         raw = _copy_raw_with_data(raw, cleaned_data)
         raw._fnirs_flow_short_channel_regression = True
         self._emit_artifact("HaemoglobinData", raw, "short_channel_regression", {"method": method})
@@ -860,7 +889,7 @@ class MneNirsAdapter:
         # Handle both formats: channel_output dict or raw dict
         if "channels" in results:
             channel_list = results["channels"]
-            keys = [k for k in channel_list[0].keys() if k != "channel_idx"] if channel_list else []
+            keys = list(dict.fromkeys(k for ch in channel_list for k in ch if k != "channel_idx"))
             with open(path, "w", newline="", encoding="utf-8") as f:
                 writer = csv.writer(f)
                 writer.writerow(["channel_idx"] + keys)

@@ -13,7 +13,7 @@ _BIDS_LABEL_RE = re.compile(r"^[a-zA-Z0-9_-]+$")
 
 def _sanitize_bids_label(value: str, label_name: str) -> str:
     """Validate and sanitize a BIDS label (subject/session/run) to prevent path traversal."""
-    if not value or not _BIDS_LABEL_RE.match(value):
+    if not value or not _BIDS_LABEL_RE.fullmatch(value):
         raise ValueError(f"Invalid {label_name} '{value}': must match [a-zA-Z0-9_-]+")
     return value
 
@@ -219,8 +219,10 @@ def generate_run_reportlet(
     subject = _sanitize_bids_label(subject, "subject")
     session = _sanitize_bids_label(session, "session")
     run = _sanitize_bids_label(run, "run")
+    task = run_data.get("task")
+    task_part = f"_task-{_sanitize_bids_label(task, 'task')}" if task else ""
     lines = [
-        f"# Run Report: {subject} / {session} / {run}",
+        f"# Run Report: {subject} / {session} / {run}{task_part}",
         "",
         f"**Generated:** {datetime.now(timezone.utc).isoformat()}",
         f"**Status:** {run_data.get('status', 'unknown')}",
@@ -240,7 +242,7 @@ def generate_run_reportlet(
 
     run_dir = outdir / f"sub-{subject}" / f"ses-{session}" / f"run-{run}"
     run_dir.mkdir(parents=True, exist_ok=True)
-    path = run_dir / f"sub-{subject}_ses-{session}_run-{run}_desc-run_report.md"
+    path = run_dir / f"sub-{subject}_ses-{session}{task_part}_run-{run}_desc-run_report.md"
     path.write_text("\n".join(lines), encoding="utf-8")
     return path
 
@@ -262,9 +264,15 @@ def generate_all_reportlets(
     by_subject: dict[str, list[dict[str, Any]]] = {}
     by_session: dict[tuple[str, str], list[dict[str, Any]]] = {}
 
+    seen: set[tuple[str, ...]] = set()
     for run in planned_runs:
         subj = run.get("subject", "")
         sess = run.get("session", "")
+        if subj and sess and run.get("run"):
+            key = tuple(str(label or "").casefold() for label in (subj, sess, run.get("task"), run["run"]))
+            if key in seen:
+                raise ValueError("Duplicate report identity for subject, session, task and run")
+            seen.add(key)
         by_subject.setdefault(subj, []).append(run)
         by_session.setdefault((subj, sess), []).append(run)
 

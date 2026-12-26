@@ -143,7 +143,7 @@ def _inputs(
         files.add(root / ProjectURI(entry["uri"]).path if entry.get("uri") else root / entry["path"])
     result = {}
     for path in sorted(files):
-        if not path.resolve().is_relative_to(root) or not path.is_file():
+        if ".." in path.parts or not path.resolve().is_relative_to(root) or not path.is_file():
             raise TaskConfirmationError("A required input is missing or outside the bound BIDS folder.")
         result[path.relative_to(root).as_posix()] = sha256_file(path)
     return result
@@ -163,7 +163,8 @@ def _read_plan(
         raise TaskConfirmationError("Bind the data and prepare the model before confirming it.")
     preview = prepare_task_preview(store, project_id, choice.record_id)
     root, records = resolve_guided_records(store, project_id, state.dataset_id)
-    assert root is not None
+    if root is None or not records:
+        raise TaskConfirmationError("Relink the guided task inputs before preparing the plan.")
     flow = _read_flow(store, project_id)
     compiled = store.get_output_dir(project_id) / "compiled"
     dag = json.loads((compiled / "execution_dag.json").read_text(encoding="utf-8"))
@@ -174,6 +175,8 @@ def _read_plan(
     threshold = parameters.get("guided_short_channel", {}).get(
         "short_channel_threshold", flow.metadata.checklist[_GUIDE]["short_distance_mm"] / 1000,
     )
+    from fnirs_flow.data.native import native_files
+
     required: set[Path] = set()
     recording_dirs: set[Path] = set()
     summaries = {}
@@ -181,7 +184,7 @@ def _read_plan(
         raw, events = guided_record_inputs(record, root)
         if raw is None or events is None:
             raise TaskConfirmationError(f"Relink the raw recording and events table for {record.run_id}.")
-        required.update((raw, events))
+        required.update((*native_files(raw), events))
         recording_dirs.add(raw.parent)
         counts, short = inspect_mne_task_inputs(
             raw, events, excluded_conditions=exclusions,
@@ -336,7 +339,11 @@ def copy_confirmed_inputs(plan: TaskPlan, root: Path, staging: Path) -> None:
         if not source.is_relative_to(root) or not source.is_file():
             raise TaskConfirmationError("The original data moved before execution.")
         target = staging / relative
+        if (Path(relative).is_absolute() or ".." in Path(relative).parts
+                or not target.resolve().is_relative_to(staging.resolve()) or target.exists()):
+            raise TaskConfirmationError("The approved input has an invalid or repeated staging path.")
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, target)
+        with source.open("rb") as reader, target.open("xb") as writer:
+            shutil.copyfileobj(reader, writer)
         if sha256_file(target) != expected:
             raise TaskConfirmationError("The input changed while preparing the approved run. Confirm again.")

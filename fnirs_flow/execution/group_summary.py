@@ -7,9 +7,8 @@ import json
 from collections import defaultdict
 from collections.abc import Callable
 from pathlib import Path
+from statistics import mean, stdev
 from typing import Any
-
-import numpy as np
 
 from fnirs_flow.data.participant_tables import (
     PARTICIPANT_FILES,
@@ -19,6 +18,7 @@ from fnirs_flow.data.participant_tables import (
     load_participant_table_from_artifacts,
     write_participant_table_artifacts,
 )
+from fnirs_flow.data.tabular import parse_finite_float
 from fnirs_flow.execution.group_model import clear_group_model_outputs, write_group_model_outputs
 from fnirs_flow.execution.models import RunExecutionResult
 
@@ -102,7 +102,7 @@ def generate_group_summary(
                             chromophore=str(roi_dict.get("chromophore", "")),
                             t_stat=roi_dict.get(f"{contrast}_t_statistic"),
                             contrast=contrast,
-                            beta=float(value),
+                            beta=parse_finite_float(value, nonfinite_message="Nonfinite group coefficient"),
                             n_channels=roi_dict.get("n_channels", 0),
                         )
                     )
@@ -116,13 +116,9 @@ def generate_group_summary(
     # Compute group statistics
     summaries = compute_group_statistics(all_roi_results, exclude_subjects=sorted(excluded_subjects))
 
-    # Patch excluded_subjects into summaries (subjects that never produced ROI results
-    # won't appear in compute_group_statistics's intersection logic)
-    for s in summaries:
-        existing = set(s.excluded_subjects)
-        for subj in sorted(excluded_subjects):
-            if subj not in existing:
-                s.excluded_subjects.append(subj)
+    # The inputs to the computation have already been filtered.
+    for summary in summaries:
+        summary.excluded_subjects = sorted(excluded_subjects)
 
     group_dir.mkdir(parents=True, exist_ok=True)
 
@@ -173,7 +169,7 @@ def generate_group_summary(
                 "beta": value,
             }
             for (subject, source, roi, kind, contrast), values in measurements.items()
-            for value in (values if repeated else [float(np.mean(values))])
+            for value in (values if repeated else [mean(values)])
         ]
         write_group_model_outputs(
             analysis_rows,
@@ -193,6 +189,16 @@ def _subject_from_run_id(run_id: str) -> str:
 
 def _contrast_name(key: str) -> str:
     return key.removesuffix("_beta_mean") if key.endswith("_beta_mean") else key.removesuffix("_beta")
+
+
+def _sample_sd(values: list[float]) -> float:
+    # Accumulate exact sums and products before rounding the square root.
+    # Squaring a representable Hb coefficient in its original units can
+    # overflow or erase a small but nonzero sample variance.
+    try:
+        return stdev(values) if len(values) > 1 else 0.0
+    except OverflowError as exc:
+        raise ValueError("Channel uncertainty exceeds the representable range") from exc
 
 
 def _generate_channel_group_summary(
@@ -217,7 +223,7 @@ def _generate_channel_group_summary(
                         "chromophore": str(channel.get("chromophore", "")),
                         "source_atom_id": str(channel.get("source_atom_id", "")),
                         "contrast": _contrast_name(key),
-                        "beta": float(value),
+                        "beta": parse_finite_float(value, nonfinite_message="Nonfinite channel coefficient"),
                     }
                 )
     if not rows:
@@ -232,7 +238,7 @@ def _generate_channel_group_summary(
     for subject_key_tuple, beta_values in per_subject.items():
         source_atom_id_str, channel_str, kind_str, contrast_str, _subject_str = subject_key_tuple
         group_key = (source_atom_id_str, channel_str, kind_str, contrast_str)
-        grouped.setdefault(group_key, []).append(float(np.mean(beta_values)))
+        grouped.setdefault(group_key, []).append(mean(beta_values))
     summaries = [
         {
             "source_atom_id": source_atom_id,
@@ -240,8 +246,8 @@ def _generate_channel_group_summary(
             "chromophore": kind,
             "contrast": contrast,
             "n_subjects": len(values),
-            "mean_beta": float(np.mean(values)),
-            "std_beta": float(np.std(values, ddof=1)) if len(values) > 1 else 0.0,
+            "mean_beta": mean(values),
+            "std_beta": _sample_sd(values),
             "id_column": role_map.id_column if role_map is not None else "",
             "include_column": role_map.include_column if role_map is not None else "",
             "group_column": role_map.group_column if role_map is not None else "",

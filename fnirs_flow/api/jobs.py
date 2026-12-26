@@ -238,7 +238,8 @@ class ExecutionJobManager:
             for path in (self.store.get_committed_output_dir(project_id) / "attempts").glob("*/job.json"):
                 attempt_id = path.parent.name
                 saved = formal.get(attempt_id)
-                if saved is not None and saved.status in _TERMINAL_STATES:
+                # Legacy workspace records may fill an absence, never replace an invalid commit.
+                if attempt_id in committed and (saved is None or saved.status in _TERMINAL_STATES):
                     continue
                 try:
                     job, _ = self._parse_job(project_id, attempt_id, path.read_bytes(), preview=False)
@@ -270,9 +271,14 @@ class ExecutionJobManager:
     ) -> tuple[ExecutionJobRead, TaskPreviewScope | None]:
         payload = load_run_receipt(data)
         job = ExecutionJobRead.model_validate(payload)
-        if job.project_id != project_id or job.attempt_id != attempt_id:
+        if (job.project_id != project_id or job.attempt_id != attempt_id
+                or (job.result is not None and job.result.attempt_id not in ("", attempt_id))):
             raise ValueError("Job identity does not match its storage path.")
         scope = TaskPreviewScope.model_validate(payload.get("preview_scope")) if preview else None
+        if job.status == "completed" and (
+            job.result is None or ExecutionJobManager._result_status(job, job.result, preview=preview) != "completed"
+        ):
+            raise ValueError("Completed job requires successful results for every recording and stage.")
         job.status_url = _status_url(job, preview=preview)
         return job, scope
 
@@ -586,13 +592,32 @@ class ExecutionJobManager:
         job.completed_at = _now()
 
     @staticmethod
-    def _complete(job: ExecutionJobRead, result: ExecuteResult, *, preview: bool) -> None:
-        job.status = "completed"
-        if result.failed or result.failure_ids or result.successful != result.total_runs:
+    def _result_status(job: ExecutionJobRead, result: ExecuteResult, *, preview: bool) -> str:
+        # An early failure can precede creation of an executor attempt ID.
+        if result.attempt_id != job.attempt_id and (result.attempt_id or result.successful):
+            raise ValueError("The executor returned results for a different attempt.")
+        # Older runners can provide totals only. Project and group stages are not recordings.
+        rows = [run for run in result.runs if run.run_id not in {"project", "group"}]
+        if (
+            result.total_runs <= 0 or min(result.successful, result.failed) < 0
+            or result.successful + result.failed > result.total_runs
+            or (result.runs and (
+                len({run.run_id for run in rows}) != len(rows) or len(rows) > result.total_runs
+                or sum(run.status == "completed" for run in rows) != result.successful
+                or sum(run.status == "failed" for run in rows) != result.failed
+            ))
+        ):
+            raise ValueError("Execution totals do not agree with the recording results.")
+        if (result.failed or result.failure_ids or result.successful != result.total_runs
+                or any(run.status != "completed" for run in result.runs)):
             if preview:
-                job.status = "failed"
-            else:
-                job.status = "partial" if result.successful else "failed"
+                return "failed"
+            return "partial" if result.successful else "failed"
+        return "completed"
+
+    @staticmethod
+    def _complete(job: ExecutionJobRead, result: ExecuteResult, *, preview: bool) -> None:
+        job.status = ExecutionJobManager._result_status(job, result, preview=preview)
         job.result = result
         if not preview:
             job.snapshot_id = result.snapshot_id

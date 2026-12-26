@@ -44,6 +44,8 @@ def fit_mixed_model(
     for col in covariates:
         field = names[col]
         data[field] = data[field].astype(float)
+        if not np.isfinite(data[field]).all():
+            raise ValueError("MIXED_RANK: covariates must be finite")
         terms[col] = field
     fixed = list(terms.values())
     for interaction in interactions:
@@ -51,7 +53,11 @@ def fit_mixed_model(
         if len(parts) < 2 or len(set(parts)) != len(parts) or any(p not in terms for p in parts):
             raise ValueError("MIXED_INTERACTION: specify distinct declared fixed predictors joined by ':'")
         fixed.append(":".join(terms[p] for p in parts))
-    scale = float(np.std(y))
+    # Repeated decimals such as 0.1 can have a tiny nonzero computed std.
+    if not np.isfinite(y).all() or np.all(y == y[0]):
+        raise ValueError("MIXED_RESPONSE: need a finite, nonconstant response")
+    peak = float(np.max(np.abs(y)))
+    scale = float(np.std(y / peak)) * peak
     if not np.isfinite(scale) or scale <= 0:
         raise ValueError("MIXED_RESPONSE: need a finite, nonconstant response")
     data["response"] = y / scale
@@ -78,13 +84,19 @@ def fit_mixed_model(
                 "term": label, "estimate": float(value * scale), "se": float(fit.bse_fe[term] * scale),
                 "ci95": (intervals.loc[term] * scale).tolist(), "p_uncorrected": float(fit.pvalues[term]),
             })
-    variances = {group: float(fit.cov_re.iloc[0, 0] * scale**2)}
+    def variance(value: float) -> float:
+        result = float(value) * scale * scale
+        if not np.isfinite(result) or result < 0:
+            raise ValueError("MIXED_UNSTABLE: invalid variance component")
+        return result
+
+    variances = {group: variance(fit.cov_re.iloc[0, 0])}
     if nested:
-        variances[f"{group}:{nested}"] = float(fit.vcomp[0] * scale**2)
+        variances[f"{group}:{nested}"] = variance(fit.vcomp[0])
     if not all(np.isfinite([e["estimate"], e["se"], *e["ci95"], e["p_uncorrected"]]).all() for e in estimates):
         raise ValueError("MIXED_UNSTABLE: non-finite fixed-effect uncertainty")
     return {"method": "MixedLM", "reml": reml, "outcome": outcome, "group": group, "nested": nested,
             "observations": len(data), "groups": int(ids.nunique()), "levels": levels,
             "fixed_effects": estimates, "random_intercept_variances": variances,
-            "residual_variance": float(fit.scale * scale**2),
+            "residual_variance": variance(fit.scale),
             "warnings": sorted({str(w.message) for w in notices})}

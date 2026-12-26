@@ -20,7 +20,14 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from fnirs_flow.adapters.export_parameters import export_parameters
+from fnirs_flow.adapters.export_parameters import (
+    block_range,
+    export_parameters,
+    pathlength_factors,
+    pipeline_number,
+    positive_integer,
+    spline_frame_size,
+)
 
 
 class Homer3ProcessStep(BaseModel):
@@ -145,6 +152,7 @@ def _map_spline_params(flow_params: dict[str, Any]) -> tuple[dict[str, Any], lis
         if key in flow_params and flow_params[key] is not None:
             params[target] = flow_params[key]
             consumed.add(key)
+    params["FrameSize"] = spline_frame_size(params["FrameSize"])
     if flow_params.get("method") == "spline":
         consumed.add("method")
     return params, _unconsumed(flow_params, consumed), []
@@ -185,14 +193,12 @@ def _map_bll_params(flow_params: dict[str, Any]) -> tuple[dict[str, Any], list[s
     warnings: list[str] = []
     if flow_params.get("ppf") is not None:
         ppf = flow_params["ppf"]
-        if isinstance(ppf, (list, tuple)):
-            params["DPF"] = [float(value) for value in ppf]
-        else:
-            params["DPF"] = [float(ppf), float(ppf)]
+        params["DPF"] = pathlength_factors(ppf)
+        if not isinstance(ppf, (list, tuple)):
             warnings.append("LOSSY_PARAMETER_MAPPING: scalar ppf expanded to both DPF wavelengths")
         consumed.add("ppf")
     if "DPF" in flow_params and flow_params["DPF"] is not None:
-        params["DPF"] = flow_params["DPF"]
+        params["DPF"] = pathlength_factors(flow_params["DPF"])
         consumed.add("DPF")
     return params, _unconsumed(flow_params, consumed), warnings
 
@@ -222,20 +228,8 @@ def _map_short_channel_params(flow_params: dict[str, Any]) -> tuple[dict[str, An
 
 def _map_block_avg_params(flow_params: dict[str, Any]) -> tuple[dict[str, Any], list[str], list[str]]:
     """Map block-averaging windows to Homer3's ``tRange``."""
-    params: dict[str, Any] = {"tRange": [-5, 20]}
-    consumed: set[str] = set()
-    baseline = flow_params.get("baseline_window")
-    response = flow_params.get("response_window")
-    if isinstance(baseline, (list, tuple)) and isinstance(response, (list, tuple)):
-        if len(baseline) != 2 or len(response) != 2:
-            raise ValueError(
-                "baseline_window and response_window must contain exactly two values to be exported as Homer3 tRange"
-            )
-        params["tRange"] = [float(baseline[0]), float(response[1])]
-        consumed.update({"baseline_window", "response_window"})
-    if "tRange" in flow_params and flow_params["tRange"] is not None:
-        params["tRange"] = flow_params["tRange"]
-        consumed.add("tRange")
+    params = {"tRange": block_range(flow_params)}
+    consumed = {"tRange", "baseline_window", "response_window"}
     if flow_params.get("baseline_correction") in {"mean", "none"}:
         consumed.add("baseline_correction")
     return params, _unconsumed(flow_params, consumed), []
@@ -343,6 +337,11 @@ def _map_atom_params(
             "refusing to pass fnirs-flow parameter names through to Homer3"
         )
     mapped, unconsumed, mapper_warnings = mapper(flow_params)
+    for name, value in mapped.items():
+        if name in {"DPF", "tRange", "FrameSize"}:
+            # These fields have already been checked by their dedicated mappers.
+            continue
+        mapped[name] = positive_integer(value, name) if name == "Order" else pipeline_number(value)
     defaults = mapping.get("params", {})
     return {**defaults, **mapped}, unconsumed, list(mapper_warnings)
 

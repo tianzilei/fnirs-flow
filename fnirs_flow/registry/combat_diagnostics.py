@@ -35,23 +35,27 @@ class ComBatOutputManifest(BaseModel):
     parameters: dict[str, Any] = Field(default_factory=dict)
 
 
-def _subject_key(run: dict[str, Any], index: int) -> str:
-    subject = str(run.get("subject") or run.get("subject_id") or run.get("participant_id") or "").strip()
-    return subject or f"__missing_subject_{index}"
+def _identifier(value: Any) -> str:
+    if type(value) not in (str, int, float):
+        return ""
+    text = str(value).strip()
+    return "" if text.casefold() in {"nan", "inf", "+inf", "-inf", "none", "unknown", "n/a"} else text
+
+
+def _subject_key(run: dict[str, Any]) -> str:
+    return (
+        _identifier(run.get("subject")) or _identifier(run.get("subject_id"))
+        or _identifier(run.get("participant_id"))
+    )
 
 
 def _site_value(run: dict[str, Any], site_field: str) -> str:
-    value = run.get(site_field)
-    return str(value).strip() if value is not None else ""
+    return _identifier(run.get(site_field))
 
 
 def _covariate_present(run: dict[str, Any], name: str) -> bool:
     value = run.get(name)
-    if value is None:
-        return False
-    if isinstance(value, str):
-        return bool(value.strip())
-    return True
+    return isinstance(value, bool) or bool(_identifier(value))
 
 
 def _harmonization_risk(
@@ -100,23 +104,37 @@ def validate_combat_preflight(
     if biological_covariates is None:
         biological_covariates = []
 
+    if type(min_samples_per_site) is not int or min_samples_per_site < 1:
+        raise ValueError("min_samples_per_site must be a positive integer")
     runs = data_manifest.get("subject_session_runs", [])
     if not isinstance(runs, list):
         runs = []
     run_records = [run for run in runs if isinstance(run, dict)]
 
+    subjects = {_subject_key(run) for run in run_records}
+    total_subjects = len(subjects - {""})
+    if not run_records or len(run_records) != len(runs) or "" in subjects:
+        result.site_summary = {"n_sites": 0, "site_counts": {}, "total_runs": len(runs),
+                               "total_subjects": total_subjects}
+        result.risks.append(RiskItem(
+            risk_id="combat-subjects-missing", severity="fatal", domain="harmonization",
+            message="ComBat requires run records with known subject identifiers.",
+            suggested_action="Provide a valid participant ID on every run.",
+        ))
+        return result
+
     # Check 1: every run must declare a non-empty site. A default "unknown"
     # site would be harmonized as if it were a real site and would satisfy the
     # minimum sample count.
     missing_site_runs = [
-        _subject_key(run, index) for index, run in enumerate(run_records) if not _site_value(run, site_field)
+        _subject_key(run) for run in run_records if not _site_value(run, site_field)
     ]
     if missing_site_runs:
         result.site_summary = {
             "n_sites": 0,
             "site_counts": {},
             "total_runs": len(run_records),
-            "total_subjects": len({_subject_key(run, index) for index, run in enumerate(run_records)}),
+            "total_subjects": total_subjects,
             "missing_site_runs": len(missing_site_runs),
         }
         result.risks.append(
@@ -138,11 +156,10 @@ def validate_combat_preflight(
 
     # Check 2: site distribution counts distinct subjects, not run rows.
     subjects_by_site: dict[str, set[str]] = {}
-    for index, run in enumerate(run_records):
+    for run in run_records:
         site = _site_value(run, site_field)
-        subjects_by_site.setdefault(site, set()).add(_subject_key(run, index))
+        subjects_by_site.setdefault(site, set()).add(_subject_key(run))
     site_counts = {site: len(subjects) for site, subjects in subjects_by_site.items()}
-    total_subjects = len({_subject_key(run, index) for index, run in enumerate(run_records)})
 
     result.site_summary = {
         "n_sites": len(site_counts),
@@ -173,7 +190,7 @@ def validate_combat_preflight(
     missing_covariates: dict[str, list[str]] = {}
     for name in biological_covariates:
         missing = [
-            _subject_key(run, index) for index, run in enumerate(run_records) if not _covariate_present(run, name)
+            _subject_key(run) for run in run_records if not _covariate_present(run, name)
         ]
         if missing:
             missing_covariates[name] = missing

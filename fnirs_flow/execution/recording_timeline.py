@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from math import ceil, isfinite
+from math import ceil, fsum, isfinite, ulp
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +10,7 @@ import numpy as np
 from pydantic import BaseModel
 
 from fnirs_flow.adapters.mne_nirs_io import read_raw_snirf, signal_artifact_type
+from fnirs_flow.analysis.numerics import finite_mean
 from fnirs_flow.execution.preview_timeline import PreviewPoint, sample_trace
 
 _DIRECT_POINTS = 2000
@@ -52,10 +53,26 @@ def _channel_values(raw: Any, channel: int, left: int, right: int, radius: int) 
     segment_end = np.minimum.accumulate(np.where(finite, len(data), index)[::-1])[::-1]
     low = np.maximum(centers - radius, segment_start[centers])
     high = np.minimum(centers + radius + 1, segment_end[centers])
-    sums = np.concatenate(([0.0], np.cumsum(np.where(finite, data, 0.0))))
     valid = finite[centers] & (high > low)
     result = np.full(centers.size, np.nan)
-    np.divide(sums[high] - sums[low], high - low, out=result, where=valid)
+    # Prefix differences are fast but can lose a low-amplitude segment after
+    # a large baseline, even if the two segments are separated by NaNs.
+    with np.errstate(over="ignore", invalid="ignore"):
+        sums = np.concatenate(([0.0], np.cumsum(np.where(finite, data, 0.0), dtype=float)))
+        local = sums[high] - sums[low]
+        np.divide(local, high - low, out=result, where=valid)
+        # Cancellation can occur inside a window even if both prefixes
+        # are zero. Include the largest magnitude accumulated so far.
+        peaks = np.maximum.accumulate(np.where(finite, np.abs(data), 0.0))
+        scale = np.maximum(np.abs(sums[low]), peaks[np.maximum(high - 1, 0)])
+        unstable = ~np.isfinite(local) | (np.abs(local) < scale * 1e-5)
+    for i in np.flatnonzero(valid & unstable):
+        window = data[low[i]:high[i]]
+        try:
+            result[i] = fsum(window) / len(window)
+        except OverflowError:
+            # Scaling all samples down can erase a tiny surviving term.
+            result[i] = finite_mean(window)
     return result
 
 
@@ -113,6 +130,13 @@ def _stream_trace(raw: Any, channel: int, left: int, right: int, radius: int) ->
     return points
 
 
+def _first_sample(seconds: float, frequency: float) -> int:
+    """Ceiling with a two-ULP allowance for exact decimal grid boundaries."""
+    position = seconds * frequency
+    nearest = round(position)
+    return nearest if abs(position - nearest) <= 2 * ulp(position) else ceil(position)
+
+
 def read_recording_timeline(
     path: Path, recording: str, channel: int, start_s: float, end_s: float | None, smoothing_s: float = 0,
 ) -> RecordingTimeline:
@@ -126,11 +150,15 @@ def read_recording_timeline(
     if not isfinite(sfreq) or sfreq <= 0 or raw.n_times < 1:
         raise ValueError("The recording has no usable sampling axis.")
     duration = raw.n_times / sfreq
+    if not isfinite(duration) or (end_s is not None and not isfinite(end_s)):
+        raise ValueError("Select a finite time range.")
+    if not isfinite(smoothing_s) or smoothing_s < 0 or not isfinite(smoothing_s * sfreq):
+        raise ValueError("Choose a finite nonnegative smoothing window.")
     end = duration if end_s is None else min(duration, end_s)
     if not 0 <= start_s < end:
         raise ValueError("Select a time range inside the recording.")
-    left = ceil(start_s * sfreq)
-    right = min(raw.n_times, ceil(end * sfreq))
+    left = _first_sample(start_s, sfreq)
+    right = min(raw.n_times, _first_sample(end, sfreq))
     radius = max(1, int(smoothing_s * sfreq / 2)) if smoothing_s else 0
     if radius > 8192:
         raise ValueError("Choose a shorter smoothing window for this sampling rate.")
@@ -152,5 +180,7 @@ def read_recording_timeline(
 
 def validate_annotation_location(path: Path, channel: int, time_s: float) -> None:
     raw = read_raw_snirf(path, preload=False, verbose="ERROR")
-    if not 0 <= channel < len(raw.ch_names) or not 0 <= time_s < raw.n_times / float(raw.info["sfreq"]):
+    sfreq = float(raw.info["sfreq"])
+    if (not isfinite(sfreq) or sfreq <= 0 or not 0 <= channel < len(raw.ch_names)
+            or not 0 <= time_s < raw.n_times / sfreq):
         raise ValueError("Select a channel and a time inside the recording.")

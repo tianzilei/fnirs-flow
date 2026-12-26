@@ -9,7 +9,7 @@ import numpy as np
 from scipy import sparse
 from scipy.sparse.csgraph import connected_components
 
-from fnirs_flow.execution.scientific_inference import positive_count
+from fnirs_flow.execution.scientific_inference import positive_count, random_seed
 
 
 def checked_adjacency(value: Any, size: int) -> sparse.csr_matrix:
@@ -39,10 +39,14 @@ def cluster_permutation(groups: Any, p: dict[str, Any], *, spatiotemporal: bool)
         or len(a) < 2 or len(b) < 2 or not np.isfinite(a).all() or not np.isfinite(b).all()
     ):
         raise ValueError("Supply finite observation-first groups with matching feature shapes.")
-    if np.any(a.var(axis=0) + b.var(axis=0) == 0):
-        raise ValueError("Cluster inference requires nonzero variance for every tested feature.")
     if 0 in a.shape[1:]:
         raise ValueError("Cluster inference requires at least one feature and time point.")
+    if np.any(np.all(a == a[0], axis=0) & np.all(b == b[0], axis=0)):
+        raise ValueError("Cluster inference requires nonzero variance for every tested feature.")
+    # Use the same power of two for both groups and all permutations of a feature.
+    peak = np.maximum(np.abs(a).max(axis=0), np.abs(b).max(axis=0))
+    shift = -np.frexp(peak)[1]
+    a, b = np.ldexp(a, shift), np.ldexp(b, shift)
     adjacency: sparse.spmatrix = checked_adjacency(p.get("adjacency"), a.shape[1])
     threshold = float(p.get("cluster_threshold", np.nan))
     if not np.isfinite(threshold) or threshold <= 0:
@@ -50,7 +54,7 @@ def cluster_permutation(groups: Any, p: dict[str, Any], *, spatiotemporal: bool)
     if spatiotemporal:
         adjacency = combine_adjacency(adjacency, a.shape[2])
     n = positive_count(p.get("n_permutations", 1000), name="n_permutations", minimum=2)
-    seed = int(p.get("random_state", 0))
+    seed = random_seed(p.get("random_state", 0))
 
     def welch(x: np.ndarray, y: np.ndarray) -> np.ndarray:
         return np.asarray(ttest_ind_no_p(x, y, equal_var=False))
@@ -71,9 +75,9 @@ def cluster_permutation(groups: Any, p: dict[str, Any], *, spatiotemporal: bool)
 
 
 def tfce(data: np.ndarray, p: dict[str, Any]) -> np.ndarray:
-    if data.ndim not in {1, 2} or not data.size or not np.isfinite(data).all():
+    if data.ndim not in {1, 2} or not data.size or not np.isrealobj(data) or not np.isfinite(data).all():
         raise ValueError("TFCE requires a finite statistical map.")
-    flat = data.ravel()
+    flat = data.astype(float, copy=False).ravel()
     if p.get("adjacency") is None:
         if data.ndim == 2 and min(data.shape) > 1:
             raise ValueError("Supply explicit adjacency for a multidimensional TFCE map.")

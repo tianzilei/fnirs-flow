@@ -152,11 +152,11 @@ def load_mri_normalization(path):
 
 def _channel_rows(channels):
     rows = deepcopy(channels)
-    ids = [row["channel_id"] for row in rows]
+    ids = [row.get("channel_id") for row in rows]
     if (
         not rows
-        or len(set(ids)) != len(ids)
         or any(not isinstance(i, (int, np.integer)) or isinstance(i, (bool, np.bool_)) or i < 1 for i in ids)
+        or len(set(ids)) != len(ids)
     ):
         raise ValueError("SPATIAL_CHANNEL_IDS: nonempty unique positive original IDs required")
     for row in rows:
@@ -298,32 +298,38 @@ def load_mni_coordinates(path, *, mapping=None, input_unit=""):
             raise ValueError("MNI_COORDINATES_EMPTY")
         first = text.splitlines()[0]
         if "," in first and any(key in first.split(",") for key in ("channel_id", "label", "optode_id")):
-            rows = list(csv.DictReader(text.splitlines()))
+            reader = csv.DictReader(text.splitlines())
+            fields = reader.fieldnames or []
+            rows = list(reader)
             if not rows:
                 raise ValueError("MNI_COORDINATES_EMPTY")
+            if len(set(fields)) != len(fields) or any(None in row or None in row.values() for row in rows):
+                raise ValueError("MNI_COORDINATE_COLUMNS_REQUIRED: unique columns and complete records required")
+            columns = ("x", "y", "z") if all(a in rows[0] for a in "xyz") else ("mni_x", "mni_y", "mni_z")
+            if any(column not in rows[0] for column in columns):
+                raise ValueError("MNI_COORDINATE_COLUMNS_REQUIRED")
             if "channel_id" in rows[0]:
-                columns = ("x", "y", "z") if all(a in rows[0] for a in "xyz") else ("mni_x", "mni_y", "mni_z")
-                if any(column not in rows[0] for column in columns):
-                    raise ValueError("MNI_COORDINATE_COLUMNS_REQUIRED")
                 document = {
                     "channels": [
                         {"channel_id": int(row["channel_id"]), "xyz_mm": [float(row[a]) for a in columns]}
                         for row in rows
                     ]
                 }
-                for field, key in (("coordinate_stage", "stage"), ("template_id", "template_id")):
-                    values = {row[field] for row in rows if row.get(field)}
-                    if len(values) > 1:
-                        raise ValueError("MNI_IDENTITY_CONFLICT")
-                    if values:
-                        document[key] = next(iter(values))
             else:
-                labels = [row.get("optode_id") or row["label"] for row in rows]
-                if len(set(labels)) != len(labels):
+                labels = [(row.get("optode_id") or row.get("label") or "").strip() for row in rows]
+                if not all(labels) or len(set(labels)) != len(labels):
                     raise ValueError("MNI_OPTODE_DUPLICATE")
                 document = {
-                    "optodes": {label: [float(row[a]) for a in "xyz"] for label, row in zip(labels, rows, strict=True)}
+                    "optodes": {
+                        label: [float(row[a]) for a in columns] for label, row in zip(labels, rows, strict=True)
+                    }
                 }
+            for field, key in (("coordinate_stage", "stage"), ("template_id", "template_id")):
+                values = {row.get(field, "").strip() for row in rows}
+                if len(values) > 1:
+                    raise ValueError("MNI_IDENTITY_CONFLICT")
+                if values != {""}:
+                    document[key] = next(iter(values))
         else:
             points = np.loadtxt(source, delimiter="," if "," in first else None, ndmin=2)
             if mapping is None or len(mapping) != len(points):
@@ -335,10 +341,16 @@ def load_mni_coordinates(path, *, mapping=None, input_unit=""):
         # optode inventory with subject/head/cortex fields. Its channel stage
         # is authoritative; do not reconstruct these channels from optodes.
         document.pop("optodes", None)
+        key = "cortex_mni_mm" if document.get("stage") == "mni_cortex" else "head_mni_mm"
+        _xyz([row.get(key, row.get("xyz_mm")) for row in document["channels"]], "MNI channel locations")
     elif "optodes" in document:
         if not mapping:
             raise ValueError("MNI_OPTODE_MAPPING_REQUIRED")
-        document["channels"] = deepcopy(mapping)
+        _xyz(list(document["optodes"].values()), "MNI optodes")
+        document["channels"] = mapping
+    else:
+        raise ValueError("MNI_COORDINATES_EMPTY")
+    document["channels"] = _channel_rows(document["channels"])
     document["source_sha256"] = file_hash(source)
     return document
 

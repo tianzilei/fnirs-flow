@@ -377,7 +377,8 @@ export const FlowCanvas = forwardRef<FlowCanvasHandle, FlowCanvasProps>(function
   const [connectionError, setConnectionError] = useState('');
   const [canvasNotice, setCanvasNotice] = useState('');
   const [emptyMarkerSpecs, setEmptyMarkerSpecs] = useState<EmptyMarkerSpec[]>([]);
-  const [atomTemplates, setAtomTemplates] = useState<AtomTemplate[]>([]);
+  const [catalog, setCatalog] = useState<AtomTemplate[] | null>(null);
+  const atomTemplates = useMemo(() => catalog ?? [], [catalog]);
   const [emptyRemovalPreview, setEmptyRemovalPreview] = useState<ReturnType<typeof previewEmptyRiskRemoval> | null>(null);
   const closeEmptyRemovalPreview = useCallback(() => setEmptyRemovalPreview(null), []);
   const emptyRemovalDialogRef = useModalDialog(emptyRemovalPreview !== null, closeEmptyRemovalPreview);
@@ -419,7 +420,10 @@ export const FlowCanvas = forwardRef<FlowCanvasHandle, FlowCanvasProps>(function
         if (autoFit.current) reactFlowInstance.fitView(fitOptions);
       });
     });
-    observer.observe(stageRef.current);
+    // React Flow may initialize while its node observer is delivering sizes.
+    // Observe the parent in the next frame, outside that delivery cycle.
+    const stage = stageRef.current;
+    frame = requestAnimationFrame(() => observer.observe(stage));
     return () => {
       observer.disconnect();
       cancelAnimationFrame(frame);
@@ -433,9 +437,11 @@ export const FlowCanvas = forwardRef<FlowCanvasHandle, FlowCanvasProps>(function
   }, []);
 
   useEffect(() => {
+    let current = true;
     listAtomTemplates(true)
-      .then(setAtomTemplates)
-      .catch(() => setAtomTemplates([]));
+      .then((templates) => { if (current) setCatalog(templates); })
+      .catch(() => { if (current) setCanvasNotice('Cannot load Atom defaults. Reload before requesting suggestions.'); });
+    return () => { current = false; };
   }, []);
 
   const flowAtoms = useMemo(
@@ -894,7 +900,7 @@ export const FlowCanvas = forwardRef<FlowCanvasHandle, FlowCanvasProps>(function
             </section>
           )}
           <ParameterPanel
-            aiProjectId={readOnly ? undefined : project?.id}
+            aiProjectId={readOnly || catalog === null ? undefined : project?.id}
             title="Parameters"
             parameters={visibleParameterEntries(selectedNode)
               .filter(([name]) => !isStudyDesign || !['conditions', 'contrasts', 'excluded_event_conditions'].includes(name))

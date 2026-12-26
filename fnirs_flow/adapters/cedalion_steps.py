@@ -139,19 +139,35 @@ def od_to_concentration(
 
         od = recording.get_timeseries(od_key)
         wavelengths = [float(value) for value in od.wavelength.values]
+        if (len(wavelengths) < 2 or len(set(wavelengths)) != len(wavelengths)
+                or not np.isfinite(wavelengths).all() or min(wavelengths) <= 0):
+            raise ValueError("Expected distinct positive wavelengths")
         if isinstance(ppf, Mapping):
-            dpf_values = [float(ppf[wavelength]) for wavelength in wavelengths]
-        elif isinstance(ppf, Sequence) and not isinstance(ppf, (str, bytes)):
-            dpf_values = [float(value) for value in ppf]
-            if len(dpf_values) != len(wavelengths):
+            mapping = {float(key): value for key, value in ppf.items()}
+            if len(mapping) != len(ppf) or set(mapping) != set(wavelengths):
+                raise ValueError("ppf must match the measured wavelengths")
+            factors: list[Any] = [mapping[wavelength] for wavelength in wavelengths]
+        elif isinstance(ppf, (Sequence, np.ndarray)) and not isinstance(ppf, (str, bytes)):
+            factors = list(ppf)
+            if len(factors) != len(wavelengths):
                 raise ValueError(
                     "ppf sequence length must match the number of wavelengths"
                 )
         else:
-            dpf_values = [float(ppf)] * len(wavelengths)
-
+            factors = [ppf] * len(wavelengths)
+        dpf_values = [float(value) for value in factors]
+        if (any(isinstance(v, (bool, np.bool_)) for v in factors)
+                or not np.isfinite(dpf_values).all() or min(dpf_values) <= 0):
+            raise ValueError("ppf values must be finite and positive")
+        distances = cedalion.nirs.cw.channel_distances(od, recording.geo3d).pint.to("mm").pint.dequantify()
+        if not np.isfinite(distances.values).all() or np.any(distances.values <= 0):
+            raise ValueError("Expected finite positive source-detector distances")
+        # Cedalion 26.5.1 treats dpf[0] == 1 as a sentinel for 1 mm on
+        # every channel. The adapter accepts physical pathlength factors.
+        # A common factor cancels through the linear inverse.
+        scale = 2.0 if dpf_values[0] == 1 else 1.0
         dpf = xr.DataArray(
-            dpf_values,
+            [scale * value for value in dpf_values],
             dims=["wavelength"],
             coords={"wavelength": wavelengths},
             name="dpf",
@@ -162,6 +178,8 @@ def od_to_concentration(
             dpf,
             spectrum=spectrum,
         )
+        if scale != 1:
+            concentration = concentration * scale
         concentration.attrs["fnirs_flow_dpf"] = dpf_values
         concentration.attrs["fnirs_flow_spectrum"] = spectrum
         recording.set_timeseries(output_key, concentration, overwrite=True)
@@ -234,6 +252,24 @@ def motion_correction_tddr(recording: Any) -> Any:
         raise RuntimeError(f"Failed to apply TDDR: {e}") from e
 
 
+def _time_summary(axis: Any) -> tuple[int, float, float]:
+    """One unit conversion and rate definition for all Cedalion metadata."""
+    unit = getattr(axis.data, "units", None) or axis.attrs.get("units", "s")
+    times = np.asarray(getattr(axis.data, "magnitude", axis.data), dtype=float)
+    if str(unit) not in {"s", "second", "seconds"}:
+        from cedalion import units
+
+        with np.errstate(over="ignore"):
+            times = (times * units.Unit(unit)).to("s").magnitude
+    if times.ndim != 1 or not np.isfinite(times).all() or np.any(times[1:] <= times[:-1]):
+        raise ValueError("Expected strictly increasing finite sample times")
+    duration = float(times[-1]) - float(times[0]) if len(times) > 1 else 0.0
+    rate = (len(times) - 1) / duration if duration else 0.0
+    if not np.isfinite([duration, rate]).all():
+        raise ValueError("Unrepresentable duration or sampling rate")
+    return len(times), duration, rate
+
+
 def get_recording_info(recording: Any) -> dict[str, Any]:
     """Extract information from a Cedalion Recording.
 
@@ -259,10 +295,8 @@ def get_recording_info(recording: Any) -> dict[str, Any]:
 
     # Extract time information
     if hasattr(timeseries, "time"):
-        times = timeseries.time.values
-        info["n_times"] = len(times)
-        info["duration_s"] = float(times[-1] - times[0]) if len(times) > 1 else 0.0
-        info["sfreq"] = 1.0 / (times[1] - times[0]) if len(times) > 1 else 0.0
+        count, duration, sfreq = _time_summary(timeseries.time)
+        info.update(n_times=count, duration_s=duration, sfreq=sfreq)
 
     # Extract channel information
     if hasattr(timeseries, "channel"):
@@ -329,6 +363,8 @@ def split_long_short_channels(amplitudes: Any, geo3d: Any, threshold_mm: float =
     Returns:
         Tuple of (long_channels, short_channels)
     """
+    if isinstance(threshold_mm, (bool, np.bool_)) or not np.isfinite(threshold_mm) or threshold_mm <= 0:
+        raise ValueError("Separation threshold must be finite and positive in millimetres.")
     try:
         import cedalion.nirs.common
         from cedalion import units
@@ -342,6 +378,36 @@ def split_long_short_channels(amplitudes: Any, geo3d: Any, threshold_mm: float =
         raise ImportError("Cedalion is required. Install with: pip install cedalion") from None
     except Exception as e:
         raise RuntimeError(f"Failed to split channels: {e}") from e
+
+
+def _check_mask_grids(directory: str, masks: dict[str, str]) -> None:
+    """Verify physical alignment before Cedalion combines tissue masks by index."""
+    import nibabel as nib
+
+    reference = None
+    for name in masks.values():
+        image = nib.load(str(Path(directory) / name))
+        if not isinstance(image, (nib.Nifti1Image, nib.Nifti2Image)):
+            raise ValueError(f"Expected a NIfTI segmentation mask: {name}")
+        affine = image.affine
+        if (affine is None or len(image.shape) != 3 or image.header.get_xyzt_units()[0] not in {"mm", "unknown"}
+                or not np.isfinite(affine).all() or np.linalg.matrix_rank(affine[:3, :3]) != 3):
+            raise ValueError(f"Invalid segmentation grid or unsupported length unit in {name}")
+        if reference is None:
+            reference = (image.shape, affine)
+        elif image.shape != reference[0] or not np.allclose(affine, reference[1], rtol=0, atol=1e-5):
+            raise ValueError(f"Segmentation masks must share the same physical grid: {name}")
+
+
+def _mcx_voxel_volume(affine_mm: np.ndarray) -> float:
+    """MCX uses a scalar step. A single number cannot represent shear or unequal axes."""
+    if affine_mm.shape != (4, 4) or not np.isfinite(affine_mm).all():
+        raise ValueError("Expected a finite 4 x 4 voxel transform")
+    axes = affine_mm[:3, :3]
+    singular = np.linalg.svd(axes, compute_uv=False)
+    if singular[-1] <= 0 or not np.allclose(singular, singular[0], rtol=1e-6, atol=0):
+        raise ValueError("MCX requires orthogonal, cubic voxels. Resample the head model first.")
+    return abs(float(np.linalg.det(axes)))
 
 
 def create_head_model(segmentation_dir: str, mask_files: dict[str, str] | None = None,
@@ -359,6 +425,9 @@ def create_head_model(segmentation_dir: str, mask_files: dict[str, str] | None =
     """
     try:
         from cedalion.dot.head_model import TwoSurfaceHeadModel
+        if mask_files is None:
+            mask_files = {key: f"{key}.nii" for key in ("csf", "gm", "scalp", "skull", "wm")}
+        _check_mask_grids(segmentation_dir, mask_files)
         return TwoSurfaceHeadModel.from_segmentation(
             segmentation_dir, mask_files, landmarks_file, **kwargs
         )
@@ -410,6 +479,11 @@ def run_forward_model(head_model: Any, geo3d: Any, measurement_list: Any,
             raise ValueError("Forward method must be MCX or NIRFASTer")
         if type(n_photons) is not int or n_photons <= 0:
             raise ValueError("n_photons must be a positive integer")
+        if measurement_list[["channel", "source", "detector", "wavelength"]].isna().any().any():
+            raise ValueError("Forward measurements must have complete optode identities and wavelengths")
+        wavelengths = measurement_list["wavelength"].to_numpy(dtype=float)
+        if not np.isfinite(wavelengths).all() or (wavelengths <= 0).any():
+            raise ValueError("Expected positive finite forward wavelengths")
         if measurement_list.empty or measurement_list.duplicated(["channel", "wavelength"]).any():
             raise ValueError("Expected a unique measurement per channel and wavelength")
         if measurement_list.groupby("channel")[["source", "detector"]].nunique().gt(1).any().any():
@@ -418,6 +492,13 @@ def run_forward_model(head_model: Any, geo3d: Any, measurement_list: Any,
         if method.upper() == "MCX":
             import sys
 
+            affine = np.asarray(head_model.t_ijk2ras.pint.to("mm").pint.dequantify(), dtype=float)
+            volume = _mcx_voxel_volume(affine)
+            if not np.isclose(fm.unitinmm**3, volume, rtol=1e-6, atol=0):
+                raise ValueError("MCX voxel scale disagrees with the head model transform")
+            for key, expected in (("unitinmm", fm.unitinmm), ("isnormalized", 1), ("outputtype", "fluence")):
+                if key in kwargs and kwargs[key] != expected:
+                    raise ValueError(f"MCX {key} conflicts with the forward model normalization")
             kwargs.setdefault("cuda", sys.platform != "darwin")
             fm.compute_fluence_mcx(fluence_path, nphoton=n_photons, **kwargs)
         else:
@@ -485,14 +566,18 @@ def spoc_decomposition(fnirs_data: Any, target_signal: Any, n_components: int = 
         x, z = _numeric_timeseries(fnirs_data).transpose("channel", "time"), _numeric_timeseries(target_signal)
         if type(n_components) is not int or not 1 <= n_components <= x.sizes["channel"]:
             raise ValueError("Invalid number of SPoC components")
-        if z.dims != ("time",) or z.size * 2 > x.sizes["time"] or not np.isfinite(z).all() or not z.std():
+        if (z.dims != ("time",) or z.size < 2 or z.size * 2 > x.sizes["time"]
+                or not np.isfinite(z).all() or not np.isfinite(x).all() or np.all(z.values == z.values[0])):
             raise ValueError("SPoC requires a varying target and at least two samples per epoch")
-        if not kwargs.pop("return_components", False):
-            return SPoC(n_comp=n_components, **kwargs).fit(x, z)
+        return_components = kwargs.pop("return_components", False)
+        target = np.ldexp(z.values.astype(float), -np.frexp(np.max(np.abs(z.values)))[1])
+        z = z.copy(data=target - target[0])
         # 26.5.1's bounded eigensolver includes one extra eigenpair. Select
         # explicitly from the full solution so n_components == n_channels works.
         model = SPoC(n_comp=None, **kwargs)
         scores = model.fit(x, z)[:n_components]
+        if not return_components:
+            return scores
         weights = model.W.isel(component=slice(n_components))
         components = model.transform(x, get_bandpower=False).isel(component=slice(n_components))
         return {"scores": scores, "spatial_filters": weights, "temporal_components": components,
@@ -524,7 +609,7 @@ def ica_decomposition(fnirs_data: Any, method: str = "EBM", n_components: int | 
         else:
             raise ValueError("ICA method must be EBM or ERBM")
         matrix = _decomposition_matrix(fnirs_data)
-        if n_components is not None and n_components != matrix.shape[0]:
+        if n_components is not None and (type(n_components) is not int or n_components != matrix.shape[0]):
             raise ValueError("Cedalion ICA operates on all input channels; reduce dimensions explicitly first")
         if matrix.shape[0] < 2 or np.linalg.matrix_rank(matrix - matrix.mean(axis=1, keepdims=True)) < len(matrix):
             raise ValueError("ICA requires independent, nonconstant channels")
@@ -561,7 +646,18 @@ def multimodal_decomposition(fnirs_data: Any, auxiliary_data: Any, method: str =
                 from cedalion.sigdecomp.multimodal.arc_ebm import arc_ebm as arc
             else:
                 from cedalion.sigdecomp.multimodal.arc_erbm import arc_erbm as arc
-            return arc(_decomposition_matrix(fnirs_data), _decomposition_matrix(auxiliary_data), **kwargs)
+            matrix = _decomposition_matrix(fnirs_data)
+            spectral = method.upper() == "ARC_ERBM" or kwargs.get("constraint") == "psd"
+            samples = matrix.shape[1] // 2 + 1 if spectral else matrix.shape[1]
+            if hasattr(auxiliary_data, "dims"):
+                reference = _decomposition_matrix(auxiliary_data).T
+            else:
+                reference = _decomposition_matrix(auxiliary_data)
+                if reference.shape[0] != samples and reference.shape[1] == samples:
+                    reference = reference.T
+            if reference.shape[0] != samples or not 1 <= reference.shape[1] <= len(matrix):
+                raise ValueError("ARC requires one reference row per sample or real FFT bin")
+            return arc(matrix.copy(), reference.copy(), **kwargs)
         else:
             raise ValueError("Unknown multimodal method; choose MSPoC, tCCA, ARC_EBM or ARC_ERBM")
         x, y = _numeric_timeseries(fnirs_data), _numeric_timeseries(auxiliary_data)
@@ -584,7 +680,13 @@ def multimodal_decomposition(fnirs_data: Any, auxiliary_data: Any, method: str =
         a, b = decomp.transform(x, y)
         if not np.array_equal(a.time.values, b.time.values) or a.shape != b.shape or a.shape[1] != n_components:
             raise ValueError("Cedalion returned misaligned components")
-        correlations = [np.corrcoef(u, v)[0, 1] for u, v in zip(a.values.T, b.values.T, strict=True)]
+        correlations = []
+        for u, v in zip(a.values.T, b.values.T, strict=True):
+            pair = np.stack([u, v]).astype(float)
+            if not np.isfinite(pair).all() or np.any(np.all(pair == pair[:, :1], axis=1)):
+                raise ValueError("Undefined multimodal correlation")
+            pair = np.ldexp(pair, -np.frexp(np.max(np.abs(pair), axis=1, keepdims=True))[1])
+            correlations.append(float(np.corrcoef(pair - pair[:, :1])[0, 1]))
         if not np.isfinite(correlations).all():
             raise ValueError("Undefined multimodal correlation")
         return {"shared_components": [a, b], "modality_weights": [decomp.Wx, decomp.Wy],
@@ -662,33 +764,48 @@ def generate_synthetic_artifacts(clean_signal: Any, n_artifacts: int = 5,
             raise ValueError("Supported artifact types are baseline_shift and spike")
         timing = kwargs.pop("timing", None)
         if timing is None:
+            if type(n_artifacts) is not int or n_artifacts < 1:
+                raise ValueError("Expected a positive integer number of artifacts")
             timing = random_events_num(clean_signal.time, n_artifacts, artifact_types)
-        if kwargs.get("mode") == "manual":
+        mode = kwargs.pop("mode", "auto")
+        scale = kwargs.pop("scale", 1.0)
+        window = kwargs.pop("window_size", 120)
+        if not np.isfinite(scale):
+            raise ValueError("Artifact scale must be finite")
+        if kwargs:
+            raise TypeError(f"Unexpected artifact parameters: {sorted(kwargs)}")
+        available = list(clean_signal.channel.values)
+        selections = []
+        for _, row in timing.iterrows():
+            onset, duration = float(row["onset"]), float(row["duration"])
+            if (not np.isfinite([onset, duration]).all() or duration <= 0
+                    or onset < float(clean_signal.time[0]) or onset + duration > float(clean_signal.time[-1])):
+                raise ValueError("Invalid or out-of-range artifact timing")
+            selected = row.get("channel")
+            if selected is None:
+                selected = available
+            selected = [selected] if isinstance(selected, str) else list(selected)
+            if not selected or len(set(selected)) != len(selected) or set(selected) - set(available):
+                raise ValueError("Artifact timing names an unknown channel")
+            if row["trial_type"] not in artifact_types:
+                raise ValueError(f"Unknown artifact type {row['trial_type']}")
+            selections.append(selected)
+
+        if mode == "manual":
             # 26.5.1's bulk manual branch builds a dict then calls .sel on it.
-            # Its single-event function implements the documented direct scaling.
-            kwargs.pop("mode")
-            kwargs.pop("window_size", None)
-            scale = kwargs.pop("scale", 1.0)
-            if kwargs:
-                raise TypeError(f"Unexpected artifact parameters: {sorted(kwargs)}")
             result = clean_signal.copy()
-            available = list(result.channel.values)
-            for _, row in timing.iterrows():
-                onset, duration = float(row["onset"]), float(row["duration"])
-                if onset < float(result.time[0]) or onset + duration > float(result.time[-1]):
-                    continue
-                selected = row.get("channel") or available
-                selected = [selected] if isinstance(selected, str) else list(selected)
-                if set(selected) - set(available):
-                    raise ValueError("Artifact timing names an unknown channel")
-                kind = row["trial_type"]
-                if kind not in artifact_types:
-                    raise ValueError(f"Unknown artifact type {kind}")
+            for (_, row), selected in zip(timing.iterrows(), selections, strict=True):
                 result.loc[{"channel": selected}] = add_artifact_direct(
-                    result.sel(channel=selected), (onset, duration), generators[kind], scale=scale,
+                    result.sel(channel=selected), (float(row["onset"]), float(row["duration"])),
+                    generators[row["trial_type"]], scale=scale,
                 )
             return result
-        return add_artifacts(clean_signal, timing, {name: generators[name] for name in artifact_types}, **kwargs)
+        if mode != "auto" or type(window) is not int or not 2 <= window <= clean_signal.sizes["time"]:
+            raise ValueError("Automatic artifact scaling requires a complete window of at least two samples")
+        # Cedalion performs set intersection with each channel list. Passing a
+        # single label as a string would instead intersect individual characters.
+        return add_artifacts(clean_signal, timing.assign(channel=selections),
+                             {name: generators[name] for name in artifact_types}, scale=scale, window_size=window)
     except ImportError:
         raise ImportError("Cedalion is required. Install with: pip install cedalion") from None
     except Exception as e:
@@ -758,6 +875,15 @@ def motion_correction_spline(ts: Any, t_inc_ch: Any, p: float = 0.99) -> Any:
     Returns:
         Motion-corrected time series
     """
+    if isinstance(p, (bool, np.bool_)) or not 0 <= p <= 1:
+        raise ValueError("Spline smoothing must be in [0, 1].")
+    # Cedalion applies the inclusion mask by sample index after selecting labels.
+    if hasattr(ts, "dims"):
+        if (dict(ts.sizes) != dict(t_inc_ch.sizes)
+                or any(not ts[dim].equals(t_inc_ch[dim]) for dim in ("channel", "wavelength", "time"))):
+            raise ValueError("Spline mask must match the channel, wavelength and time coordinates.")
+        if not np.isin(t_inc_ch.values, [0, 1]).all():
+            raise ValueError("Spline mask must be binary.")
     try:
         from cedalion.sigproc.motion import spline
         return spline(ts, t_inc_ch, p)

@@ -13,6 +13,81 @@ from fnirs_flow.analysis.first_level_solvers import (
     fit_first_level,
     prais_winsten,
 )
+from fnirs_flow.analysis.numerics import finite_matmul, lag_one_correlation
+
+
+def test_constant_decimal_lag_has_no_correlation():
+    assert lag_one_correlation(np.array([.1, .1, .1, .2])) is None
+
+
+@pytest.mark.parametrize("field, value", [
+    ("huber_c", np.nan), ("rho_bound", 1), ("irls_beta_tolerance", np.inf),
+    ("ar_max_iterations", 0), ("minimum_effective_weight", -0.5),
+])
+def test_invalid_parameters_do_not_silently_disable_solver_checks(field, value):
+    with pytest.raises(ValueError, match=field):
+        SolverConfig(**{field: value})
+
+
+def test_singleton_inner_dimension_is_not_a_valid_matrix_product():
+    with pytest.raises(ValueError, match="dimensions"):
+        finite_matmul(np.ones((3, 1)), np.arange(5.0))
+
+
+def test_rank_cutoff_is_relative_and_matches_the_actual_solve():
+    t = np.linspace(-1, 1, 60)
+    x = np.c_[t, t + 1e-5 * np.sin(np.arange(len(t)))]
+    for scale in (1e-7, 1, 1e7):
+        with pytest.raises(ValueError, match="rank deficient"):
+            fit_first_level(t**2, scale * x, solver_config=SolverConfig(rank_rcond=1e-3))
+
+
+@pytest.mark.parametrize("solver", ["ols", "ar1", "ar1_irls"])
+def test_exact_linear_fit_keeps_coefficients_but_has_no_inference(solver):
+    t = np.linspace(-1, 1, 60)
+    fit = fit_first_level((2 + t) * 1e-9, np.c_[np.ones_like(t), t], solver_requested=solver)
+    np.testing.assert_allclose(fit["beta"], [2e-9, 1e-9], rtol=1e-13)
+    assert fit["calculation_status"] == "not_estimable"
+    assert np.isnan(fit["statistic"]).all() and np.isnan(fit["p_value"]).all()
+    with pytest.raises(ValueError, match="NOT_ESTIMABLE"):
+        estimate_contrast(fit, np.array([0, 1]))
+
+
+@pytest.mark.parametrize("solver", ["ols", "ar1", "ar1_irls"])
+def test_response_and_design_units_do_not_change_inference(solver):
+    t = np.linspace(-1, 1, 120)
+    x = np.c_[np.ones_like(t), t]
+    y = 2 + t + np.random.default_rng(123).normal(size=len(t))
+    y[9] += 10
+    reference = fit_first_level(y, x, solver_requested=solver)
+    scaled = fit_first_level(y * 1e-17, x * [1, 1e-15], solver_requested=solver)
+    np.testing.assert_allclose(scaled["statistic"], reference["statistic"], rtol=1e-9)
+    np.testing.assert_allclose(scaled["weights"], reference["weights"], rtol=1e-9)
+    np.testing.assert_allclose(scaled["residuals"] / 1e-17, reference["residuals"], atol=1e-10)
+    assert scaled["ar1_rho"] == pytest.approx(reference["ar1_rho"], abs=1e-10)
+
+
+def test_contrast_covariance_is_projected_before_squaring():
+    t = np.linspace(-1, 1, 100)
+    z = np.sin(10 * t)
+    x = np.c_[np.ones_like(t), t, t + 1e-9 * z]
+    y = 1 + 0.7 * t + 0.1 * np.cos(2 * t) + 0.002 * z
+    fit = fit_first_level(y, x)
+    result = estimate_contrast(fit, np.array([0, 1, 1]))
+    # In the well-conditioned basis the sum is the slope on t.
+    reference = sm.OLS(y, np.c_[np.ones_like(t), t, z]).fit()
+    assert result["standard_error"] == pytest.approx(reference.bse[1], rel=2e-6)
+    assert result["statistic"] == pytest.approx(reference.tvalues[1], rel=2e-6)
+    joint = estimate_contrast(fit, np.eye(3)[1:])
+    assert joint["statistic"] == pytest.approx(reference.fvalue, rel=2e-6)
+
+
+def test_wald_tests_preserve_small_nonzero_weights_and_reject_negative_variance():
+    fit = {"beta": [1.0, -1.0], "covariance": [[1.0, 0.0], [0.0, 1.0]], "df": 42}
+    assert estimate_contrast(fit, np.array([1e-12, 0]))["statistic"] == pytest.approx(1)
+    assert estimate_contrast(fit, np.diag([1.0, 1e-12]))["statistic"] == pytest.approx(1)
+    with pytest.raises(ValueError, match="NOT_PSD"):
+        estimate_contrast({**fit, "covariance": [[1, 2], [2, 1]]}, np.eye(2))
 
 
 def test_ols_beta_covariance_and_contrast_are_reconstructable():

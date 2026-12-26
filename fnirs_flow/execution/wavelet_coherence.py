@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 from scipy.signal import convolve2d
 
-from fnirs_flow.execution.scientific_connectivity import frequency_band, varying_signals
+from fnirs_flow.execution.scientific_connectivity import frequency_band, scaled_signals
 
 
 def wavelet_coherence(
@@ -19,7 +19,7 @@ def wavelet_coherence(
     voices_per_octave: int = 12,
     pairs: Any = None,
 ) -> dict[str, Any]:
-    data = varying_signals(observations)
+    data = scaled_signals(observations)
     channels, samples = data.shape
     if samples < 32 or type(voices_per_octave) is not int or not 4 <= voices_per_octave <= 48:
         raise ValueError("WTC requires at least 32 samples and 4–48 scales per octave.")
@@ -79,7 +79,8 @@ def wavelet_coherence(
     used = sorted({index for pair in pairs for index in pair})
     transforms, power = {}, {}
     for index in used:
-        centred = data[index] - data[index].mean()
+        centred = data[index] - data[index, 0]
+        centred -= centred.mean()
         spectrum = np.fft.fft(centred / centred.std(), n=fft_size)
         transforms[index] = np.fft.ifft(kernels * spectrum, axis=1)[:, :samples]
         power[index] = smooth(np.abs(transforms[index]) ** 2).real

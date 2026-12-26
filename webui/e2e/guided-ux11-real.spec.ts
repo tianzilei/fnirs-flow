@@ -1,6 +1,7 @@
 import { writeFile } from 'node:fs/promises';
 import AxeBuilder from '@axe-core/playwright';
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
+import { test } from './support/localApi.ts';
 import { expectVerifiedRunDownload } from './support/runDownload.ts';
 
 const dataRoot = process.env.FNIRS_GUIDED_TEST_DATA;
@@ -9,9 +10,9 @@ const records = ['sub-01', 'sub-02', 'sub-03', 'sub-04', 'sub-05'].map(subject =
 
 test.use({ baseURL: origin });
 
-test('the real catalog builds, saves and compiles all Task GLM connectors', async ({ page }) => {
+test('the real catalog builds, saves and compiles all Task GLM connectors', async ({ page, localApi }) => {
   test.skip(!dataRoot, 'Run against the isolated WebUI backend.');
-  const created = await page.request.post('/api/projects', {
+  const created = await localApi.post('/api/projects', {
     data: { name: 'Task GLM connector round trip', data_root: dataRoot },
   });
   expect(created.ok(), await created.text()).toBeTruthy();
@@ -26,7 +27,7 @@ test('the real catalog builds, saves and compiles all Task GLM connectors', asyn
   await page.reload();
   await expect(page.locator('.react-flow__handle[data-handleid="glm_results"]').first()).toBeVisible();
 
-  const saved = await (await page.request.get(`/api/projects/${id}/flow`)).json();
+  const saved = await (await localApi.get(`/api/projects/${id}/flow`)).json();
   const atoms: Array<{ id: string; template_id: string }> = saved.flow_atoms;
   const byTemplate = (template: string) => atoms.find((atom) => atom.template_id === template)?.id;
   expect(byTemplate('first_level_glm')).toBeTruthy();
@@ -92,7 +93,7 @@ async function choose(page: Page, name: string, value: string) {
   await page.keyboard.press('Enter');
 }
 
-test('UX-11 keyboard-first walkthrough and recovery on the packaged WebUI', async ({ page, browser, browserName }, info) => {
+test('UX-11 keyboard-first walkthrough and recovery on the packaged WebUI', async ({ page, localApi, browser, browserName }, info) => {
   test.skip(!dataRoot, 'Set FNIRS_GUIDED_TEST_DATA to the public BIDS-NIRS tapping example.');
   test.setTimeout(180000);
   const evidence: Record<string, string> = {};
@@ -195,7 +196,7 @@ test('UX-11 keyboard-first walkthrough and recovery on the packaged WebUI', asyn
     await activate(page, guide.getByRole('button', { name: 'Sign & Confirm' }));
     await expect(guide.getByText('Confirmed by Local browser acceptance')).toBeVisible();
     await expect(guide.getByRole('heading', { name: '3. Preview one recording' })).toBeFocused();
-    const approval = await (await page.request.get(`${guidedPath}/confirmation?view=receipt`)).json();
+    const approval = await (await localApi.get(`${guidedPath}/confirmation?view=receipt`)).json();
     expect(approval.status).toBe('current');
     expect(approval.confirmation.plan.formal_record_ids).toEqual(records);
     await screenshot('05-confirmed-plan');
@@ -214,7 +215,7 @@ test('UX-11 keyboard-first walkthrough and recovery on the packaged WebUI', asyn
     await expect.soft(formalButton, 'Formal progress should not drop keyboard focus').toBeFocused({ timeout: 500 });
     expect(await formalAnnouncement.evaluate(element => ({ connected: element.isConnected, text: element.textContent })))
       .toMatchObject({ connected: true, text: expect.stringContaining('5 of 5 recordings completed.') });
-    const [formal] = await (await page.request.get(`/api${project}/attempts`)).json();
+    const [formal] = await (await localApi.get(`/api${project}/attempts`)).json();
     expect(formal.confirmation_id).toBe(approval.confirmation.confirmation_id);
 
     await page.setViewportSize({ width: 1440, height: 960 });
@@ -279,9 +280,9 @@ test('UX-11 keyboard-first walkthrough and recovery on the packaged WebUI', asyn
   }
 });
 
-test('switching checklist scenarios discards a pending preview', async ({ page }) => {
+test('switching checklist scenarios discards a pending preview', async ({ page, localApi }) => {
   test.skip(!dataRoot, 'Run against the isolated WebUI backend.');
-  const project = await page.request.post('/api/projects', { data: { name: 'Scenario isolation' } });
+  const project = await localApi.post('/api/projects', { data: { name: 'Scenario isolation' } });
   expect(project.ok()).toBeTruthy();
   const { id } = await project.json();
   await page.goto('/projects/' + id + '/flow');

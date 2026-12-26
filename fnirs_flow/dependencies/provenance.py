@@ -38,7 +38,7 @@ class ProvenanceTracker:
         """Write dependency plan to JSON."""
         path = self.output_dir / "dependency_plan.json"
         path.write_text(
-            json.dumps(plan.model_dump(), indent=2, default=str),
+            plan.model_dump_json(indent=2),
             encoding="utf-8",
         )
         return path
@@ -62,7 +62,7 @@ class ProvenanceTracker:
 
         path = self.output_dir / "environment_manifest.json"
         path.write_text(
-            json.dumps(manifest.model_dump(), indent=2, default=str),
+            manifest.model_dump_json(indent=2),
             encoding="utf-8",
         )
         return path
@@ -71,7 +71,7 @@ class ProvenanceTracker:
         """Write installation record."""
         path = self.output_dir / "dependency_installation_record.json"
         path.write_text(
-            json.dumps(task.model_dump(), indent=2, default=str),
+            task.model_dump_json(indent=2),
             encoding="utf-8",
         )
         return path

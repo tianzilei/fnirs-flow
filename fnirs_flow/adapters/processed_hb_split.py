@@ -56,7 +56,8 @@ def split_processed_hb(
         hbo = np.asarray(data.hbo, dtype=float).T
         hbr = np.asarray(data.hbr, dtype=float).T
         hbt_source = data.hbt_validation
-        hbt = hbo + hbr if hbt_source is None else np.asarray(hbt_source, dtype=float).T
+        with np.errstate(over="ignore", invalid="ignore"):
+            hbt = hbo + hbr if hbt_source is None else np.asarray(hbt_source, dtype=float).T
         names = [channel.channel for channel in data.channels]
         task_values = data.task_values
         mark_values = data.mark_values
@@ -81,12 +82,21 @@ def split_processed_hb(
         task_values = data.task
         mark_values = data.mark
         count_values = data.count
-        provenance = dict(getattr(data, "provenance", {}) or {})
-        source_path = str(getattr(data, "path", ""))
+        provenance = dict(getattr(data, "provenance", None) or getattr(data, "source_provenance", None) or {})
+        source_path = str(getattr(data, "path", getattr(data, "source_path", "")))
 
     expected_shape = (time_s.size, len(names))
     if time_s.ndim != 1 or any(array.shape != expected_shape for array in (hbo, hbr, hbt)):
         raise ValueError("processed-Hb arrays must be sample x channel and align with timestamps/channel names")
+
+    if not time_s.size or not np.isfinite(time_s).all() or np.any(time_s[1:] <= time_s[:-1]):
+        raise ValueError("Expected finite and strictly increasing sample times")
+    if not all(np.isfinite(array).all() for array in (hbo, hbr, hbt)):
+        raise ValueError("Expected finite Hb concentrations")
+    names = [name.strip() for name in names]
+    if not all(names) or len({name.casefold() for name in names}) != len(names):
+        raise ValueError("Channel names must be nonempty and unique")
+    original_indices = data.channel_indices if isinstance(data, SplitProcessedHb) and data.channel_indices else None
 
     def normalized_labels(values: Any, label: str) -> tuple[str, ...]:
         if values is None:
@@ -105,8 +115,10 @@ def split_processed_hb(
     else:
         indices = []
         for item in channels:
-            if isinstance(item, int):
-                idx = item - 1
+            if isinstance(item, (bool, np.bool_)):
+                raise ValueError("Boolean channel index is ambiguous")
+            if isinstance(item, (int, np.integer)):
+                idx = int(item) - 1
                 if idx < 0 or idx >= len(names):
                     raise ValueError(f"channel number out of range: {item}")
             else:
@@ -123,10 +135,14 @@ def split_processed_hb(
     mask = np.ones(time_s.shape, dtype=bool)
     window = None
     if time_window_s is not None:
-        if len(time_window_s) != 2 or time_window_s[1] < time_window_s[0]:
+        if len(time_window_s) != 2:
             raise ValueError("time_window_s must be (start_s, end_s) with end >= start")
         start, end = float(time_window_s[0]), float(time_window_s[1])
-        mask = (time_s >= start) & (time_s <= end)
+        if not np.isfinite([start, end]).all() or end < start:
+            raise ValueError("time_window_s must contain finite ordered times")
+        # Allow one representable step for e.g. 3 * 0.1 vs literal 0.3.
+        with np.errstate(over="ignore"):
+            mask = (time_s >= np.nextafter(start, -np.inf)) & (time_s <= np.nextafter(end, np.inf))
         if not np.any(mask):
             raise ValueError(f"time window contains no samples: {time_window_s}")
         window = (start, end)
@@ -141,7 +157,7 @@ def split_processed_hb(
         count=tuple(count[i] for i in np.flatnonzero(mask)),
         source_path=source_path,
         source_provenance=provenance,
-        channel_indices=tuple(i + 1 for i in indices),
+        channel_indices=tuple(original_indices[i] if original_indices else i + 1 for i in indices),
         time_window_s=window,
     )
 

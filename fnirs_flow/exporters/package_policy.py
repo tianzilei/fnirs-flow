@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import json
+import unicodedata
 import zipfile
 from dataclasses import asdict, dataclass
-from typing import Any
+from pathlib import PurePosixPath
+from typing import Any, NoReturn
+
+from fnirs_flow.infrastructure.filesystem import is_macos_metadata_path
 
 MAX_PACKAGE_BYTES = 10 * 1024**2
 MAX_UNCOMPRESSED_BYTES = MAX_PACKAGE_BYTES
@@ -43,6 +47,27 @@ class SizePolicy:
                 raise ValueError(f"Declared size policy {name} exceeds the absolute limit of 8 GiB")
 
 
+def is_safe_member_path(name: str) -> bool:
+    """Require a single portable spelling before paths are normalized by pathlib."""
+    if not name or "\\" in name or name.startswith(("/", "~/")):
+        return False
+    if len(name) >= 2 and name[0].isalpha() and name[1] == ":":
+        return False
+    parts = name.removesuffix("/").split("/")
+    return not any(part in {"", ".", ".."} for part in parts) and not is_macos_metadata_path(PurePosixPath(name))
+
+
+def _unique_fields(items: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj = dict(items)
+    if len(obj) != len(items):
+        raise ValueError("duplicate field")
+    return obj
+
+
+def _invalid_constant(value: str) -> NoReturn:
+    raise ValueError(f"invalid JSON number {value}")
+
+
 def read_package_manifest(zf: zipfile.ZipFile) -> dict[str, Any] | None:
     """Read only a bounded manifest before trusting any declared limits."""
     if "manifest.json" not in zf.namelist():
@@ -55,7 +80,7 @@ def read_package_manifest(zf: zipfile.ZipFile) -> dict[str, Any] | None:
     if len(content) > MAX_MANIFEST_BYTES:
         raise ValueError("manifest.json exceeds the 1 MiB size limit")
     try:
-        manifest = json.loads(content)
+        manifest = json.loads(content, object_pairs_hook=_unique_fields, parse_constant=_invalid_constant)
     except (ValueError, UnicodeDecodeError) as exc:
         raise ValueError(f"Invalid manifest.json: {exc}") from exc
     if not isinstance(manifest, dict):
@@ -63,7 +88,9 @@ def read_package_manifest(zf: zipfile.ZipFile) -> dict[str, Any] | None:
     return manifest
 
 
-def validate_archive_size(zf: zipfile.ZipFile, package_size: int, *, allow_large_package: bool = False) -> None:
+def validate_archive_size(
+    zf: zipfile.ZipFile, package_size: int, *, allow_large_package: bool = False,
+) -> dict[str, Any] | None:
     """Enforce absolute bounds before reading the manifest, then its size policy."""
     infos = zf.infolist()
     names = [info.filename for info in infos]
@@ -71,7 +98,8 @@ def validate_archive_size(zf: zipfile.ZipFile, package_size: int, *, allow_large
         raise ValueError("Package exceeds the absolute limit of 8 GiB")
     if len(names) > MAX_PACKAGE_FILES:
         raise ValueError("Package contains too many files")
-    if len(names) != len(set(names)):
+    # Distinct entries must remain distinct on case-insensitive, Unicode-normalizing volumes.
+    if len(names) != len({unicodedata.normalize("NFC", n.removesuffix("/")).casefold() for n in names}):
         raise ValueError("Package contains duplicate paths")
     total = 0
     for info in infos:
@@ -110,6 +138,7 @@ def validate_archive_size(zf: zipfile.ZipFile, package_size: int, *, allow_large
                 f"Package member exceeds the {label}: {info.filename}; "
                 f"max_member_bytes={policy.max_member_bytes} ({policy.max_member_bytes / 1024**2:g} MiB)"
             )
+    return manifest
 
 
 def required_package_files(profile: str) -> list[str]:

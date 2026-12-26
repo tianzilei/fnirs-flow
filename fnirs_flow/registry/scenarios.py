@@ -465,13 +465,16 @@ class ScenarioRegistry:
 
     def detect_scenario(self, config: dict[str, Any]) -> str:
         """Detect scenario type from study configuration."""
-        if config.get("uses_machine_learning"):
+        def enabled(name: str) -> bool:
+            return str(config.get(name, "")).strip().casefold() in {"true", "yes", "1", "on"}
+
+        if enabled("uses_machine_learning"):
             return "machine_learning"
-        if config.get("uses_hyperscanning"):
+        if enabled("uses_hyperscanning"):
             return "hyperscanning"
-        if config.get("is_real_world"):
+        if enabled("is_real_world"):
             return "real_world"
-        if config.get("uses_resting_state"):
+        if enabled("uses_resting_state"):
             return "resting_state"
         return "task"
 

@@ -28,6 +28,10 @@ def register_nfri(geometry, reference_dir):
         raise ValueError("NFRI_REFERENCE_RANK: affine references must span three dimensions")
     if not reference_dir:
         raise ValueError("NFRI_REFERENCE_DATA_REQUIRED")
+    channels = _channel_rows(geometry["channels"])
+    if any(row.get("xyz_mm") is None for row in channels):
+        raise ValueError("NFRI_CHANNEL_POSITION_MISSING")
+    points = _xyz([row["xyz_mm"] for row in channels], "subject channel locations")
     root = resolve_nirsspm_reference_dir(reference_dir)
     matdir = root / "nfri_functions/mat/nfri_mni_estimation"
     refs_path = matdir / "DMNI.mat"
@@ -35,10 +39,6 @@ def register_nfri(geometry, reference_dir):
     head = loadmat(matdir / "HeadSurfEdgeMNI.mat")
     head_edge = np.column_stack([head[f"{axis}allHEM"].ravel() for axis in "xyz"])
     projector = NirsspmSurfaceProjector.from_reference_dir(root)
-    channels = _channel_rows(geometry["channels"])
-    if any(row["xyz_mm"] is None for row in channels):
-        raise ValueError("NFRI_CHANNEL_POSITION_MISSING")
-    points = _xyz([row["xyz_mm"] for row in channels], "subject channel locations")
     optodes = geometry.get("optodes", {})
     if optodes:
         points = np.vstack([points, _xyz(list(optodes.values()), "subject optodes")])

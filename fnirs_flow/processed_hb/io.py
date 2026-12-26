@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from fnirs_flow.data.tabular import exact_count, numeric_cell
 from fnirs_flow.infrastructure.filesystem import sha256_file
 
 
@@ -31,7 +32,7 @@ class ProcessedHbData:
 
 def _as_float(value: str, *, row: int, column: str) -> float:
     try:
-        parsed = float(value)
+        parsed = numeric_cell(value)
     except ValueError as exc:
         raise ProcessedHbParseError(f"row {row}: invalid {column} value {value!r}") from exc
     if not math.isfinite(parsed):
@@ -58,6 +59,10 @@ def read_vendor_processed_hb(
 
     import numpy as np
 
+    from fnirs_flow.data.processed_hb_models import total_hb_error
+
+    if not all(math.isfinite(v) and v >= 0 for v in (total_hb_atol, sampling_jitter_fraction_limit)):
+        raise ProcessedHbParseError("HbT and sampling tolerances must be finite and non-negative")
     source = Path(path).expanduser().resolve()
     if not source.is_file():
         raise FileNotFoundError(source)
@@ -69,6 +74,11 @@ def read_vendor_processed_hb(
         )
 
     metadata: dict[str, str] = {}
+
+    def declare(key: str, token: str) -> None:
+        if metadata.setdefault(key, token) != token:
+            raise ProcessedHbParseError(f"conflicting header values for {key}")
+
     channel_header: list[str] = []
     chromophore_header: list[str] = []
     time_values: list[float] = []
@@ -102,13 +112,13 @@ def read_vendor_processed_hb(
                     tokens = [token.strip() for token in fields if token.strip()]
                     if len(tokens) >= 2:
                         metadata.setdefault(tokens[0], tokens[1])
-                    match = re.search(r"Time Range\s+([-+0-9.]+)\s+([-+0-9.]+)", stripped)
+                    match = re.search(r"\bTime Range\s+(\S+)\s+(\S+)", stripped)
                     if match:
-                        metadata["declared_start_time_s"] = match.group(1)
-                        metadata["declared_end_time_s"] = match.group(2)
-                    points_match = re.search(r"Total Points\s+([0-9]+)", stripped)
+                        declare("declared_start_time_s", match.group(1))
+                        declare("declared_end_time_s", match.group(2))
+                    points_match = re.search(r"\bTotal Points\s+(\S+)", stripped)
                     if points_match:
-                        metadata["declared_total_points"] = points_match.group(1)
+                        declare("declared_total_points", points_match.group(1))
                 line_before_header = line
                 continue
 
@@ -136,6 +146,8 @@ def read_vendor_processed_hb(
 
     signals = np.asarray(signal_rows, dtype=float)
     times = np.asarray(time_values, dtype=float)
+    if not math.isfinite(time_values[-1] - time_values[0]):
+        raise ProcessedHbParseError("timestamp range exceeds numeric limits")
     diffs = np.diff(times)
     if not np.all(diffs > 0):
         duplicate_count = int(np.sum(diffs == 0))
@@ -153,7 +165,9 @@ def read_vendor_processed_hb(
     if normalized_chromophores != expected_chromophores:
         raise ProcessedHbParseError("chromophore columns are not ordered as oxyHb/deoxyHb/totalHb triples")
 
-    if len(channel_header) != signals.shape[1] or any(not value for value in channel_header):
+    if any(channel_header) and (len(channel_header) != signals.shape[1] or not all(channel_header)):
+        raise ProcessedHbParseError("incomplete channel header")
+    if not any(channel_header):
         channel_names = [f"ch-{idx + 1}" for idx in range(n_channels)]
         channel_header_status = "reconstructed"
     else:
@@ -164,7 +178,7 @@ def read_vendor_processed_hb(
                 raise ProcessedHbParseError(f"channel header triple {idx + 1} is inconsistent: {triple}")
             channel_names.append(triple[0])
         channel_header_status = "observed"
-    if len(set(channel_names)) != len(channel_names):
+    if len({name.casefold() for name in channel_names}) != len(channel_names):
         raise ProcessedHbParseError("channel names are not unique")
 
     hbo = signals[:, 0::3]
@@ -176,13 +190,17 @@ def read_vendor_processed_hb(
         raise ProcessedHbParseError(
             f"all-zero chromophore channels are not analysable (HbO={all_zero_hbo}, HbR={all_zero_hbr})"
         )
-    total_errors = np.abs(hbt - (hbo + hbr))
+    total_errors = total_hb_error(hbt, hbo, hbr)
+    if not np.isfinite(total_errors).all():
+        raise ProcessedHbParseError("HbT error exceeds numeric limits")
     total_error_max = float(np.max(total_errors))
     total_error_p99 = float(np.quantile(total_errors, 0.99))
     total_consistent = total_error_max <= total_hb_atol
 
     median_dt = float(np.median(diffs))
     sampling_rate = 1.0 / median_dt
+    if not math.isfinite(sampling_rate):
+        raise ProcessedHbParseError("sampling rate exceeds numeric limits")
     jitter_abs = np.abs(diffs - median_dt)
     jitter_fraction_max = float(np.max(jitter_abs) / median_dt)
     jitter_fraction_p99 = float(np.quantile(jitter_abs, 0.99) / median_dt)
@@ -197,11 +215,11 @@ def read_vendor_processed_hb(
     declared_start = metadata.get("declared_start_time_s", "")
     declared_end = metadata.get("declared_end_time_s", "")
     declared_points_text = metadata.get("declared_total_points", "")
-    declared_points = int(declared_points_text) if declared_points_text else None
+    declared_points = exact_count(declared_points_text, minimum=0) if declared_points_text else None
     declared_points_match = declared_points is None or declared_points == len(time_values)
     end_tolerance = max(0.5 * median_dt, 1e-6)
-    declared_start_match = True if not declared_start else abs(float(declared_start) - float(times[0])) <= end_tolerance
-    declared_end_match = True if not declared_end else abs(float(declared_end) - float(times[-1])) <= end_tolerance
+    declared_start_match = not declared_start or abs(numeric_cell(declared_start) - float(times[0])) <= end_tolerance
+    declared_end_match = not declared_end or abs(numeric_cell(declared_end) - float(times[-1])) <= end_tolerance
     warnings: list[str] = []
     if not total_consistent:
         warnings.append("total_hb_inconsistent")

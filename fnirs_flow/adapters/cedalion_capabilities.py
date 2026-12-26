@@ -50,9 +50,12 @@ def detect_cedalion() -> dict[str, Any]:
         # Check supported operations
         result["supported_operations"] = _detect_supported_operations(limitations)
 
-    except ImportError:
-        limitations.append("Cedalion not installed")
+    except ImportError as exc:
+        result["compatible"] = False
+        message = f"Cedalion dependency unavailable: {exc}" if result["installed"] else "Cedalion not installed"
+        limitations.append(message)
     except Exception as e:
+        result["compatible"] = False
         limitations.append(f"Error detecting Cedalion: {e}")
 
     return result

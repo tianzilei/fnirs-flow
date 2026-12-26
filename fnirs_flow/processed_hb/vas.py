@@ -9,15 +9,17 @@ import platform
 import sys
 from collections.abc import Mapping, Sequence
 from importlib import metadata
+from math import fsum
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 from fnirs_flow.analysis.group_identity import checked_groups
+from fnirs_flow.analysis.numerics import finite_matmul
 from fnirs_flow.infrastructure.filesystem import csv_output
 
-from .ml import _apply_transform, nested_grouped_regression, validate_information_boundary
+from .ml import _apply_transform, _checked_seed, _target_mask, nested_grouped_regression, validate_information_boundary
 
 MODEL_IDS = ("M0-static", "M3", "M0-AR", "M4", "naive_persistence")
 MIN_PERMUTATIONS = 10_000
@@ -27,9 +29,9 @@ MIN_BOOTSTRAPS = 2_000
 def _canonical_json(value: Any) -> str:
     def normalize(item: Any) -> Any:
         if isinstance(item, np.ndarray):
-            return item.tolist()
+            return normalize(item.tolist())
         if isinstance(item, np.generic):
-            return item.item()
+            return normalize(item.item())
         if isinstance(item, Mapping):
             return {str(key): normalize(child) for key, child in item.items()}
         if isinstance(item, (list, tuple)):
@@ -38,7 +40,7 @@ def _canonical_json(value: Any) -> str:
             return None
         return item
 
-    return json.dumps(normalize(value), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return json.dumps(normalize(value), allow_nan=False, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
 def _write_json(path: Path, value: Any) -> Path:
@@ -61,9 +63,12 @@ def write_continuous_vas_derivatives(outdir: str | Path, result: Mapping[str, An
     """Write the complete project VAS audit bundle and its content hashes."""
     comparisons = result.get("comparisons", {})
     resampling_valid = result.get("resampling_standard_met") is True and all(
-        comparison.get("permutation", {}).get("n", 0) >= MIN_PERMUTATIONS
-        and comparison.get("cluster_bootstrap", {}).get("n", 0) >= MIN_BOOTSTRAPS
+        type(count) is int and count >= minimum
         for comparison in comparisons.values()
+        for count, minimum in (
+            (comparison.get("permutation", {}).get("n"), MIN_PERMUTATIONS),
+            (comparison.get("cluster_bootstrap", {}).get("n"), MIN_BOOTSTRAPS),
+        )
     )
     if not comparisons or not resampling_valid:
         raise ValueError("FORMAL_DERIVATIVE_RESAMPLING_STANDARD_NOT_MET")
@@ -146,6 +151,25 @@ def _subject_mae(errors: np.ndarray, subjects: np.ndarray, mask: np.ndarray) -> 
     return float(np.mean(values)) if values else float("nan")
 
 
+def _paired_subject_deltas(
+    errors_a: np.ndarray, errors_b: np.ndarray, subjects: np.ndarray, mask: np.ndarray
+) -> np.ndarray:
+    """Average paired differences first and resample only evaluated subjects."""
+    if errors_a.shape != errors_b.shape or errors_a.shape != mask.shape or len(subjects) != len(mask):
+        raise ValueError("BASELINE_EVALUATION_MASK_MISMATCH")
+    if np.any(mask & ~(np.isfinite(errors_a) & np.isfinite(errors_b))):
+        raise ValueError("Non-finite errors on evaluated rows")
+    deltas = []
+    for subject in np.unique(subjects):
+        selected = (subjects == subject)[:, None] & mask
+        if selected.any():
+            diff = errors_a[selected] - errors_b[selected]
+            deltas.append(fsum(diff) / len(diff))
+    if not deltas:
+        raise ValueError("No paired observations available for evaluation")
+    return np.asarray(deltas)
+
+
 def _permutation_delta(
     errors_a: np.ndarray,
     errors_b: np.ndarray,
@@ -155,18 +179,12 @@ def _permutation_delta(
     n_permutations: int,
     rng: np.random.Generator,
 ) -> dict[str, float | int]:
-    observed = _subject_mae(errors_a, subjects, mask) - _subject_mae(errors_b, subjects, mask)
+    deltas = _paired_subject_deltas(errors_a, errors_b, subjects, mask)
+    observed = fsum(deltas) / len(deltas)
     exceed = 0
-    unique = np.unique(subjects)
     for _ in range(n_permutations):
-        swap = {subject: bool(rng.integers(0, 2)) for subject in unique}
-        pa = errors_a.copy()
-        pb = errors_b.copy()
-        for subject in unique:
-            if swap[subject]:
-                selected = subjects == subject
-                pa[selected], pb[selected] = errors_b[selected], errors_a[selected]
-        permuted = _subject_mae(pa, subjects, mask) - _subject_mae(pb, subjects, mask)
+        signs = 1 - 2 * rng.integers(0, 2, size=len(deltas))
+        permuted = fsum(deltas * signs) / len(deltas)
         exceed += abs(permuted) >= abs(observed)
     return {"observed_delta_mae": observed, "p_value": (exceed + 1) / (n_permutations + 1), "n": n_permutations}
 
@@ -180,17 +198,9 @@ def _cluster_bootstrap(
     n_bootstrap: int,
     rng: np.random.Generator,
 ) -> dict[str, float | int]:
-    unique = np.unique(subjects)
-    deltas = []
-    for _ in range(n_bootstrap):
-        sampled = rng.choice(unique, size=len(unique), replace=True)
-        subject_deltas = []
-        for subject in sampled:
-            selected = (subjects == subject)[:, None] & mask & np.isfinite(errors_a) & np.isfinite(errors_b)
-            if np.any(selected):
-                subject_deltas.append(float(np.mean(errors_a[selected]) - np.mean(errors_b[selected])))
-        if subject_deltas:
-            deltas.append(float(np.mean(subject_deltas)))
+    subject_deltas = _paired_subject_deltas(errors_a, errors_b, subjects, mask)
+    n = len(subject_deltas)
+    deltas = [fsum(rng.choice(subject_deltas, size=n, replace=True)) / n for _ in range(n_bootstrap)]
     return {
         "ci_low": float(np.quantile(deltas, 0.025)),
         "ci_high": float(np.quantile(deltas, 0.975)),
@@ -245,20 +255,27 @@ def run_continuous_vas_models(
     plus mask and recursive chains never restart after interruption.
     """
     windows = list(map(str, window_ids))
+    random_seed = _checked_seed(random_seed)
+    if type(allow_reduced_resampling_for_testing) is not bool:
+        raise ValueError("REDUCED_RESAMPLING_FLAG_INVALID")
+    if (isinstance(vas_min, (bool, np.bool_)) or isinstance(vas_max, (bool, np.bool_))
+            or not np.isfinite([vas_min, vas_max]).all() or vas_min >= vas_max):
+        raise ValueError("VAS_RANGE_INVALID")
     y = np.asarray(vas, dtype=float)
-    mask = np.asarray(target_mask, dtype=bool)
+    mask = _target_mask(target_mask, y.shape)
     static = np.asarray(static_features, dtype=float)
     physiology = np.asarray(physiology_features, dtype=float)
     if y.ndim != 2 or y.shape != mask.shape:
         raise ValueError("VAS_SHAPE_INVALID")
     subjects = checked_groups(subject_ids, len(y)).astype(str)
-    if y.shape[1] != len(windows) or static.ndim != 2 or len(static) != len(y):
+    if len(windows) < 2 or y.shape[1] != len(windows) or static.ndim != 2 or len(static) != len(y):
         raise ValueError("VAS_FEATURE_SHAPE_INVALID")
     if physiology.ndim == 2:
         physiology = np.repeat(physiology[:, None, :], len(windows), axis=1)
     if physiology.ndim != 3 or physiology.shape[:2] != y.shape:
         raise ValueError("PHYSIOLOGY_FEATURE_SHAPE_INVALID")
-    if len(set(windows)) != len(windows) or any(not w or w != w.strip() for w in windows):
+    if (isinstance(window_ids, (str, bytes)) or len(set(windows)) != len(windows)
+            or any(not isinstance(w, str) or not w or w != w.strip() for w in window_ids)):
         raise ValueError("WINDOW_ID_INVALID_OR_DUPLICATE")
     for label, schema, width in (
         ("static", static_feature_schema, static.shape[1]),
@@ -267,7 +284,13 @@ def run_continuous_vas_models(
         if not isinstance(schema, Sequence) or isinstance(schema, (str, bytes)) or len(schema) != width:
             raise ValueError(f"{label}_feature_schema must declare exactly {width} columns in matrix order")
     mask = mask & np.isfinite(y)
-    records = np.asarray(record_ids if record_ids is not None else [f"row-{i}" for i in range(len(y))]).astype(str)
+    if np.any(mask & ((y < vas_min) | (y > vas_max))):
+        raise ValueError("VAS_TARGET_OUTSIDE_RANGE")
+    if not mask[:, 1:].any():
+        raise ValueError("No paired observations available for evaluation")
+    records = checked_groups(
+        record_ids if record_ids is not None else [f"row-{i}" for i in range(len(y))], len(y)
+    ).astype(str)
     if len(records) != len(y) or len(set(records)) != len(records):
         raise ValueError("RECORD_ID_NOT_UNIQUE")
     if outdir is not None and record_ids is None:
@@ -276,7 +299,7 @@ def run_continuous_vas_models(
     validate_information_boundary(physiology_feature_schema, task="m3")
     validate_information_boundary(static_feature_schema, task="m4", prediction_time=0.0)
     validate_information_boundary(physiology_feature_schema, task="m4", prediction_time=0.0)
-    if n_permutations < 1 or n_bootstrap < 1:
+    if any(type(count) is not int or count < 1 for count in (n_permutations, n_bootstrap)):
         raise ValueError("STATISTICAL_RESAMPLE_COUNT_INVALID")
     standard_met = n_permutations >= MIN_PERMUTATIONS and n_bootstrap >= MIN_BOOTSTRAPS
     if not standard_met and not allow_reduced_resampling_for_testing:
@@ -298,7 +321,10 @@ def run_continuous_vas_models(
             raise ValueError("PROJECT_DERIVATIVE_IDENTITY_INVALID: input_sha256")
         if len(commit_hash) not in {40, 64} or any(character not in "0123456789abcdef" for character in commit_hash):
             raise ValueError("PROJECT_DERIVATIVE_IDENTITY_INVALID: git_commit")
-    if minimum_gain_mae is not None and float(minimum_gain_mae) < 0:
+    if minimum_gain_mae is not None and (
+        isinstance(minimum_gain_mae, (bool, np.bool_))
+        or not np.isfinite(float(minimum_gain_mae)) or float(minimum_gain_mae) < 0
+    ):
         raise ValueError("MINIMUM_GAIN_MAE_INVALID")
     if gain_alpha is not None and not 0 < float(gain_alpha) < 1:
         raise ValueError("GAIN_ALPHA_INVALID")
@@ -414,7 +440,7 @@ def run_continuous_vas_models(
                 ]
             )[None, :]
             standardized = _apply_transform(features, transform)
-            predicted = float((np.column_stack([np.ones(1), standardized]) @ beta).item())
+            predicted = float(finite_matmul(np.column_stack([np.ones(1), standardized]), beta).item())
             recursive_prediction[row, target_window] = predicted
             recursive_chain_active[row, target_window] = True
             previous = predicted
@@ -439,6 +465,10 @@ def run_continuous_vas_models(
     }
     metrics = {}
     for model_id, (prediction, target, evaluation_mask, groups, indices) in model_arrays.items():
+        if model_id == "naive_persistence":
+            evaluation_mask = evaluation_mask & np.isfinite(prediction)
+        elif not np.isfinite(prediction[evaluation_mask]).all():
+            raise ValueError(f"Non-finite evaluated prediction for {model_id}")
         clipped = np.clip(prediction, vas_min, vas_max)
         correction = np.isfinite(prediction) & (prediction != clipped)
         errors = np.abs(clipped - target)
@@ -502,6 +532,8 @@ def run_continuous_vas_models(
             m0_ar,
         ),
     ):
+        if enhanced["fold_hash"] != baseline["fold_hash"]:
+            raise ValueError("BASELINE_SUBJECT_FOLD_MISMATCH")
         comparisons[name] = {
             "permutation": _permutation_delta(
                 a, b, groups, evaluation_mask, n_permutations=n_permutations, rng=rng

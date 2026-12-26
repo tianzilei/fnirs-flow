@@ -71,11 +71,15 @@ class FrozenWindow:
     config_sha256: str = ""
 
     def __post_init__(self) -> None:
-        if not self.window_id:
+        if not self.window_id or self.window_id.strip() != self.window_id:
             raise ValueError("window_id is required")
-        if not (math.isfinite(float(self.start_s)) and math.isfinite(float(self.end_s))):
+        if isinstance(self.start_s, bool) or isinstance(self.end_s, bool):
+            raise ValueError("window boundaries must be numeric times")
+        object.__setattr__(self, "start_s", float(self.start_s))
+        object.__setattr__(self, "end_s", float(self.end_s))
+        if not (math.isfinite(self.start_s) and math.isfinite(self.end_s)):
             raise ValueError("window boundaries must be finite")
-        if float(self.end_s) <= float(self.start_s):
+        if self.end_s <= self.start_s:
             raise ValueError("window end_s must be greater than start_s")
         if self.closure != "left":
             raise ValueError("only left-closed [start,end) windows are supported")
@@ -122,11 +126,11 @@ class FrozenWindowSet:
 
     def as_dict(self) -> dict[str, Any]:
         return {
+            **dict(self.metadata),
             "window_set_version": self.window_set_version,
             "config_sha256": self.config_sha256,
             "closure": self.closure,
             "windows": [w.as_dict() for w in self.windows],
-            **dict(self.metadata),
         }
 
 
@@ -155,7 +159,7 @@ def ingest_frozen_window_set(
         metadata = {
             k: v
             for k, v in payload.items()
-            if k not in {"windows", "items", "window_set", "window_set_version", "version", "closure"}
+            if k not in {"windows", "items", "window_set", "window_set_version", "version", "closure", "config_sha256"}
         }
     else:
         rows, version, closure, metadata = payload, "", "left", {}
@@ -163,9 +167,9 @@ def ingest_frozen_window_set(
         raise ValueError("window configuration must contain a non-empty windows sequence")
     windows = tuple(
         FrozenWindow(
-            window_id=str(row["window_id"]),
-            start_s=float(row["start_s"]),
-            end_s=float(row["end_s"]),
+            window_id="" if row["window_id"] is None else str(row["window_id"]),
+            start_s=row["start_s"],
+            end_s=row["end_s"],
             closure=str(row.get("closure", closure)),
             anchor_type=str(row.get("anchor_type", "")),
             anchor_id=str(row.get("anchor_id", "")),
@@ -179,7 +183,11 @@ def ingest_frozen_window_set(
 
 
 def _get_field(data: Any, name: str) -> Any:
-    return data.get(name) if isinstance(data, Mapping) else getattr(data, name)
+    if isinstance(data, Mapping):
+        if name not in data:
+            raise AttributeError(name)
+        return data[name]
+    return getattr(data, name)
 
 
 def _normalized_signal(processed_hb: Any) -> tuple[Any, Any, Any, list[str], dict[str, Any]]:
@@ -190,9 +198,11 @@ def _normalized_signal(processed_hb: Any) -> tuple[Any, Any, Any, list[str], dic
         times = np.asarray(_get_field(processed_hb, "time_s"), dtype=float)
     except AttributeError:
         times = np.asarray(_get_field(processed_hb, "timestamps_s"), dtype=float)
+    if times.ndim != 1 or not times.size or not np.isfinite(times).all() or np.any(times[1:] <= times[:-1]):
+        raise ValueError("processed-Hb timestamps must be a finite, strictly increasing vector")
     hbo = np.asarray(_get_field(processed_hb, "hbo"), dtype=float)
     hbr = np.asarray(_get_field(processed_hb, "hbr"), dtype=float)
-    if hbo.shape != hbr.shape or hbo.ndim != 2:
+    if hbo.shape != hbr.shape or hbo.ndim != 2 or not hbo.size:
         raise ValueError("processed-Hb arrays must be matching two-dimensional arrays")
     # ProcessedHbData stores samples x channels; RegularizedHbRecording stores
     # channels x samples. Infer orientation from timestamp length.  A few
@@ -220,15 +230,67 @@ def _normalized_signal(processed_hb: Any) -> tuple[Any, Any, Any, list[str], dic
     except AttributeError:
         names = list(getattr(source, "channels", ()))
         names = [getattr(c, "channel", str(c)) for c in names]
-    if len(names) != hbo.shape[1]:
+    if not names:
         names = [f"ch-{i + 1}" for i in range(hbo.shape[1])]
-    provenance = getattr(processed_hb, "provenance", None)
+    names = [str(name) if name is not None else "" for name in names]
+    if (len(names) != hbo.shape[1] or len(set(names)) != len(names)
+            or any(not name or name.strip() != name for name in names)):
+        raise ValueError("processed-Hb signals require unique, aligned channel names")
+    provenance = (processed_hb.get("provenance") if isinstance(processed_hb, Mapping)
+                  else getattr(processed_hb, "provenance", None))
     if provenance is None and hasattr(processed_hb, "source"):
         provenance = getattr(processed_hb.source, "provenance", {})
-    return times, hbo, hbr, [str(name) for name in names], dict(provenance) if isinstance(provenance, Mapping) else {}
+    return times, hbo, hbr, names, dict(provenance) if isinstance(provenance, Mapping) else {}
 
 
-def _longest_true_run(mask: Sequence[bool], times: Sequence[float]) -> float:
+def _artifact_samples(values: Any, shape: tuple[int, int]) -> Any:
+    """Use the same sample/channel orientation for QC and feature extraction."""
+    import numpy as np
+
+    if values is None:
+        return np.zeros(shape, dtype=bool)
+    arr = np.asarray(values)
+    if arr.dtype.kind not in "biuf" or not np.all((arr == 0) | (arr == 1)):
+        raise ValueError("artifact mask must contain only Boolean or binary indicators")
+    arr = arr.astype(bool, copy=False)
+    if arr.ndim == 1:
+        if len(arr) != shape[0]:
+            raise ValueError("artifact mask length must match time samples")
+        return np.broadcast_to(arr[:, None], shape)
+    if arr.ndim != 2:
+        raise ValueError("artifact mask must be one- or two-dimensional")
+    if arr.shape == shape:
+        return arr
+    if arr.T.shape == shape:
+        return arr.T
+    raise ValueError("artifact mask shape mismatch")
+
+
+def _channel_metadata(annotations: Any) -> dict[str, Mapping[str, Any]]:
+    if annotations is None:
+        return {}
+    result = {}
+    for row in annotations.values() if isinstance(annotations, Mapping) else annotations:
+        name = row.get("channel_id", row.get("vendor_channel_number"))
+        if name is None or not str(name).strip() or str(name) in result:
+            raise ValueError("Channel annotations require unique channel IDs")
+        result[str(name)] = row
+    return result
+
+
+def _sample_signature(window: FrozenWindow, times: Any, selected: Any) -> str:
+    """Bind QC to the actual retained timestamps and gaps, including array offsets."""
+    import numpy as np
+
+    bounds = np.asarray([window.start_s, window.end_s], dtype="<f8")
+    indexes = np.asarray(np.flatnonzero(selected), dtype="<i8")
+    clock = np.asarray(times[selected], dtype="<f8")
+    return _sha256_bytes(bounds.tobytes() + indexes.tobytes() + clock.tobytes())
+
+
+def _longest_true_run(mask: Sequence[bool], times: Sequence[float], *, end_s: float = math.inf) -> float:
+    import numpy as np
+
     longest = 0.0
     start = None
     for i, bad in enumerate(mask):
@@ -236,9 +298,12 @@ def _longest_true_run(mask: Sequence[bool], times: Sequence[float]) -> float:
             start = i
         if (not bad or i == len(mask) - 1) and start is not None:
             end = i if not bad else i + 1
-            if end - 1 >= start:
-                dt = float(times[1] - times[0]) if len(times) > 1 else 0.0
-                longest = max(longest, float(times[end - 1] - times[start] + dt))
+            if end < len(times):
+                duration = min(times[end], end_s) - times[start]
+            else:
+                dt = float(np.median(np.diff(times))) if len(times) > 1 else 0.0
+                duration = min(end_s - times[start], times[end - 1] - times[start] + dt)
+            longest = max(longest, float(duration))
             start = None
     return longest
 
@@ -263,30 +328,16 @@ def evaluate_processed_hb_window_qc(
         windows = ingest_frozen_window_set(windows) if isinstance(windows, Mapping) else FrozenWindowSet(tuple(windows))
     times, hbo, hbr, names, provenance = _normalized_signal(processed_hb)
     n, channels = len(times), hbo.shape[1]
-    mask = np.zeros((n, channels), dtype=bool)
-    if artifact_mask is not None:
-        arr = np.asarray(artifact_mask, dtype=bool)
-        if arr.ndim == 1:
-            if arr.shape[0] != n:
-                raise ValueError("artifact mask length must match time samples")
-            mask = np.broadcast_to(arr[:, None], (n, channels)).copy()
-        elif arr.ndim == 2:
-            mask = np.broadcast_to(arr, (n, channels)).copy()
-        else:
-            raise ValueError("artifact mask must be one- or two-dimensional")
-    annotation_ids = set()
-    annotation_by_id: dict[str, Mapping[str, Any]] = {}
-    if channel_annotations is not None:
-        rows = channel_annotations.values() if isinstance(channel_annotations, Mapping) else channel_annotations
-        for row in rows:
-            key = str(row.get("channel_id", row.get("vendor_channel_number", "")))
-            annotation_ids.add(key)
-            annotation_by_id[key] = row
+    if not 0 <= min_valid_sample_fraction <= 1 or not 0 <= max_artifact_duration_s < math.inf:
+        raise ValueError("Invalid sample fraction or artifact duration threshold")
+    mask = _artifact_samples(artifact_mask, (n, channels))
+    annotation_by_id = _channel_metadata(channel_annotations)
     results: list[dict[str, Any]] = []
     dt = float(np.median(np.diff(times))) if n > 1 else 0.0
     for window in windows:
         sel = (times >= window.start_s) & (times < window.end_s)
         expected = int(round((window.end_s - window.start_s) / dt)) if dt > 0 else int(sel.sum())
+        expected = max(expected, int(sel.sum()))
         for idx, channel_id in enumerate(names):
             finite = np.isfinite(hbo[:, idx]) & np.isfinite(hbr[:, idx])
             in_window = sel
@@ -295,14 +346,14 @@ def evaluate_processed_hb_window_qc(
             valid_n = int(valid.sum())
             artifact_n = int((mask[:, idx] & in_window).sum())
             frac = valid_n / expected if expected else 0.0
-            longest = _longest_true_run(mask[:, idx] & in_window, times)
+            longest = _longest_true_run(mask[:, idx] & in_window, times, end_s=window.end_s)
             reason = ""
             status = "pass"
-            if (channel_annotations is not None) and str(channel_id) not in annotation_ids:
+            if channel_annotations is not None and str(channel_id) not in annotation_by_id:
                 status, reason = "fail", "CHANNEL_MAPPING_MISSING"
             elif actual == 0:
                 status, reason = "fail", "TIME_WINDOW_OUT_OF_COVERAGE"
-            elif frac < min_valid_sample_fraction:
+            elif not valid_n or frac < min_valid_sample_fraction:
                 status = "fail"
                 reason = "NONFINITE_SIGNAL" if valid_n < actual - artifact_n else "INSUFFICIENT_SAMPLE_FRACTION"
             elif longest > max_artifact_duration_s:
@@ -327,6 +378,7 @@ def evaluate_processed_hb_window_qc(
                     "expected_sample_count": expected,
                     "actual_sample_count": actual,
                     "valid_sample_count": valid_n,
+                    "valid_sample_sha256": _sample_signature(window, times, valid),
                     "valid_sample_fraction": frac,
                     "artifact_sample_count": artifact_n,
                     "longest_artifact_duration_s": longest,
@@ -388,6 +440,61 @@ def aggregate_window_modality_availability(
     return out
 
 
+def _linear_quantile(sorted_x: Any, probability: float) -> float:
+    """Interpolate only the bracketing values, avoiding overflow in their difference."""
+    index = probability * (len(sorted_x) - 1)
+    left = float(sorted_x[math.floor(index)])
+    right = float(sorted_x[math.ceil(index)])
+    weight = index % 1
+    if left <= 0 <= right:
+        return (1 - weight) * left + weight * right
+    return left + (right - left) * weight
+
+
+def _window_features(x: Any, t: Any, valid: Any, names: list[str], ddof: int) -> dict[str, float]:
+    """Use separate binary scales for time and signal before taking products."""
+    import numpy as np
+
+    xp = int(np.frexp(np.max(np.abs(x)))[1])
+    tp = int(np.frexp(np.max(np.abs(t)))[1])
+    signal = np.ldexp(x, -xp)
+    clock = np.ldexp(t, -tp)
+    ordered = np.sort(x) if "median" in names or "iqr" in names else None
+    values = dict.fromkeys(names, float("nan"))
+    try:
+        for name in names:
+            if name == "mean":
+                try:
+                    values[name] = math.fsum(x) / len(x)
+                except OverflowError:
+                    values[name] = math.ldexp(math.fsum(signal) / len(x), xp)
+            elif name == "sd" and len(x) > ddof:
+                values[name] = math.ldexp(float(np.std(signal - signal[0], ddof=ddof)), xp)
+            elif name == "median":
+                values[name] = _linear_quantile(ordered, .5)
+            elif name == "iqr":
+                width = _linear_quantile(ordered, .75) - _linear_quantile(ordered, .25)
+                if not math.isfinite(width):
+                    raise OverflowError
+                values[name] = width
+            elif name == "min":
+                values[name] = float(np.min(x))
+            elif name == "max":
+                values[name] = float(np.max(x))
+            elif name == "linear_slope" and len(x) > 1:
+                offset = clock - clock[0]
+                centered = offset - offset.mean()
+                slope = math.fsum(centered * (signal - signal[0])) / math.fsum(centered * centered)
+                values[name] = math.ldexp(slope, xp - tp)
+            elif name == "auc_abs_signal":
+                adjacent = np.diff(np.flatnonzero(valid)) == 1
+                heights = (np.abs(signal[:-1]) + np.abs(signal[1:])) * .5
+                values[name] = math.ldexp(math.fsum((np.diff(clock) * heights)[adjacent]), xp + tp)
+    except OverflowError as exc:
+        raise ValueError("Window feature exceeds floating point range") from exc
+    return values
+
+
 def extract_processed_hb_channel_window_features(
     processed_hb: Any,
     qc_rows: Iterable[Mapping[str, Any]],
@@ -414,86 +521,49 @@ def extract_processed_hb_channel_window_features(
         if row_signal and signal_id and row_signal != signal_id:
             raise ValueError("Channel QC input_sha256 does not match the signal")
         signal_id = signal_id or row_signal
+        if row.get("artifact_mask_sha256") and row["artifact_mask_sha256"] != artifact_mask_sha256:
+            raise ValueError("Channel QC artifact_mask_sha256 does not match the feature mask")
         if record is not None and key[:-2] != record:
             raise ValueError("Feature extraction requires QC rows for a single record")
         record = key[:-2]
         if key[-2:] in qc_map:
             raise ValueError(f"Duplicate channel QC row for {key}")
         qc_map[key[-2:]] = row
-    if sd_ddof not in (0, 1):
+    if isinstance(sd_ddof, bool) or sd_ddof not in (0, 1):
         raise ValueError("sd_ddof must be 0 or 1")
-    mask: np.ndarray = np.zeros((len(times), len(names)), dtype=bool)
-    if artifact_mask is not None:
-        arr = np.asarray(artifact_mask, dtype=bool)
-        if arr.ndim == 1:
-            mask = np.broadcast_to(arr[:, None], mask.shape).copy()
-        elif arr.ndim == 2:
-            mask = (
-                arr
-                if arr.shape == mask.shape
-                else arr.T
-                if arr.T.shape == mask.shape
-                else (_ for _ in ()).throw(ValueError("artifact mask shape mismatch"))
-            )
-        else:
-            raise ValueError("artifact mask must be one- or two-dimensional")
+    mask = _artifact_samples(artifact_mask, (len(times), len(names)))
     feats = list(feature_names or PROCESSED_HB_FEATURE_NAMES)
     unknown = sorted(set(feats) - set(PROCESSED_HB_FEATURE_NAMES))
+    if len(feats) != len(set(feats)):
+        raise ValueError("duplicate processed-Hb feature names")
     if unknown:
         raise ValueError(f"unsupported processed-Hb feature names: {unknown}")
     rows: list[dict[str, Any]] = []
     # Annotation metadata are carried through to the long feature table when
     # available; this keeps channel-level identity intact before any ROI-level
     # aggregation is performed by downstream consumers.
-    annotation_by_id: dict[str, Mapping[str, Any]] = {}
     annotations = (
         channel_annotations if channel_annotations is not None else getattr(processed_hb, "channel_annotations", None)
     )
-    if annotations is not None:
-        source = annotations.values() if isinstance(annotations, Mapping) else annotations
-        annotation_by_id = {str(a.get("channel_id", a.get("vendor_channel_number", ""))): a for a in source}
+    annotation_by_id = _channel_metadata(annotations)
     for window in windows:
         sel = (times >= window.start_s) & (times < window.end_s)
         for idx, channel_id in enumerate(names):
             qc = qc_map.get((window.window_id, str(channel_id)), {})
             status, reason = qc.get("qc_status", "fail"), qc.get("qc_reason_code", "MISSING_QC")
+            valid_sel = sel & ~mask[:, idx] & np.isfinite(hbo[:, idx]) & np.isfinite(hbr[:, idx])
+            signature = qc.get("valid_sample_sha256")
+            if signature and signature != _sample_signature(window, times, valid_sel):
+                raise ValueError("Feature samples do not match channel QC")
+            if "valid_sample_count" in qc and float(qc["valid_sample_count"]) != int(valid_sel.sum()):
+                raise ValueError("Feature samples do not match channel QC")
             for chrom, signal in (("hbo", hbo[:, idx]), ("hbr", hbr[:, idx])):
-                valid_sel = sel & ~mask[:, idx] & np.isfinite(signal)
                 x = signal[valid_sel]
                 t = times[valid_sel]
                 ok = status == "pass" and len(x) > 0
                 values: dict[str, float] = {f: float("nan") for f in feats}
                 if ok:
-                    for f in feats:
-                        if f == "mean":
-                            values[f] = float(np.mean(x))
-                        elif f == "sd":
-                            values[f] = float(np.std(x, ddof=sd_ddof)) if len(x) > sd_ddof else float("nan")
-                        elif f == "median":
-                            values[f] = float(np.median(x))
-                        elif f == "iqr":
-                            values[f] = float(
-                                np.quantile(x, 0.75, method="linear") - np.quantile(x, 0.25, method="linear")
-                            )
-                        elif f == "min":
-                            values[f] = float(np.min(x))
-                        elif f == "max":
-                            values[f] = float(np.max(x))
-                        elif f == "linear_slope":
-                            values[f] = float(np.polyfit(t, x, 1)[0]) if len(x) > 1 and np.ptp(t) > 0 else float("nan")
-                        elif f == "auc_abs_signal":
-                            values[f] = (
-                                float(
-                                    np.sum(
-                                        np.diff(t)
-                                        * (np.diff(np.flatnonzero(valid_sel)) == 1)
-                                        * (np.abs(x[:-1]) + np.abs(x[1:]))
-                                        * 0.5
-                                    )
-                                )
-                                if len(x) > 1
-                                else 0.0
-                            )
+                    values = _window_features(x, t, valid_sel, feats, sd_ddof)
                 for feature_name, value in values.items():
                     ann = annotation_by_id.get(str(channel_id), {})
                     rows.append(

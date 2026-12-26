@@ -598,12 +598,19 @@ def _configure_short_channel(flow: FlowGraph, choice: GuidedTaskChoice) -> None:
                 target=edge.target, target_handle=edge.target_handle,
             ),
         ])
-    elif choice.short_channel == "omit":
+    else:
         incoming = edges.get("e-guided-short")
         outgoing = edges.get("e-guided-short-glm")
         linked = {edge.id for edge in flow.edges if GUIDED_SHORT_CHANNEL_ID in (edge.source, edge.target)}
-        if not incoming or not outgoing or linked != {incoming.id, outgoing.id}:
+        if (
+            not incoming or not outgoing or linked != {incoming.id, outgoing.id}
+            or incoming.source != "beer_lambert_law" or incoming.target != GUIDED_SHORT_CHANNEL_ID
+            or outgoing.source != GUIDED_SHORT_CHANNEL_ID or outgoing.target != "first_level_glm"
+            or incoming.target_handle != "haemoglobin" or outgoing.source_handle != "haemoglobin_clean"
+        ):
             raise ValueError("Short-channel regression has custom connections. Edit them in the expert Flow.")
+        if choice.short_channel == "apply":
+            return
         flow.flow_atoms = [atom for atom in flow.flow_atoms if atom.id != GUIDED_SHORT_CHANNEL_ID]
         flow.edges = [edge for edge in flow.edges if edge.id not in linked]
         flow.edges.append(FlowEdge(

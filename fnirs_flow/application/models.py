@@ -55,7 +55,7 @@ class FlowUpdate(BaseModel):
     def validate_flow_size(cls, v: dict[str, Any]) -> dict[str, Any]:
         import json
 
-        size = len(json.dumps(v).encode())
+        size = len(json.dumps(v, allow_nan=False).encode())
         if size > 1_000_000:  # 1MB limit for flow dict
             raise ValueError(f"Flow dict too large ({size} bytes, max 1MB)")
         return v
@@ -302,9 +302,9 @@ class ExecuteResult(BaseModel):
     approved_at: str | None = None
     archived_by: str | None = None
     archived_at: str | None = None
-    total_runs: int
-    successful: int
-    failed: int
+    total_runs: int = Field(strict=True)
+    successful: int = Field(strict=True)
+    failed: int = Field(strict=True)
     runs: list[RunSummary] = Field(default_factory=list)
     failure_ids: list[str] = Field(default_factory=list)
 
@@ -360,9 +360,9 @@ class ExecutionRecordingReceipt(BaseModel):
 
 
 class ExecutionResultReceipt(BaseModel):
-    total_runs: int
-    successful: int
-    failed: int
+    total_runs: int = Field(strict=True)
+    successful: int = Field(strict=True)
+    failed: int = Field(strict=True)
     failure_ids: list[str]
     runs: list[ExecutionRecordingReceipt]
 

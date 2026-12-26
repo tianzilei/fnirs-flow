@@ -6,7 +6,7 @@ from importlib.resources import files
 from pathlib import Path
 
 from fnirs_flow.data.processed_hb_models import DataManifest, ProcessedHbRun
-from fnirs_flow.data.tabular import read_delimited_rows
+from fnirs_flow.data.tabular import inclusion_flag, read_delimited_rows
 from fnirs_flow.infrastructure.filesystem import sha256_file
 from fnirs_flow.infrastructure.uri import ProjectURI, resolve_external_data_uri
 
@@ -20,12 +20,14 @@ def _resolve(uri_or_path: str, root: str | Path | None) -> Path:
             return local
         raise FileNotFoundError(uri_or_path)
     p = Path(uri_or_path)
-    if p.is_file():
+    if p.is_absolute() and p.is_file():
         return p
     if root:
         candidate = Path(root) / uri_or_path
         if candidate.is_file():
             return candidate
+    elif p.is_file():
+        return p
     raise FileNotFoundError(uri_or_path)
 
 
@@ -106,7 +108,12 @@ def discover_frozen_processed_hb(
             window_uri, window_sha = _window_reference(signal, signal_provenance_csv, runtime_root)
         source = signal.get("fnirs_signal_path") or signal.get("fnirs_signal_uri", "")
         runtime = ""
-        sha = signal.get("input_sha256", "")
+        supplied = {token.strip().lower() for token in (
+            signal.get("input_sha256", ""), signal.get("sha256", ""), pop.get("fnirs_signal_sha256", "")
+        ) if token.strip()}
+        if len(supplied) > 1:
+            raise ValueError(f"Conflicting signal digests for {record_id}")
+        sha = next(iter(supplied), "")
         try:
             local = _resolve(source, runtime_root)
             runtime = str(local)
@@ -114,7 +121,11 @@ def discover_frozen_processed_hb(
                 sha = sha256_file(local)
         except FileNotFoundError:
             pass
-        included = str(pop.get("analysis_included", pop.get("include", "true"))).casefold() in {"1", "true", "yes", "y"}
+        mask_uri = pop.get("artifact_mask_uri") or signal.get("artifact_mask_uri", "")
+        mask_sha = (pop.get("artifact_mask_sha256") or signal.get("artifact_mask_sha256", "")).strip().lower()
+        if mask_uri and not mask_sha and Path(mask_uri).is_absolute() and Path(mask_uri).is_file():
+            mask_sha = sha256_file(Path(mask_uri))
+        included = inclusion_flag(pop.get("analysis_included", pop.get("include", "true")))
         runs.append(
             ProcessedHbRun(
                 linked_record_id=pop.get("linked_record_id", signal.get("linked_record_id", "")),
@@ -125,18 +136,16 @@ def discover_frozen_processed_hb(
                 signal_uri=source,
                 window_set_uri=window_uri,
                 window_set_sha256=window_sha,
-                artifact_mask_uri=pop.get("artifact_mask_uri", signal.get("artifact_mask_uri", "")),
-                artifact_mask_sha256=pop.get(
-                    "artifact_mask_sha256", signal.get("artifact_mask_sha256", "")
-                ),
+                artifact_mask_uri=mask_uri,
+                artifact_mask_sha256=mask_sha,
                 runtime_signal_path=runtime,
                 input_sha256=sha,
                 declared_channel_count=(
                     int(signal["channel_count"]) if signal.get("channel_count", "").strip() else None
                 ),
                 sync_grade=pop.get("sync_grade", ""),
-                event_primary_eligible=pop.get("event_primary_eligible", "").casefold() in {"1", "true", "yes"},
-                lag_primary_eligible=pop.get("lag_primary_eligible", "").casefold() in {"1", "true", "yes"},
+                event_primary_eligible=inclusion_flag(pop.get("event_primary_eligible", "")),
+                lag_primary_eligible=inclusion_flag(pop.get("lag_primary_eligible", "")),
                 observed_coverage=pop.get("observed_coverage"),
                 analysis_included=included,
                 frozen_exclusion_reason=pop.get("frozen_exclusion_reason") or None,

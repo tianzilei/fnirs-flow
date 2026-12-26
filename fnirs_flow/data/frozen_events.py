@@ -6,7 +6,7 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
-from fnirs_flow.data.tabular import read_delimited_rows
+from fnirs_flow.data.tabular import inclusion_flag, numeric_cell, read_delimited_rows
 
 
 @dataclass(frozen=True)
@@ -39,6 +39,12 @@ def ingest_frozen_events(
     coverage: tuple[float, float] | None = None,
     coverage_tolerance_s: float = 0.0,
 ) -> FrozenEventSet:
+    if not math.isfinite(coverage_tolerance_s) or coverage_tolerance_s < 0:
+        raise ValueError("Invalid coverage tolerance")
+    if coverage is not None and (
+        not all(math.isfinite(t) for t in coverage) or coverage[1] < coverage[0]
+    ):
+        raise ValueError("Invalid event coverage bounds")
     rows = read_delimited_rows(path, delimiter="\t", require_header=False)
     required = {"fnirs_record_id", "onset", "duration", "trial_type", "window_id"}
     if rows and not required.issubset(rows[0]):
@@ -47,19 +53,21 @@ def ingest_frozen_events(
     events: list[FrozenEvent] = []
     audit: list[dict[str, str]] = []
     for source_row, row in enumerate(rows, 2):
-        if row.get("fnirs_record_id", "") != record_id:
+        if row.get("fnirs_record_id", "").strip() != record_id:
             continue
         wid = row.get("window_id", "").strip()
         try:
-            onset, duration = float(row["onset"]), float(row["duration"])
+            onset, duration = numeric_cell(row["onset"]), numeric_cell(row["duration"])
         except (KeyError, ValueError) as exc:
             raise ValueError(f"invalid event timing for {wid}") from exc
-        uncertainty = float(row["sync_uncertainty_s"]) if row.get("sync_uncertainty_s") else None
+        uncertainty = numeric_cell(row["sync_uncertainty_s"]) if row.get("sync_uncertainty_s") else None
         if not math.isfinite(onset) or not math.isfinite(duration) or (
             uncertainty is not None and not math.isfinite(uncertainty)
         ):
             raise ValueError(f"non-finite event timing for {wid}")
-        eligible = row.get("event_eligible", "true").casefold() in {"1", "true", "yes", "y"}
+        if not math.isfinite(onset + duration) or (uncertainty is not None and uncertainty < 0):
+            raise ValueError(f"invalid event timing or uncertainty for {wid}")
+        eligible = inclusion_flag(row.get("event_eligible", "true"))
         duplicate_ref = row.get("duplicate_of_window", "").strip()
         reason = ""
         if not wid or wid in seen:

@@ -86,6 +86,7 @@ PUBLIC_DOC_FILES = [
     "docs/specs/research_atoms.md",
     "docs/specs/native_recordings_and_hb.md",
     "docs/specs/nimare_roi.md",
+    "docs/specs/numerical_reproducibility.md",
     "docs/specs/package_profile_spec.md",
     "docs/specs/mvp_task_glm_acceptance_checklist.md",
     "docs/specs/vendor_processed_hb_analysis.md",
@@ -159,13 +160,8 @@ PRIVATE_PUBLIC_REL_PATHS = (
     "tests/test_evidence_inventory.py",
     "tests/test_v130_readiness.py",
     # Audit-specific tests import private scope inventories at collection time.
-    "tests/test_atom_agi_adaptation.py",
     "tests/test_atom_agi_inventory.py",
-    "tests/test_atom_agi_nirs_spm_references.py",
-    "tests/test_atom_agi_remaining.py",
     "tests/test_atom_agi_scored_templates.py",
-    "tests/test_atom_agi_spm_inference.py",
-    "tests/test_atom_agi_unblocked.py",
     "fnirs_flow/registry/methodatom_lib/qa_report.md",
     # The development repository tests its hosted CI workflow. The public
     # repository owns and preserves its own .github policy instead.
@@ -183,7 +179,6 @@ PRIVATE_PUBLIC_REL_PATHS = (
     "tests/integration/test_mne_reference_equivalence.py",
     "tests/integration/test_process_reference_equivalence.py",
     "tests/integration/test_real_data_smoke.py",
-    "tests/integration/test_hb_stimulus_benchmark.py",
     "tests/integration/test_kernel_reference_equivalence.py",
     "tests/integration/test_roi_reference_equivalence.py",
     "webui/e2e/" + "ds" + "007738-real.spec.ts",

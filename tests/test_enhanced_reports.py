@@ -113,6 +113,25 @@ class TestReproducibility:
         assert "platform" in env
         assert "timestamp" in env
 
+    def test_export_preserves_versions_around_bad_package_metadata(self, monkeypatch, tmp_path):
+        from importlib import metadata
+        from types import SimpleNamespace
+
+        sidecar = tmp_path / "._binary.dist-info"
+        sidecar.write_bytes(b"\x00\x05\x16\x07\xff")
+        records = [
+            SimpleNamespace(metadata={"Name": "First", "Version": "1"}),
+            metadata.PathDistribution(sidecar),
+            SimpleNamespace(metadata={"Name": "incomplete"}),
+            SimpleNamespace(metadata={"Name": "first", "Version": "0"}),
+            SimpleNamespace(metadata={"Name": "Last", "Version": "2"}),
+        ]
+        monkeypatch.setattr(metadata, "distributions", lambda: iter(records))
+        env = generate_reproducibility_manifest({}, outdir=tmp_path)["environment"]
+        assert env["packages"] == {"first": "1", "last": "2"}
+        assert env["skipped_package_metadata"] == 2
+        assert (tmp_path / "requirements.txt").read_text() == "first==1\nlast==2"
+
     def test_create_config_snapshot(self):
         flow = {"flow_id": "test", "nodes": []}
         snapshot = create_config_snapshot(flow)

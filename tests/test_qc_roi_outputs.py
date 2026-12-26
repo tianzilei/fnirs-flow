@@ -221,6 +221,14 @@ class TestOutputExport:
         assert summaries[0].n_subjects == 3
         assert abs(summaries[0].mean_beta - 0.4) < 0.01
 
+    def test_identical_decimal_betas_have_zero_variance(self):
+        results = [ROIResult(subject=f"s{i}", roi="r1", beta=0.1) for i in range(3)]
+        results.extend(ROIResult(subject="s0", run=str(i), roi="r1", beta=0.1) for i in [2, 3])
+        summary = compute_group_statistics(results)[0]
+        assert summary.mean_beta == 0.1
+        assert summary.std_beta == 0.0
+        assert summary.p_value == 1.0
+
     def test_compute_group_with_exclusion(self):
         results = [
             ROIResult(subject="s1", roi="r1", beta=0.5),

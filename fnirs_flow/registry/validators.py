@@ -243,7 +243,7 @@ def _validate_ml_scenario(
     for atom in flow.flow_atoms:
         if not is_ml_model_atom(atom):
             continue
-        split = str(atom.config.get("split_strategy", ""))
+        split = str(atom.config.get("split_strategy", "")).strip().casefold()
         if split in prohibited_expanded:
             risks.append(
                 RiskItem(

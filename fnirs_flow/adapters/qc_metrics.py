@@ -42,7 +42,7 @@ class ChannelQCReport(BaseModel):
             self.overall_status = "pass"
 
 
-class QCThresholds(BaseModel):
+class QCThresholds(BaseModel, allow_inf_nan=False):
     """QC thresholds from presets."""
 
     sci_min: float = Field(default=0.8, ge=0.0, le=1.0)
@@ -57,6 +57,19 @@ class QCThresholds(BaseModel):
         if self.sd_distance_min > self.sd_distance_max:
             raise ValueError("sd_distance_min must not exceed sd_distance_max")
         return self
+
+
+def _qc_signals(raw: Any) -> Any:
+    import numpy as np
+
+    data = np.asarray(raw.get_data(), dtype=float)
+    if data.ndim != 2 or data.shape[0] != len(raw.ch_names) or len(set(raw.ch_names)) != len(raw.ch_names):
+        raise ValueError("QC requires one unique name per signal row")
+    if not data.shape[1]:
+        return data
+    # CV, first-difference SNR and relative saturation do not depend on units.
+    powers = np.frexp(np.max(np.abs(data), axis=1, keepdims=True))[1]
+    return np.ldexp(data, -powers)
 
 
 class QCMetricsCalculator:
@@ -102,7 +115,7 @@ class QCMetricsCalculator:
         """
         import numpy as np
 
-        data = raw.get_data()
+        data = _qc_signals(raw)
         ch_names = raw.ch_names
 
         result = {}
@@ -134,7 +147,7 @@ class QCMetricsCalculator:
         """
         import numpy as np
 
-        data = raw.get_data()
+        data = _qc_signals(raw)
         ch_names = raw.ch_names
 
         result = {}
@@ -166,7 +179,9 @@ class QCMetricsCalculator:
         """
         import numpy as np
 
-        data = raw.get_data()
+        if not 0 <= threshold <= 1:
+            raise ValueError("Relative saturation threshold must be in [0, 1]")
+        data = _qc_signals(raw)
         ch_names = raw.ch_names
 
         result = {}
@@ -308,7 +323,7 @@ class QCMetricsCalculator:
                 status=status,
                 rationale=f"Saturation threshold: {thresholds.saturation_max}",
             )
-        elif name == "sd_distance":
+        else:  # sd_distance is the last member of metric_metadata.
             if thresholds.sd_distance_min <= value <= thresholds.sd_distance_max:
                 status = "pass"
             else:
@@ -321,7 +336,6 @@ class QCMetricsCalculator:
                 status=status,
                 rationale=(f"SD distance range: {thresholds.sd_distance_min}-{thresholds.sd_distance_max}m"),
             )
-        raise AssertionError(f"Unhandled QC metric: {name}")
 
     def compute_full_report(
         self,

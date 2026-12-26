@@ -15,9 +15,11 @@ from fnirs_flow.data.processed_hb_models import (
     ProcessedHbChannel,
     ProcessedHbRecording,
     VendorHeader,
+    total_hb_error,
 )
+from fnirs_flow.data.tabular import exact_count, numeric_cell
 
-PARSER_VERSION = "1.1.0"
+PARSER_VERSION = "1.1.2"
 _CHANNEL_RE = re.compile(r"(?i)^ch(?:annel)?[ _-]?(\d+)(?:\([^)]*\))?[ _-]*(oxyhb|deoxyhb|totalhb)$")
 
 
@@ -28,10 +30,10 @@ class ProcessedHbParseError(ValueError):
 def _decode(raw: bytes, encoding: str | None) -> tuple[str, str, int, int]:
     candidates = [encoding] if encoding else ["utf-8-sig", "utf-8", "cp932", "gb18030"]
     for candidate in candidates:
-        if not candidate:
-            continue
         try:
             text = raw.decode(candidate)
+        except LookupError as exc:
+            raise ProcessedHbParseError(f"unknown text encoding: {candidate}") from exc
         except UnicodeDecodeError:
             continue
         return text, candidate, text.count("\ufffd"), 1 if raw.startswith(b"\xef\xbb\xbf") else 0
@@ -54,6 +56,7 @@ def parse_vendor_processed_hb(
     lines = text.splitlines()
     sections: dict[str, dict[str, str]] = {}
     current: dict[str, str] | None = None
+    declarations: list[tuple[str, str]] = []
     header_names: list[str] = []
     data_start: int | None = None
     header_candidates: list[tuple[int, list[str]]] = []
@@ -65,6 +68,11 @@ def parse_vendor_processed_hb(
     pending_condition_kind = ""
     pending_condition_count = 0
     for idx, line in enumerate(lines):
+        candidate = [part.strip() for part in re.split(r"[\t,]", line.strip())]
+        if any(_norm(part) == "time(sec)" for part in candidate):
+            header_candidates.append((idx, candidate))
+        if header_candidates:
+            continue
         stripped = line.strip().strip("\ufeff")
         if stripped.startswith("[") and stripped.endswith("]"):
             name = stripped[1:-1].strip()
@@ -73,13 +81,18 @@ def parse_vendor_processed_hb(
             pending_condition_kind = ""
             pending_condition_count = 0
             continue
+        if current is None and ("=" in stripped or "\t" in stripped):
+            current = sections.setdefault("Preamble", {})
         if current is not None and stripped and data_start is None:
             if "=" in stripped:
                 key, val = stripped.split("=", 1)
-                current[key.strip()] = val.strip()
             elif "\t" in stripped:
                 key, val = stripped.split("\t", 1)
+            else:
+                key, val = "", ""
+            if key.strip():
                 current[key.strip()] = val.strip()
+                declarations.append((_norm(key), val.strip()))
         if data_start is None and stripped:
             if "gain(" in stripped.casefold():
                 condition_kind_hint = "gain"
@@ -88,11 +101,13 @@ def parse_vendor_processed_hb(
                 pending_condition_kind = "gain" if condition_kind_hint == "gain" else "voltage"
                 pending_condition_count = len(labels)
                 condition_kind_hint = ""
-            elif pending_condition_kind and re.fullmatch(r"[-+0-9.eE]+(?:\s*,\s*[-+0-9.eE]+){2,}", stripped):
+            elif pending_condition_kind and re.fullmatch(r"[-+0-9.eE]+(?:\s*,\s*[-+0-9.eE]+)+", stripped):
                 try:
-                    parsed_condition_values = [float(item.strip()) for item in stripped.split(",")]
+                    parsed_condition_values = [numeric_cell(item.strip()) for item in stripped.split(",")]
                 except ValueError as exc:
                     raise ProcessedHbParseError("invalid numeric Shimadzu condition row") from exc
+                if not np.isfinite(parsed_condition_values).all():
+                    raise ProcessedHbParseError("non-finite Shimadzu condition row")
                 if len(parsed_condition_values) != pending_condition_count:
                     raise ProcessedHbParseError(
                         f"Shimadzu {pending_condition_kind} count does not match its R-channel labels"
@@ -103,9 +118,7 @@ def parse_vendor_processed_hb(
                 condition_values[pending_condition_kind] = parsed_condition_values
                 pending_condition_kind = ""
                 pending_condition_count = 0
-        candidate = [part.strip() for part in re.split(r"[\t,]", line.strip())]
-        if sum(_norm(part) == "time(sec)" for part in candidate) == 1:
-            header_candidates.append((idx, candidate))
+
     if len(header_candidates) != 1:
         raise ProcessedHbParseError("TIME_HEADER_AMBIGUOUS: unique Time(sec) header row not found")
     header_index, header_names = header_candidates[0]
@@ -114,6 +127,9 @@ def parse_vendor_processed_hb(
     time_indices = [i for i, v in enumerate(canonical) if v == "time(sec)"]
     if len(time_indices) != 1:
         raise ProcessedHbParseError("Time(sec) must occur exactly once")
+    for label in ("task", "mark", "count"):
+        if canonical.count(label) > 1:
+            raise ProcessedHbParseError(f"duplicate metadata field: {label}")
     fields: dict[tuple[int, str], int] = {}
     for i, name in enumerate(header_names):
         header_match = _CHANNEL_RE.match(name.strip())
@@ -135,11 +151,17 @@ def parse_vendor_processed_hb(
                 aligned_chrom = {"oxyhb": "hbo", "deoxyhb": "hbr", "totalhb": "hbt"}.get(_norm(chrom_name))
                 channel_match = re.search(r"(?:ch(?:annel)?)[ _-]*(\d+)", channel_labels[i], flags=re.IGNORECASE)
                 if aligned_chrom and channel_match:
-                    fields[(int(channel_match.group(1)), aligned_chrom)] = i
+                    field_key = (int(channel_match.group(1)), aligned_chrom)
+                    if field_key in fields:
+                        raise ProcessedHbParseError(f"duplicate channel field: {field_key}")
+                    fields[field_key] = i
+    if any(name in {"oxyhb", "deoxyhb", "totalhb"} and i not in fields.values()
+           for i, name in enumerate(canonical)):
+        raise ProcessedHbParseError("unmapped chromophore column in channel header")
     channels_numbers = sorted({n for n, _ in fields})
     if not channels_numbers:
         raise ProcessedHbParseError("no Hb channel triplets found")
-    if channels_numbers != list(range(1, channels_numbers[-1] + 1)):
+    if channels_numbers[0] != 1 or channels_numbers[-1] != len(channels_numbers):
         raise ProcessedHbParseError("channel numbers must start at 1 and be contiguous")
     missing = [(n, c) for n in channels_numbers for c in ("hbo", "hbr") if (n, c) not in fields]
     if missing:
@@ -163,12 +185,16 @@ def parse_vendor_processed_hb(
     try:
         for row_idx, row in enumerate(rows):
             for col_idx in numeric_indices:
-                numeric_values[row_idx, col_idx] = float(row[col_idx])
+                numeric_values[row_idx, col_idx] = numeric_cell(row[col_idx])
     except ValueError as exc:
         raise ProcessedHbParseError(f"non-numeric timestamp/Hb value: {exc}") from exc
     timestamps = numeric_values[:, time_indices[0]]
     if not np.isfinite(timestamps).all():
         raise ProcessedHbParseError("timestamps contain non-finite values")
+    if len(timestamps) < 2:
+        raise ProcessedHbParseError("at least two timestamps are required to establish a sampling rate")
+    if not np.isfinite(float(timestamps[-1]) - float(timestamps[0])):
+        raise ProcessedHbParseError("timestamp range exceeds numeric limits")
     dt = np.diff(timestamps)
     duplicate_fraction = float(np.mean(dt == 0)) if dt.size else 0.0
     if dt.size and np.any(dt <= 0):
@@ -185,25 +211,33 @@ def parse_vendor_processed_hb(
     warnings: list[str] = []
     if replacements or bom:
         warnings.append("ENCODING_REPAIRED" if replacements else "UTF8_BOM")
-    declared_points = None
-    for section in sections.values():
-        for key, value in section.items():
-            if _norm(key) in {"points", "data points", "number of points"}:
-                try:
-                    declared_points = int(float(value))
-                except ValueError:
-                    pass
+    # Inspect every original declaration. The display metadata dictionary
+    # alone loses repeated keys and cannot detect contradictory aliases.
+    def declared_count(keys: set[str], label: str, minimum: int) -> int | None:
+        try:
+            counts = {exact_count(v, minimum=minimum) for k, v in declarations if k in keys}
+        except ValueError as exc:
+            raise ProcessedHbParseError(f"invalid declared {label} count") from exc
+        if len(counts) > 1:
+            raise ProcessedHbParseError(f"conflicting declared {label} counts")
+        return next(iter(counts), None)
+
+    declared_points = declared_count({"points", "data points", "number of points"}, "point", 0)
     if declared_points is not None and declared_points != len(rows):
         warnings.append("HEADER_POINT_COUNT_MISMATCH")
-    declared_end_time = None
-    for section in sections.values():
-        for key, value in section.items():
-            if _norm(key) in {"end time", "end time(sec)", "last time(sec)", "duration(sec)"}:
-                try:
-                    declared_end_time = float(value)
-                except ValueError:
-                    pass
-    if declared_end_time is not None and not np.isclose(declared_end_time, timestamps[-1], rtol=0, atol=1e-9):
+    timing: dict[str, float] = {}
+    for name, value in declarations:
+        if name in {"end time", "end time(sec)", "last time(sec)", "duration(sec)"}:
+            try:
+                seconds = numeric_cell(value)
+            except ValueError:
+                seconds = float("nan")
+            quantity = "duration" if name == "duration(sec)" else "end"
+            if quantity in timing and timing[quantity] != seconds:
+                raise ProcessedHbParseError(f"conflicting declared {quantity} times")
+            timing[quantity] = seconds
+    observed = {"end": timestamps[-1], "duration": timestamps[-1] - timestamps[0]}
+    if any(not np.isclose(seconds, observed[k], rtol=0, atol=1e-9) for k, seconds in timing.items()):
         warnings.append("HEADER_END_TIME_MISMATCH")
     hbo = np.vstack([numeric_values[:, fields[(number, "hbo")]] for number in channels_numbers])
     hbr = np.vstack([numeric_values[:, fields[(number, "hbr")]] for number in channels_numbers])
@@ -213,20 +247,17 @@ def parse_vendor_processed_hb(
         else None
     )
     channels = tuple(ProcessedHbChannel(f"ch{n:03d}", n, header_names[fields[(n, "hbo")]]) for n in channels_numbers)
-    if np.any(np.all(np.isclose(hbo, 0.0), axis=1)) or np.any(np.all(np.isclose(hbr, 0.0), axis=1)):
+    # The vendor's concentration unit is not known at parse time. An absolute
+    # tolerance would classify small but varying molar signals as flat zero.
+    if np.any(np.all(hbo == 0, axis=1)) or np.any(np.all(hbr == 0, axis=1)):
         raise ProcessedHbParseError("ALL_ZERO_CHANNEL: all-zero HbO/HbR channel")
-    declared_channels = None
-    for section in sections.values():
-        for key, value in section.items():
-            if _norm(key) in {"channels", "channel count", "number of channels"}:
-                try:
-                    declared_channels = int(float(value))
-                except ValueError:
-                    pass
+    declared_channels = declared_count({"channels", "channel count", "number of channels"}, "channel", 1)
     if declared_channels is not None and declared_channels != len(channels):
         raise ProcessedHbParseError("declared channel count does not match field triplets")
     sha = hashlib.sha256(raw).hexdigest()
-    median_dt = float(np.median(dt)) if dt.size else float("nan")
+    median_dt = float(np.median(dt))
+    if not np.isfinite(1.0 / median_dt):
+        raise ProcessedHbParseError("sampling rate exceeds numeric limits")
     dt_mad = float(np.median(np.abs(dt - median_dt))) if dt.size else float("nan")
     dt_iqr = float(np.subtract(*np.percentile(dt, [75, 25]))) if dt.size else float("nan")
     jitter = float(np.max(np.abs(dt - median_dt))) if dt.size else float("nan")
@@ -237,13 +268,14 @@ def parse_vendor_processed_hb(
     hbt_error_quantiles: tuple[float, ...] = ()
     hbt_tolerance_exceedance_fraction: float | None = None
     if hbt is not None:
-        err = hbt - (hbo + hbr)
+        err = total_hb_error(hbt, hbo, hbr)
         hbt_status = "pass" if np.isfinite(err).all() else "fail"
         if hbt_status == "fail":
             raise ProcessedHbParseError("NONFINITE_UNRESOLVED: HbT comparison produced non-finite values")
-        hbt_mae = float(np.mean(np.abs(err)))
-        hbt_rmse = float(np.sqrt(np.mean(err**2)))
-        hbt_max_abs_error = float(np.max(np.abs(err)))
+        hbt_max_abs_error = float(np.max(err))
+        scaled = err / (hbt_max_abs_error or 1.0)
+        hbt_mae = float(np.mean(scaled)) * hbt_max_abs_error
+        hbt_rmse = float(np.sqrt(np.mean(scaled**2))) * hbt_max_abs_error
         hbt_error_quantiles = tuple(float(v) for v in np.quantile(np.abs(err), [0.5, 0.9, 0.95, 0.99]))
     provenance = InputProvenance(
         uri or source.as_posix(),

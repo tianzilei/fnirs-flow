@@ -1,3 +1,23 @@
+import type { ValidationResult } from '../../api/generated';
+
+// The wire schema permits omitted lists. A malformed response must never
+// turn a failed or incomplete check into a successful validation.
+export function normalizeValidation(result: ValidationResult): Required<ValidationResult> {
+  const { is_valid, errors = [], warnings = [], risks = [] } = result ?? {};
+  if (typeof is_valid !== 'boolean'
+    || !Array.isArray(errors) || !errors.every(item => typeof item === 'string')
+    || !Array.isArray(warnings) || !warnings.every(item => typeof item === 'string')
+    || !Array.isArray(risks) || !risks.every(item => item && typeof item === 'object' && !Array.isArray(item))) {
+    return {
+      is_valid: false, errors: ['Incomplete validation response. Run validation again.'], warnings: [], risks: [],
+    };
+  }
+  return {
+    is_valid: is_valid && !errors.length && !risks.some(risk => risk.severity === 'fatal'),
+    errors, warnings, risks,
+  };
+}
+
 export type FlowPayload = Record<string, unknown> & {
   schema_version?: string;
   flow_atoms?: unknown[];

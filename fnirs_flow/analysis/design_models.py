@@ -35,7 +35,7 @@ class EventLike(Protocol):
     def duration(self) -> float: ...
 
 
-DESIGN_IMPLEMENTATION_VERSION = "processed_hb_design_v3"
+DESIGN_IMPLEMENTATION_VERSION = "processed_hb_design_v4"
 
 
 def _canonical_events(events: Sequence[object]) -> list[dict[str, object]]:
@@ -70,6 +70,14 @@ def _design_digest(payload: dict[str, object]) -> str:
     return hashlib.sha256(serialized).hexdigest()
 
 
+def _time_axis(timestamps_s: np.ndarray) -> np.ndarray:
+    t = np.asarray(timestamps_s, dtype=float)
+    if (t.ndim != 1 or t.size < 2 or not np.isfinite(t).all()
+            or np.any(t[1:] <= t[:-1]) or not np.isfinite(float(t[-1]) - float(t[0]))):
+        raise ValueError("Design requires a finite, strictly increasing time axis with at least two samples")
+    return t
+
+
 def drift_columns(timestamps_s: np.ndarray, order: int) -> tuple[list[np.ndarray], list[str]]:
     """Low-order polynomial drift regressors on a normalized time axis.
 
@@ -81,11 +89,9 @@ def drift_columns(timestamps_s: np.ndarray, order: int) -> tuple[list[np.ndarray
         raise ValueError("drift_order must be an integer between 0 and 10")
     if order == 0:
         return [], []
-    t = np.asarray(timestamps_s, dtype=float)
+    t = _time_axis(timestamps_s)
     span = float(t[-1] - t[0])
-    if not np.isfinite(span) or span <= 0:
-        raise ValueError("drift regressors require a strictly increasing time axis")
-    u = (t - (t[0] + t[-1]) / 2.0) / span
+    u = (t - (t[0] / 2.0 + t[-1] / 2.0)) / span
     return [u ** power for power in range(1, order + 1)], [f"drift_{power}" for power in range(1, order + 1)]
 
 
@@ -182,7 +188,7 @@ def compile_condition_glm(
     hrf_model: str = "glover",
     drift_order: int = 0,
 ) -> DesignBundle:
-    t = np.asarray(timestamps_s, dtype=float)
+    t = _time_axis(timestamps_s)
     dt = float(np.median(np.diff(t)))
     sfreq = 1 / dt
     hrf = canonical_hrf(sfreq, hrf_model)
@@ -231,7 +237,7 @@ def compile_post_event_fir(
     bins: tuple[tuple[float, float], ...] = ((0, 10), (10, 20), (20, 30)),
     drift_order: int = 0,
 ) -> DesignBundle:
-    t = np.asarray(timestamps_s, dtype=float)
+    t = _time_axis(timestamps_s)
     cols = []
     names = []
     selected = [e for e in events if getattr(e, "event_eligible", True) and not getattr(e, "duplicate_of_window", "")]
@@ -267,7 +273,7 @@ def compile_post_event_fir(
 def compile_event_order_glm(
     timestamps_s: np.ndarray, events: Sequence[EventLike], *, drift_order: int = 0
 ) -> DesignBundle:
-    t = np.asarray(timestamps_s, float)
+    t = _time_axis(timestamps_s)
     selected = [e for e in events if getattr(e, "event_eligible", True) and not getattr(e, "duplicate_of_window", "")]
     if len(selected) < 2:
         raise ValueError("Event-order GLM requires at least two eligible events")

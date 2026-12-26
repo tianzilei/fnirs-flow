@@ -170,8 +170,14 @@ class BuiltinOperationHandler(OperationHandler):
                 raise ValueError("DPF_MODEL_DISTANCE: this model requires source-detector separation above 25 mm")
             by_wave = dict(zip(factors["wavelengths_nm"], factors["values"], strict=True))
             waves = sorted({row["wavelength"] for row in mapping.values()})
-            if set(by_wave) != set(waves):
+            if len(by_wave) != len(factors["wavelengths_nm"]) or set(by_wave) != set(waves):
                 raise ValueError("MBLL_PATH_FACTOR_WAVELENGTH_MISMATCH")
+            from math import isfinite
+            from numbers import Real
+
+            if any(isinstance(v, bool) or not isinstance(v, Real) or not isfinite(v) or v <= 0
+                   for v in by_wave.values()):
+                raise ValueError("MBLL_PATH_FACTOR_VALUES: positive finite factors required")
             result = context.adapter.to_haemoglobin(
                 context.raw, ppf=tuple(by_wave[wave] for wave in waves),
                 sd_distances=distances)
@@ -184,18 +190,13 @@ class BuiltinOperationHandler(OperationHandler):
         if not hasattr(context.adapter, "to_haemoglobin"):
             import numpy as np
 
-            data = np.asarray(context.raw, dtype=float)
-            if data.ndim != 2:
-                raise ValueError("mbll_conversion requires wavelength/channel by observation data")
-            ppf = np.asarray(context.parameters.get("ppf", context.parameters.get("pathlength_cm", 6.0)), dtype=float)
-            if ppf.ndim:
-                if ppf.shape != (data.shape[0],):
-                    raise ValueError("Expected one pathlength factor per wavelength")
-                ppf = ppf[:, None]
-            coeff = np.asarray(context.parameters.get("extinction_coefficients", [1.486, 2.526]), dtype=float)
-            if coeff.size != data.shape[0]:
-                coeff = np.resize(coeff, data.shape[0])
-            return data / np.maximum(coeff[:, None] * ppf, np.finfo(float).eps)
+            from fnirs_flow.acquisition.mbll import scale_wavelength_rows
+
+            return scale_wavelength_rows(
+                np.asarray(context.raw, dtype=float),
+                context.parameters.get("ppf", context.parameters.get("pathlength_cm", 6.0)),
+                context.parameters.get("extinction_coefficients", [1.486, 2.526]),
+            )
         kwargs: dict[str, Any] = {"ppf": context.parameters.get("ppf", 6.0)}
         if "cedalion" in getattr(context.adapter, "versions", {}):
             kwargs["spectrum"] = context.parameters.get("spectrum", "prahl")

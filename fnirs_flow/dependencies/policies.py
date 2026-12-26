@@ -9,6 +9,7 @@ This module enforces the security policies described in the design document:
 
 from __future__ import annotations
 
+import re
 from enum import Enum
 
 from pydantic import BaseModel, Field
@@ -46,40 +47,17 @@ class SourceAllowlist(BaseModel):
         """Check if a source string is in the allowlist."""
         for allowed in self.sources:
             if allowed.source_type == SourceType.PYPI:
-                # PyPI sources match by distribution name
-                if source.startswith("pypi://"):
+                if (source.startswith(allowed.url_pattern)
+                        and re.fullmatch(r"pypi://[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?", source)):
                     return True
             elif allowed.source_type in (SourceType.GIT_TAG, SourceType.GIT_COMMIT):
-                # Git sources match by URL pattern
-                if allowed.url_pattern in source:
-                    # Check tag/commit restrictions
-                    if allowed.allowed_tags or allowed.allowed_commits:
-                        # Extract tag or commit from source
-                        tag = self._extract_tag(source)
-                        commit = self._extract_commit(source)
-                        if tag and tag in allowed.allowed_tags:
-                            return True
-                        if commit and commit in allowed.allowed_commits:
-                            return True
-                        return False
+                repository, _, ref = source.partition("@")
+                expected = allowed.url_pattern.removeprefix("git+https://").removesuffix(".git")
+                if repository.removesuffix(".git") != f"git+https://{expected}":
+                    continue
+                if ref and (ref in allowed.allowed_tags or ref in allowed.allowed_commits):
                     return True
         return False
-
-    def _extract_tag(self, source: str) -> str | None:
-        """Extract git tag from source string."""
-        if "@" in source:
-            ref = source.split("@")[-1]
-            if not (len(ref) >= 7 and all(character in "0123456789abcdef" for character in ref)):
-                return ref
-        return None
-
-    def _extract_commit(self, source: str) -> str | None:
-        """Extract git commit SHA from source string."""
-        if "@" in source:
-            ref = source.split("@")[-1]
-            if len(ref) >= 7 and all(c in "0123456789abcdef" for c in ref):
-                return ref
-        return None
 
 
 # Default allowlist for known backends
@@ -128,6 +106,10 @@ class InstallPolicyManager(BaseModel):
     def reject_plan(self, plan_key: str) -> None:
         """Reject a plan (explicit rejection)."""
         self.approved_plans[plan_key] = "rejected"
+
+    def consume_approval(self, plan_key: str) -> bool:
+        """Atomically take an explicit one-shot decision when creating a task."""
+        return self.approved_plans.pop(plan_key, None) == "approved_once"
 
     def is_approved(self, plan_key: str) -> bool:
         """Check if a plan is approved for installation."""

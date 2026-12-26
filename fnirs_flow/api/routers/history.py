@@ -112,7 +112,9 @@ async def design_diff_endpoint(project_id: str, from_commit: str = "", to_commit
         raise HTTPException(status_code=422, detail="Both from_commit and to_commit are required")
     try:
         return _store().get_design_diff(project_id, from_commit, to_commit)
-    except (ValueError, KeyError, OSError) as exc:
+    except HistoryNotInitialized as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except (CommitNotFound, ValueError, KeyError, OSError) as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 

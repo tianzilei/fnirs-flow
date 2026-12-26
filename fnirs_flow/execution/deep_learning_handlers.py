@@ -16,11 +16,12 @@ from fnirs_flow.execution.operation_contracts import (
 from fnirs_flow.execution.scientific_handlers import (
     DEEP_LEARNING_OPERATIONS as DEEP_LEARNING_OPERATIONS,
 )
-from fnirs_flow.execution.scientific_inference import positive_count
+from fnirs_flow.execution.scientific_inference import positive_count, positive_float32_parameter, random_seed
 
 
 def _features(value: Any, op: str) -> np.ndarray:
-    x = np.asarray(value, dtype=np.float32)
+    with np.errstate(over="ignore"):
+        x = np.asarray(value, dtype=np.float32)
     if x.ndim == 2 and op != "2d_cnn_classification":
         x = x[:, None, :]
     dimensions = 4 if op == "2d_cnn_classification" else 3
@@ -38,7 +39,9 @@ def _labels(value: Any, count: int) -> np.ndarray:
         labels.dtype.kind in "US" and np.any(np.char.strip(labels) == "")
     ):
         raise ValueError("Class labels must be finite or nonempty.")
-    return labels
+    from fnirs_flow.analysis.group_identity import checked_groups
+
+    return checked_groups(value, count)
 
 
 def _classifier(
@@ -175,10 +178,8 @@ def _execute(operation: str, context: OperationContext) -> dict[str, Any]:
     hidden = positive_count(p.get("hidden_size", 16), name="hidden_size")
     heads = positive_count(p.get("n_heads", 1), name="n_heads")
     batch_size = positive_count(p.get("batch_size", 16), name="batch_size")
-    seed = int(p.get("random_state", 0))
-    learning_rate = float(p.get("learning_rate", 1e-3))
-    if not math.isfinite(learning_rate) or learning_rate <= 0:
-        raise ValueError("learning_rate must be finite and positive.")
+    seed = random_seed(p.get("random_state", 0))
+    learning_rate = positive_float32_parameter(p.get("learning_rate", 1e-3), name="learning_rate")
 
     evaluate = any(key in p for key in ("X_test", "y_test", "test_groups"))
     evaluation_x, evaluation_y = x, y
@@ -208,12 +209,16 @@ def _execute(operation: str, context: OperationContext) -> dict[str, Any]:
             for bx, by in loader:
                 optimizer.zero_grad()
                 loss = nn.functional.cross_entropy(model(bx), by)
+                if not torch.isfinite(loss):
+                    raise ValueError("Training loss must be finite.")
                 loss.backward()
                 optimizer.step()
                 epoch_loss += float(loss.detach()) * len(bx)
         model.eval()
         with torch.no_grad():
             probabilities = model(torch.tensor(evaluation_x)).softmax(dim=1).numpy()
+            if not np.isfinite(probabilities).all():
+                raise ValueError("Evaluation probabilities must be finite.")
             predictions = classes[probabilities.argmax(axis=1)]
 
     metric = float(np.mean(predictions == evaluation_y))
@@ -241,8 +246,11 @@ def _validate_holdout(training: np.ndarray, evaluation: np.ndarray, parameters: 
         raise ValueError("Model evaluation requires disjoint train and test subjects.")
     if evaluation.shape[1:] != training.shape[1:]:
         raise ValueError("Evaluation tensor dimensions must match the training contract.")
-    train_digests = {sha256(sample.tobytes()).digest() for sample in training}
-    if any(sha256(sample.tobytes()).digest() in train_digests for sample in evaluation):
+    def signature(sample: np.ndarray) -> bytes:
+        return sha256(np.where(sample == 0, 0, sample).tobytes()).digest()
+
+    train_digests = {signature(sample) for sample in training}
+    if any(signature(sample) in train_digests for sample in evaluation):
         raise ValueError("Model evaluation cannot reuse identical training observations.")
 
 

@@ -44,6 +44,6 @@ def conservative_components(report_ids: tuple[str, ...], edges: tuple[ClusterEdg
         if left != right:
             parent[max(left, right)] = min(left, right)
     groups: dict[str, list[str]] = {}
-    for item in sorted(report_ids):
+    for item in sorted(parent):
         groups.setdefault(find(item), []).append(item)
     return tuple(tuple(values) for _, values in sorted(groups.items()))

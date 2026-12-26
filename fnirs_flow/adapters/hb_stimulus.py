@@ -17,7 +17,7 @@ def _geometry(signal, channels, used):
     for name in used:
         pair = [signal.info["chs"][channels[name][kind]] for kind in ("hbo", "hbr")]
         coords = np.asarray([ch["loc"][3:9] for ch in pair])
-        if not np.isfinite(coords).all() or not np.allclose(coords[0], coords[1], atol=1e-6):
+        if not np.isfinite(coords).all() or not np.allclose(coords[0], coords[1], atol=1e-6, rtol=0):
             return None
         positions.append(coords[0].reshape(2, 3))
     xyz = np.asarray(positions)
@@ -62,12 +62,21 @@ def _regress_nearest(arrays, names, layout, max_distance_mm):
         for data in arrays:
             trace, short = data[target], data[reference]
             valid = np.isfinite(trace) & np.isfinite(short)
-            if valid.sum() < 3 or not np.ptp(short[valid]):
+            if valid.sum() < 3 or np.all(short[valid] == short[valid][0]):
                 raise ValueError(f"HB_SHORT: insufficient usable variation in {names[reference]}.")
-            x = short[valid] - short[valid].mean()
-            y = trace[valid] - trace[valid].mean()
+            # Scale the two traces independently. The projection is unchanged
+            # when the reference and the target have different units.
+            x, y = short[valid], trace[valid]
+            power = np.frexp(np.max(np.abs(y)))[1]
+            x = np.ldexp(x, -np.frexp(np.max(np.abs(x)))[1])
+            y = np.ldexp(y, -power)
+            x, y = x - x[0], y - y[0]
+            x, y = x - x.mean(), y - y.mean()
             residual = y - x * (np.sum(x * y) / np.sum(x * x))
-            trace[valid] = residual if residual.std() > y.std() * 1e-12 else 0.0
+            with np.errstate(over="ignore"):
+                trace[valid] = np.ldexp(residual, power) if residual.std() > y.std() * 1e-12 else 0.0
+            if not np.isfinite(trace[valid]).all():
+                raise ValueError("HB_SHORT: corrected values exceed numeric range.")
             trace[~valid] = np.nan
         links.append({"target": names[target], "reference": names[reference], "distance_mm": distance})
     return links
@@ -99,13 +108,18 @@ def infer_recording(raw: Any, *, pairs: list[str] | None = None, sci_threshold: 
             signal = adapter.apply_motion_correction(signal, method="tddr")
         if bandpass is not None:
             signal = adapter.apply_filter(signal, l_freq=bandpass[0], h_freq=bandpass[1])
-        if not np.isfinite(ppf) or ppf <= 0:
+        if isinstance(ppf, (bool, np.bool_)) or not np.isscalar(ppf) or not np.isfinite(ppf) or ppf <= 0:
             raise ValueError("HB_PPF: pathlength factor must be positive")
         from mne.preprocessing.nirs import source_detector_distances
 
         distances = source_detector_distances(signal.info)
-        if not np.isfinite(distances).all() or np.any(distances <= 0):
-            raise ValueError("HB_GEOMETRY: positive source-detector distances required for conversion")
+        if not np.isfinite(distances).all() or np.any(distances <= 0) or np.any(distances > 1):
+            raise ValueError("HB_GEOMETRY: positive source-detector distances in metres required for conversion")
+        # Beer-Lambert conversion uses the first wavelength's path length
+        # for the entire pair. Reject conflicting geometry before conversion.
+        geometry = np.asarray([ch["loc"][3:9] for ch in signal.info["chs"]])
+        if len(geometry) % 2 or not np.allclose(geometry[::2], geometry[1::2], atol=1e-6, rtol=0):
+            raise ValueError("HB_GEOMETRY: wavelength pair has inconsistent optode positions")
         signal = adapter.to_haemoglobin(signal, ppf=ppf)
     elif sci_threshold is not None:
         raise ValueError("HB_SCI: SCI requires intensity or optical density before Hb conversion")

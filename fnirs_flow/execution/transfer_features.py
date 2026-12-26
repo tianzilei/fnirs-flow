@@ -51,8 +51,9 @@ def transfer_frozen_features(
         or contract.get("window_samples") != x.shape[2] or holdout.shape[2] != x.shape[2]
     ):
         raise ValueError("Specify matching sampling rate, ordered channels, units and window length.")
-    kernel = np.asarray(checkpoint.get("kernel"), dtype=np.float32)
-    bias = np.asarray(checkpoint.get("bias"), dtype=np.float32)
+    with np.errstate(over="ignore"):
+        kernel = np.asarray(checkpoint.get("kernel"), dtype=np.float32)
+        bias = np.asarray(checkpoint.get("bias"), dtype=np.float32)
     if (
         kernel.ndim != 3
         or kernel.shape[1] != x.shape[1]

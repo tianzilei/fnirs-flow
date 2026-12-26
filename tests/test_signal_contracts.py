@@ -12,6 +12,8 @@ from fnirs_flow.adapters.mne_nirs_analysis import build_design_matrix, channel_o
 from fnirs_flow.adapters.mne_nirs_preprocessing import detect_bad_channels
 from fnirs_flow.analysis.design_models import compile_condition_glm, compile_event_order_glm
 from fnirs_flow.analysis.first_level_solvers import fit_first_level
+from fnirs_flow.analysis.hrf import stimulus_mass
+from fnirs_flow.data.bids_events import parse_event_rows
 from fnirs_flow.data.frozen_events import FrozenEvent
 from fnirs_flow.execution.group_summary import generate_group_summary
 from fnirs_flow.execution.models import RunExecutionResult
@@ -50,6 +52,31 @@ def test_hrf_mass_is_independent_of_sample_rate(fs, duration):
         assert matrix[:, 0].max() == pytest.approx(expected.max(), abs=0.01)
     assert fit_first_level(expected, conditions)["beta"][0] == pytest.approx(1, abs=1e-4)
     assert np.linalg.lstsq(raw, expected, rcond=None)[0][0] == pytest.approx(1, abs=1e-4)
+
+
+@pytest.mark.parametrize("onset", [0.29, 0.291, 0.1 + 0.2])
+def test_task_and_processed_hb_impulses_and_blocks_use_the_same_sample(onset):
+    sfreq = 100
+    time = np.arange(100) / sfreq
+    rows = [dict(onset=str(onset), duration="0", trial_type="task")]
+    events, _ = parse_event_rows(rows, sfreq, events_path="test")
+    index = int(events[0, 0])
+    assert index == (30 if onset > 0.3 else 29)
+    assert np.flatnonzero(stimulus_mass(time, onset, 0, 1 / sfreq)).tolist() == [index]
+    signal = np.zeros((1, len(time)))
+    signal[0, index] = 5
+    raw = SimpleNamespace(info={"sfreq": sfreq}, get_data=lambda: signal)
+    result = MneNirsAdapter().block_averaging(
+        raw, events=rows, baseline_window=(-0.01, 0), response_window=(0, 0.01),
+    )
+    assert result["average"].item() == 5
+
+
+def test_processed_impulses_do_not_cross_recording_boundaries():
+    time = np.arange(10) / 10
+    for onset in (-1e-12, 1.0):
+        assert not stimulus_mass(time, onset, 0, 0.1).any()
+    assert stimulus_mass(time, 0.95, 0, 0.1)[-1] == 1
 
 
 def test_mixed_channel_types_remain_distinct_in_group_table(tmp_path):

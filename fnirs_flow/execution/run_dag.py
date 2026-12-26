@@ -255,18 +255,12 @@ def execute_run_dag(
     for layer in layers:
         for atom_id in layer:
             host._check_cancelled()
-            current_atom = atom_map.get(atom_id)
-            if not current_atom:
-                continue
-
-            atom = current_atom
+            # schedule_run_atoms already validated IDs and projected the run scope.
+            atom = atom_map[atom_id]
             declared_operation = str(atom.get("operation") or atom.get("atom_type", ""))
             operation = canonical_operation(declared_operation)
             params = dict(atom.get("parameters", {}))
             category = atom.get("category", "")
-            execution_scope = atom.get("execution_scope", "run")
-            if execution_scope != "run":
-                continue
             predecessors = dep_map.get(atom_id, set())
 
             blocked_by = sorted(predecessors & unavailable_atoms | (predecessors - run_atom_id_set))
@@ -397,7 +391,8 @@ def execute_run_dag(
                 atom_id=atom_id,
             )
 
-            if not host.registry.has(declared_operation) and not host.registry.has(operation):
+            spec = host.registry.get(declared_operation) or host.registry.get(operation)
+            if spec is None:
                 atom_result.status = "failed"
                 atom_result.error = f"Unregistered operation: {declared_operation}"
                 atom_result.error_code = "UNREGISTERED_OPERATION"
@@ -610,7 +605,7 @@ def execute_run_dag(
                                 enriched_row = dict(row)
                                 enriched_row.setdefault("source_atom_id", atom_id)
                                 run_result.roi_results.append(enriched_row)
-                    elif spec := host.registry.get(declared_operation) or host.registry.get(operation):
+                    else:
                         if worker:
                             result = worker.execute(registered, raw_input, params)
                         elif spec.handler_factory_for(getattr(adapter, "backend_id", None)) is None:
@@ -621,8 +616,6 @@ def execute_run_dag(
                                                              service=host),
                             )
                         intermediate_state[atom_id] = result
-                    else:
-                        raise ValueError(f"Unregistered operation: {declared_operation}")
                     receipt_spec = host.registry.get(declared_operation)
                     if (atom.get("template_id") or declared_operation == "connectivity_analysis") and (
                         receipt_spec and receipt_spec.execution_route in {"generic_scientific", "deep_learning"}
@@ -709,6 +702,12 @@ def execute_run_dag(
 
             except ExecutionCancelledError:
                 raise
+            except TimeoutError as exc:
+                atom_result.status = "failed"
+                atom_result.error = str(exc)
+                atom_result.error_code = "EXECUTION_TIMEOUT"
+                if not continue_on_failure:
+                    run_result.status = "failed"
             except OSError as exc:
                 atom_result.status = "failed"
                 atom_result.error = str(exc)
@@ -725,12 +724,6 @@ def execute_run_dag(
                     atom_result.error_code = "EVENT_CONDITION_MISMATCH"
                 else:
                     atom_result.error_code = "EXECUTION_VALIDATION_ERROR"
-                if not continue_on_failure:
-                    run_result.status = "failed"
-            except TimeoutError as exc:
-                atom_result.status = "failed"
-                atom_result.error = str(exc)
-                atom_result.error_code = "EXECUTION_TIMEOUT"
                 if not continue_on_failure:
                     run_result.status = "failed"
             except Exception as exc:
@@ -785,10 +778,9 @@ def execute_run_dag(
                 outdir,
             )
 
-    if run_result.status == "running":
-        run_result.status = (
-            "failed" if any(result.status == "failed" for result in run_result.atom_results) else "completed"
-        )
+    run_result.status = (
+        "failed" if any(result.status == "failed" for result in run_result.atom_results) else "completed"
+    )
 
 
 def _value_type(value: Any) -> str:

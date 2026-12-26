@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -30,12 +31,15 @@ class OpticalSignal:
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self):
-        if self.data.ndim != 3 or self.data.shape[:2] != (len(self.time), len(self.channels)):
+        if self.data.ndim != 3 or not self.data.size or self.data.shape[:2] != (len(self.time), len(self.channels)):
             raise ValueError("SIGNAL_SHAPE: expected time by pair by measurement")
-        if len(self.time) < 2 or not np.isfinite(self.time).all() or np.any(np.diff(self.time) <= 0):
+        if (np.ndim(self.time) != 1 or len(self.time) < 2 or not np.isfinite(self.time).all()
+                or np.any(np.asarray(self.time)[1:] <= np.asarray(self.time)[:-1])):
             raise ValueError("SIGNAL_TIME: finite, strictly increasing timestamps are required")
         if self.stage in {"raw", "dark_corrected", "optical_density"}:
-            if self.data.shape[2] != len(self.wavelengths):
+            if (np.shape(self.wavelengths) != (self.data.shape[2],) or not np.isfinite(self.wavelengths).all()
+                    or np.any(np.asarray(self.wavelengths) <= 0)
+                    or np.unique(self.wavelengths).size != self.data.shape[2]):
                 raise ValueError("SIGNAL_WAVELENGTHS: measurement dimension differs")
         ids = [row["channel_id"] for row in self.channels]
         if len(set(ids)) != len(ids):
@@ -118,6 +122,9 @@ def read_omm(path: str | Path, *, sidecar_policy="auto", event_time_source="ext"
                 }
                 for e in events
             ]
+            for event in metadata["protocol_events"]:
+                if event["duration"] < 0 or not math.isfinite(event["onset"] + event["duration"]):
+                    raise ValueError("EVENT_TIMING: expected finite event bounds and non-negative durations")
         elif kind == "pat":
             from ._omm.pat_csv import parse_pat
 
@@ -127,7 +134,7 @@ def read_omm(path: str | Path, *, sidecar_policy="auto", event_time_source="ext"
             from ._omm.pat_csv import parse_event_csv
 
             parse_event_csv(peer)
-        elif kind == "inf":
+        else:  # inf is the only remaining member of the fixed sidecar list
             from ._omm.read_inf import read_inf
 
             condition = read_inf(peer)
@@ -187,7 +194,17 @@ def dark_correct(signal: OpticalSignal) -> OpticalSignal:
         raise ValueError("DARK_ALREADY_APPLIED: requires uncorrected intensity")
     if signal.dark is None:
         raise ValueError("DARK_MISSING: aligned dark samples are required")
-    dtype = "i4" if np.issubdtype(signal.data.dtype, np.integer) else "f8"
+    # Preserve fractional dark readings and widen before subtracting integer ADC values.
+    dtype = "f8"
+    if signal.data.dtype.kind in "iu" and signal.dark.dtype.kind in "iu":
+        width = max(signal.data.itemsize, signal.dark.itemsize)
+        dtype = "i4" if width <= 2 else "i8"
+        if width == 8:
+            bounds = np.iinfo(np.int64)
+            if (int(signal.data.min()) - int(signal.dark.max()) < bounds.min
+                    or int(signal.data.max()) - int(signal.dark.min()) > bounds.max
+                    or max(int(signal.data.max()), int(signal.dark.max())) > bounds.max):
+                raise ValueError("DARK_RANGE: integer subtraction exceeds the supported range")
     data = signal.data.astype(dtype) - signal.dark.astype(dtype)[:, :, None]
     metadata = deepcopy(signal.metadata)
     metadata.update(dark_correction_applied=True, history=[*metadata.get("history", []), "dark_current_correction"])
@@ -227,7 +244,10 @@ def select(signal: OpticalSignal, *, report=None, include_channels=None, exclude
             or report.get("data_sha256") != hashlib.sha256(signal.data.tobytes()).hexdigest()
         ):
             raise ValueError("CHANNEL_MASK_INPUT_MISMATCH")
-        keep &= np.asarray(report["keep_pairs"], dtype=bool)
+        mask = np.asarray(report["keep_pairs"])
+        if mask.shape != keep.shape or mask.dtype.kind != "b":
+            raise ValueError("CHANNEL_MASK_INPUT_MISMATCH: one boolean per channel is required")
+        keep &= mask
     if not keep.any():
         raise ValueError("CHANNEL_SELECTION_EMPTY")
     meta = deepcopy(signal.metadata)
@@ -269,8 +289,7 @@ def native_hb(signal: OpticalSignal) -> OpticalSignal:
     a[values < 0] = 4.515
     absolute = ((a[:, :, :1] * k[0] + a[:, :, 1:2] * k[1]) + a[:, :, 2:3] * k[2]).astype("f4")
     starts = [int(i) for i in np.flatnonzero(np.isin(np.asarray(signal.flags), [0xA, 0x2]))]
-    if not starts or starts[0] != 0:
-        starts = [0] + starts
+    # The verified profile above requires flag 0xA at sample zero.
     relative = absolute.copy()
     for index, start in enumerate(starts):
         end = starts[index + 1] if index + 1 < len(starts) else len(relative)
@@ -304,6 +323,25 @@ def optode_labels(signal: OpticalSignal, geometry=None) -> tuple[list[str], list
         return sorted(used)
 
     return labels("source_id", "S"), labels("detector_id", "D")
+
+
+def acquisition_events(signal: OpticalSignal) -> list[tuple[float, float, str]]:
+    """Validate events on the acquisition clock before writing or projecting them."""
+    if signal.metadata.get("event_time_source") == "none":
+        return []
+    result = []
+    for event in signal.metadata.get("events", []):
+        try:
+            onset, duration = float(event["onset"]), float(event["duration"])
+            label = event["trial_type"] if "trial_type" in event else f"protocol_type_{event['protocol_type']}"
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("ACQUISITION_EVENT: expected onset, duration and trial or protocol type") from exc
+        if not np.isfinite([onset, duration, onset + duration]).all() or duration < 0:
+            raise ValueError("ACQUISITION_EVENT: invalid onset or duration")
+        if label is None or not str(label).strip() or "\x00" in str(label):
+            raise ValueError("ACQUISITION_EVENT: invalid event label")
+        result.append((onset, duration, str(label)))
+    return result
 
 
 def to_mne(signal: OpticalSignal, geometry=None, *, track_acquisition=True):
@@ -343,12 +381,12 @@ def to_mne(signal: OpticalSignal, geometry=None, *, track_acquisition=True):
                     info["chs"][i]["coord_frame"] = FIFF.FIFFV_COORD_UNKNOWN
             mapping.append({**channel, "wavelength": float(wave), "name": names[i]})
     raw = mne.io.RawArray(signal.data.reshape(len(signal.time), -1).T.astype("f8"), info, verbose=False)
-    events = signal.metadata.get("events", []) if signal.metadata.get("event_time_source") != "none" else []
+    events = acquisition_events(signal)
     if events:
         annotations = mne.Annotations(
-            onset=[event["onset"] - signal.time[0] for event in events],
-            duration=[event["duration"] for event in events],
-            description=[event.get("trial_type", f"protocol_type_{event['protocol_type']}") for event in events],
+            onset=[onset - signal.time[0] for onset, _, _ in events],
+            duration=[duration for _, duration, _ in events],
+            description=[label for _, _, label in events],
         )
         # A protocol can extend past the recording. Keep the full protocol in
         # provenance and annotate only its intersection with recorded data.

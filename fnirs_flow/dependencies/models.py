@@ -247,12 +247,12 @@ class DependencyPlan(BaseModel):
                             f"`{req.package.distribution}` that is not available."
                         )
 
-            # Summary line
-            if blocked:
-                status_desc = ", ".join(set(r.status.value for r in blocked))
-                lines.append(
-                    f"Dependency profile `{profile_name}` status: {status_desc}."
-                )
+                    else:
+                        reason = req.error_message or req.status.value
+                        lines.append(f"MethodAtom `{atom_id}` requires `{req.package.distribution}` ({reason}).")
+
+            status_desc = ", ".join(sorted({r.status.value for r in blocked}))
+            lines.append(f"Dependency profile `{profile_name}` status: {status_desc}.")
 
         # Next steps
         if self.requires_user_approval:

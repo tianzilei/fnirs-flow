@@ -50,6 +50,9 @@ def evaluate_automated_gates(
         "critical_field_cross_model_agreement": metrics.critical_field_cross_model_agreement >= 0.99,
         "explanation_and_lineage_completeness": metrics.explanation_and_lineage_completeness == 1,
         "repeatability_failures": metrics.repeatability_failures == 0,
+        "corpus_processed_coverage": metrics.corpus_processed_coverage > 0,
+        "claim_extraction_coverage": metrics.claim_extraction_coverage > 0,
+        "admission_coverage": metrics.admission_coverage > 0,
     }
     failed = tuple(sorted(key for key, passed in thresholds.items() if not passed))
     reasons = list(f"release_metric_failed:{item}" for item in failed)
