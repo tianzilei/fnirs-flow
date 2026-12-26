@@ -67,8 +67,10 @@ The public repository does not ship hosted CI/CD workflows. Maintainers run
 the local commands below before publishing release artifacts.
 
 The [v1.3.4 release notes](https://github.com/tianzilei/fnirs-flow/releases/tag/v1.3.4)
-report validation results and skipped tests. See the [changelog](../CHANGELOG.md)
-for guidance on rerunning older analyses.
+describe the build reissued on 26 December 2026. See the
+[validation results](../CHANGELOG.md#reissue-validation) and
+[upgrade guidance](../CHANGELOG.md#upgrading-from-the-original-build)
+before reusing results from the original build.
 
 For current acceptance, follow the [numerical review specification](specs/numerical_reproducibility.md)
 and complete the [local setup](#one-time-local-setup) in each checkout.

@@ -1,0 +1,1 @@
+import{Ot as e,Sn as t,bn as n,t as r}from"./index-tS5cqSnh.js";var i=t(n(),1);function a(t,n,a,o){let s=i.useMemo(()=>!t||!n?null:r=>e(t,n,r,o),[t,n,a,o]);return r(s)}function o(e,...t){return(e?.files??[]).filter(e=>t.some(t=>e.path.endsWith(t))).flatMap(e=>Array.isArray(e.data)?e.data:[])}export{a as n,o as t};

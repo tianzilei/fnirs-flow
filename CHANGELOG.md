@@ -1,6 +1,41 @@
 # Changelog
 
-## [Unreleased]
+## [1.3.4] - 2026-12-26 (reissued)
+
+This release replaces the 25 December build at
+[`3b05e095`](https://github.com/tianzilei/fnirs-flow/commit/3b05e0951a37f4591d4a792ed967a9f91a4a5424).
+The tag and download filenames are unchanged. The tag now points to the
+revised source and both distribution hashes have changed.
+
+### Upgrading from the original build
+
+- Download the [new distributions and checksums](https://github.com/tianzilei/fnirs-flow/releases/tag/v1.3.4).
+  Verify the files together and [reinstall the wheel](README.md#install-the-reissued-wheel).
+  Record the commit or wheel digest to distinguish builds with the same version.
+- Keep earlier inputs and results. If event times, sample bounds, Hb values
+  or header counts were rounded or ambiguous, reimport the original data.
+  Check condition names and saved contrast weights after editing a design.
+- Refit affected models and downstream statistics when inputs, weights,
+  centering or numerical scaling changed. For repeated runs, check that each
+  participant contributes the intended weight. If only aggregation or label
+  adjacency changed, regenerate the affected summaries and reports.
+  Display-only rounding requires no refit when saved values are correct.
+  See the [rerun criteria](docs/specs/numerical_reproducibility.md#assess-earlier-results).
+
+### Analysis and WebUI corrections
+
+- Reject silent underflow, conflicting count declarations and sample-index
+  overflow. Check Hb time ranges against observed timestamps and compare
+  elapsed duration with the difference between the last and first samples.
+- Combine decimal contrast coefficients before rounding. Preserve brief
+  stimuli on long recording clocks and stabilize pseudoinverses, robust
+  weights, covariance checks and sample standard deviations across scales.
+- Align channel and ROI summaries with the participant estimates passed to
+  the group model. Check probability bounds and keep unrelated labels such
+  as `S1_D1` and `S2_D9` in separate descriptive clusters.
+- Keep single-condition contrasts attached to their names when conditions
+  change. Reject ambiguous CSV and JSON parameter batches before applying
+  edits. Preserve text identifiers and out-of-range result text.
 
 ### Numerical correctness
 
@@ -112,9 +147,39 @@
 - Preserve available package versions when a metadata entry is damaged
   and record the number of unreadable or incomplete entries.
 
-## [1.3.4] - 2026-12-25
+### Dependency updates
 
-### Recordings and analysis
+- Update the bundled WebUI from Axios 1.20.0 to 1.23.0 and remove the unused
+  transitive dependency `proxy-from-env` from the lockfile. The revised lockfile
+  passed `npm audit`.
+- The Python build environment included Pillow 13.0.0 through Matplotlib.
+  Its [ImageMath advisory](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9)
+  had no listed patch on the release date. The application does not call
+  `PIL.ImageMath` directly. Pillow is installed separately from the wheel.
+
+### Reissue validation
+
+The [public test procedure](docs/README.md#validation-baseline) uses separate
+MNE and Cedalion environments and locally supplied references. The public
+checkout passed 6,137 pytest cases, including the 72 migrated reference
+cases and 89 new regression cases, with zero failures, errors, skips or
+warnings. All 45,428 statements and 15,750 branches in `fnirs_flow/` were
+covered.
+
+- All 76 WebUI unit tests and 206 Playwright scenarios passed across the
+  configured Chromium, Firefox and WebKit projects. The locked build matched
+  the packaged frontend.
+- The numerical checks covered 28,736 values and 460 recorded events.
+  All values met their specified tolerances and all events matched their
+  source rows. The SPM DCM comparison started from the prior and matched
+  all 1,823 reference values within an absolute tolerance of `1e-6`.
+- Concurrent imports were checked in one process with 16 threads. Independent
+  imports succeeded. Competing creates of one batch produced one complete
+  result and 15 explicit conflicts.
+- Both Python distributions passed the package content checks. The installed
+  wheel served the API, frontend assets and example workflows.
+
+### Features retained from the original 1.3.4 release
 
 - Discover MATLAB and NIRx recordings, including Aurora headers. Keep event
   tables scoped to their recordings and use point events for unknown
@@ -127,7 +192,7 @@
 - Record the effective HRF model and preserve user revisions when refreshing
   reviewed MethodAtom evidence.
 
-### Compatibility and validation
+### Recording and model compatibility
 
 - Compute MNE OLS coefficients and standard errors from one scaled design SVD.
   Recheck earlier coefficient t statistics for ill-conditioned designs or

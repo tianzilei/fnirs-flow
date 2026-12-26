@@ -4,43 +4,39 @@ GUI-enabled fNIRS analysis toolbox and reproducibility framework. fnirs-flow
 uses Flow graphs to orchestrate preprocessing, validation, execution, and
 reproducibility workflows with an MNE-NIRS execution backend.
 
-Run execution remains serial by default. For independent, CPU-bound multi-run
-workloads, the opt-in process backend is configured with environment variables:
+**v1.3.4** · [Reissued 26 December 2026](https://github.com/tianzilei/fnirs-flow/releases/tag/v1.3.4) · Python 3.10+
 
-```text
-FNIRS_PARALLEL_BACKEND=process
-FNIRS_RUN_WORKERS=4
-FNIRS_BLAS_THREADS=1
-FNIRS_MEMORY_BUDGET_MB=4096
-```
-
-The runtime records requested and effective worker/thread budgets in execution
-summary and provenance files. Single-run and resource-constrained attempts
-fall back to serial before execution starts. Benchmark both modes on the target
-machine with `tools/benchmark/run_execution_benchmark.py`; Windows process
-startup can make small workloads slower.
-
-The MNE-NIRS SNIRF preprocessing cache lives in the project's
-`work/preprocessing-cache/` directory. Set `FNIRS_PREPROCESSING_CACHE=0` to
-disable reuse. Step provenance records cache hits and misses.
-
-Set `FNIRS_BACKEND_PYTHON_CEDALION` or `FNIRS_BACKEND_PYTHON_MNE_NIRS` to the
-Python executable of a compatible environment. Bound run steps execute in
-that environment. Mixed Cedalion and MNE-NIRS Flows require separate
-environments, and edges that cross backends require portable values such as
-files or numeric arrays.
-
-**v1.3.4** | Python 3.10+
-
-Download the [release files](https://github.com/tianzilei/fnirs-flow/releases/tag/v1.3.4)
-or check out the `v1.3.4` tag to install from source. See the
-[changelog](CHANGELOG.md) for migration notes and guidance on rerunning analyses.
-
----
+This build replaces the [original v1.3.4](https://github.com/tianzilei/fnirs-flow/commit/3b05e0951a37f4591d4a792ed967a9f91a4a5424)
+under the same version number. It preserves event timing and contrast weights,
+corrects participant summaries for repeated runs, and detects conflicting
+imports. The bundled WebUI now uses Axios 1.23.0.
+If you analyzed data with the earlier build, see
+[which results to rerun](CHANGELOG.md#upgrading-from-the-original-build).
 
 ## Quick Start
 
+### Install the reissued wheel
+
+Download the wheel, source distribution and `SHA256SUMS` from the
+[release page](https://github.com/tianzilei/fnirs-flow/releases/tag/v1.3.4)
+into a fresh directory. From that directory, verify both files and install
+the WebUI and MNE backend in a clean Python environment.
+
+```bash
+shasum -a 256 -c SHA256SUMS
+python -m pip install "fnirs_flow-1.3.4-py3-none-any.whl[api,mne]"
+fnirs-flow webui
+```
+
+**Already using 1.3.4?** Pip can keep the earlier installation because the
+version is unchanged. In an existing environment, remove the old package
+with `python -m pip uninstall fnirs-flow` before installing the verified wheel.
+Record the new wheel's SHA-256 or the full Git commit alongside your analysis.
+
 ### Installation
+
+For an editable installation, use the repository root of a fresh checkout
+of the reissued `v1.3.4` tag. Choose the profile that matches your workflow.
 
 ```bash
 # Basic installation for core models and validation
@@ -386,6 +382,7 @@ See the [evidence pagination contract](docs/specs/fnirs_flow_public_api.md#12-ev
 ## Documentation
 
 - [Documentation index](docs/README.md)
+- [Numerical checks and reference data](docs/specs/numerical_reproducibility.md)
 - [Public API and CLI contract](docs/specs/fnirs_flow_public_api.md)
 - [Native recordings, Hb timing and nested models](docs/specs/native_recordings_and_hb.md)
 - [Literature-based ROI decoding with NiMARE](docs/specs/nimare_roi.md)
@@ -408,6 +405,32 @@ flow.json
       -> MBLL -> design_matrix -> GLM -> contrast -> channel_output -> roi_output
   -> export (reproducibility package)
 ```
+
+Run execution remains serial by default. For independent, CPU-bound multi-run
+workloads, the opt-in process backend is configured with environment variables:
+
+```text
+FNIRS_PARALLEL_BACKEND=process
+FNIRS_RUN_WORKERS=4
+FNIRS_BLAS_THREADS=1
+FNIRS_MEMORY_BUDGET_MB=4096
+```
+
+The runtime records requested and effective worker/thread budgets in execution
+summary and provenance files. Single-run and resource-constrained attempts
+fall back to serial before execution starts. Benchmark both modes on the target
+machine with `tools/benchmark/run_execution_benchmark.py`; Windows process
+startup can make small workloads slower.
+
+The MNE-NIRS SNIRF preprocessing cache lives in the project's
+`work/preprocessing-cache/` directory. Set `FNIRS_PREPROCESSING_CACHE=0` to
+disable reuse. Step provenance records cache hits and misses.
+
+Set `FNIRS_BACKEND_PYTHON_CEDALION` or `FNIRS_BACKEND_PYTHON_MNE_NIRS` to the
+Python executable of a compatible environment. Bound run steps execute in
+that environment. Mixed Cedalion and MNE-NIRS Flows require separate
+environments, and edges that cross backends require portable values such as
+files or numeric arrays.
 
 **Backend selection**:
 
@@ -443,6 +466,12 @@ conflicting profiles resolve to the same environment.
 ---
 
 ## Public Release Scope
+
+The reissued public tree passed 6,137 tests with `python -m pytest` after
+[local setup](docs/README.md#one-time-local-setup). Statement and branch
+coverage both reached 100% for `fnirs_flow/`, with no failures, errors, skips
+or warnings. The [validation notes](CHANGELOG.md#reissue-validation) describe
+the browser, package and reference checks.
 
 This repository is a code-oriented public release tree. It includes source code,
 the WebUI, tests, schemas, demo configs, public specs, release notes, licenses,

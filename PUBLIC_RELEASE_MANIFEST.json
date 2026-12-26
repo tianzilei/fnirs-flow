@@ -8,9 +8,9 @@
       "source": ".gitignore"
     },
     {
-      "bytes": 59553,
+      "bytes": 63466,
       "path": "CHANGELOG.md",
-      "sha256": "183f28aee3976104a654ecaea7b6edddf2776fc98fb60992f47f33a19c6b885b",
+      "sha256": "65ddf6d0503e3fcd9a0c4fe1046384a9d3fa47d8c8b92aaa0daeadbf0c8efcad",
       "source": "CHANGELOG.md"
     },
     {
@@ -26,15 +26,15 @@
       "source": "PUBLIC_SYNC_SPEC.md"
     },
     {
-      "bytes": 23912,
+      "bytes": 25543,
       "path": "README.md",
-      "sha256": "89a414041cfd63e35b3674fc75a073b9fbae5f9d86ece370150784a4e8156df4",
+      "sha256": "1fd52ccff3a07c6c5265c387e4d503fd066349ddee00136f0dabde055ef72347",
       "source": "README.md"
     },
     {
-      "bytes": 10507,
+      "bytes": 11002,
       "path": "THIRD_PARTY_NOTICES.md",
-      "sha256": "acdac8612e66da21de51426bf7698a408a1050a8185e7b5adbbd836c2226f365",
+      "sha256": "b56c450ed12625c314a637e78300ad072d12c472d2f735a3612bbd61ea361c84",
       "source": "THIRD_PARTY_NOTICES.md"
     },
     {
@@ -170,9 +170,9 @@
       "source": "configs/vendor_processed_hb_flow.json"
     },
     {
-      "bytes": 10053,
+      "bytes": 10165,
       "path": "docs/README.md",
-      "sha256": "6f8ea2d93e6f3802ef7f82a21dce41f3777cd3598a23fa5a4d079d4cdd9205d4",
+      "sha256": "8b951b5fbda7e9a33d589be04a95289fb336c4df2cd55d6cc34da0aa33ff0c9a",
       "source": "docs/README.md"
     },
     {
@@ -2853,9 +2853,9 @@
     },
     {
       "bytes": 29979,
-      "path": "fnirs_flow/resources/webui/dist/assets/AtomLibrary-BYh9wbGl.js",
-      "sha256": "49685e2e92359d8dab21fc3c9fdc3686a1e4a22d4c4f8355efc9d3e8761fc0f4",
-      "source": "fnirs_flow/resources/webui/dist/assets/AtomLibrary-BYh9wbGl.js"
+      "path": "fnirs_flow/resources/webui/dist/assets/AtomLibrary-BHmt4hYX.js",
+      "sha256": "88872f7fa74092c5c66283488ddb578d9ed297cbfb064c08bf9773a9cf3f9fb3",
+      "source": "fnirs_flow/resources/webui/dist/assets/AtomLibrary-BHmt4hYX.js"
     },
     {
       "bytes": 6619,
@@ -2865,21 +2865,21 @@
     },
     {
       "bytes": 5637,
-      "path": "fnirs_flow/resources/webui/dist/assets/CompileSummary-CXM8BWQA.js",
-      "sha256": "4e571c31b4705d07c2a50f25634b58aa81c25da66bf43b978885d9f5b08de90a",
-      "source": "fnirs_flow/resources/webui/dist/assets/CompileSummary-CXM8BWQA.js"
+      "path": "fnirs_flow/resources/webui/dist/assets/CompileSummary-D5yfbOge.js",
+      "sha256": "2d87b41c48c85a3ebc89ab3c36ea04ac1ad1eaa89812931adbc0955fec828990",
+      "source": "fnirs_flow/resources/webui/dist/assets/CompileSummary-D5yfbOge.js"
     },
     {
       "bytes": 978,
-      "path": "fnirs_flow/resources/webui/dist/assets/ConfirmButton-DwZ_3dor.js",
-      "sha256": "95a32f33c8091ccc8fd4691ef774059451b7adad70f87545eb016c54d4b9b05b",
-      "source": "fnirs_flow/resources/webui/dist/assets/ConfirmButton-DwZ_3dor.js"
+      "path": "fnirs_flow/resources/webui/dist/assets/ConfirmButton-CY-alVVK.js",
+      "sha256": "67953085e4a49b71a268c586e386167f9b471ef2fe6a47a5f46f2643cdfe2002",
+      "source": "fnirs_flow/resources/webui/dist/assets/ConfirmButton-CY-alVVK.js"
     },
     {
       "bytes": 1045,
-      "path": "fnirs_flow/resources/webui/dist/assets/CopyPathButton-0O2MaP5g.js",
-      "sha256": "57daa8e779d1feb11567c5bdd3cadbf3fdb0de0e1e6fd99a642d70d0306e61d6",
-      "source": "fnirs_flow/resources/webui/dist/assets/CopyPathButton-0O2MaP5g.js"
+      "path": "fnirs_flow/resources/webui/dist/assets/CopyPathButton-k3bD13c6.js",
+      "sha256": "adb118c593bdccb05204db9cc96ce240b20ed7e1f80da9ca24e219788dad8962",
+      "source": "fnirs_flow/resources/webui/dist/assets/CopyPathButton-k3bD13c6.js"
     },
     {
       "bytes": 3644,
@@ -2889,27 +2889,27 @@
     },
     {
       "bytes": 43912,
-      "path": "fnirs_flow/resources/webui/dist/assets/DataWorkspace-Dw5n4p0L.js",
-      "sha256": "4fc0615bb78806cd3c5b8d2a4008c311b76f9668c9bb8366af1214c457963eb8",
-      "source": "fnirs_flow/resources/webui/dist/assets/DataWorkspace-Dw5n4p0L.js"
+      "path": "fnirs_flow/resources/webui/dist/assets/DataWorkspace-BsljW3UG.js",
+      "sha256": "352d064b1a74276616221a386e7ed9329eb63fa465ac6a1f4a11cd40897b90de",
+      "source": "fnirs_flow/resources/webui/dist/assets/DataWorkspace-BsljW3UG.js"
     },
     {
       "bytes": 248,
-      "path": "fnirs_flow/resources/webui/dist/assets/ExecutionTime-BpVkclyK.js",
-      "sha256": "6e7b7be42686b24fdefe1b17a813da3f0f81e0aa2be7eeb7f5a33020e32d0c7d",
-      "source": "fnirs_flow/resources/webui/dist/assets/ExecutionTime-BpVkclyK.js"
+      "path": "fnirs_flow/resources/webui/dist/assets/ExecutionTime-CJK3k-sy.js",
+      "sha256": "2aa443c571b47aa23bbb2800aa34b68bb1b28af05cdf262accab497094193d8a",
+      "source": "fnirs_flow/resources/webui/dist/assets/ExecutionTime-CJK3k-sy.js"
     },
     {
       "bytes": 9624,
-      "path": "fnirs_flow/resources/webui/dist/assets/ExportPackage-B19iLZYw.js",
-      "sha256": "7a065e9526a7bc2435af3c13b387703054077ab3479c445bd58940d4d14d23ce",
-      "source": "fnirs_flow/resources/webui/dist/assets/ExportPackage-B19iLZYw.js"
+      "path": "fnirs_flow/resources/webui/dist/assets/ExportPackage-DmMxupZ_.js",
+      "sha256": "1fc4a230ac39b15c3af820c3215cc5450af72c9e9d086ab0917fe81ba08eb1cc",
+      "source": "fnirs_flow/resources/webui/dist/assets/ExportPackage-DmMxupZ_.js"
     },
     {
       "bytes": 3009,
-      "path": "fnirs_flow/resources/webui/dist/assets/ExportReview-BaR3QVr8.js",
-      "sha256": "fa5fe8b031e9224c711996d8ec256ffb775b7208f55ebae4377b7c157190760b",
-      "source": "fnirs_flow/resources/webui/dist/assets/ExportReview-BaR3QVr8.js"
+      "path": "fnirs_flow/resources/webui/dist/assets/ExportReview-ByLxVii1.js",
+      "sha256": "416d33a49f2d20192627142e2fbab1b6993a90bbab5d85b503af3d525a9d6959",
+      "source": "fnirs_flow/resources/webui/dist/assets/ExportReview-ByLxVii1.js"
     },
     {
       "bytes": 6990,
@@ -2919,15 +2919,15 @@
     },
     {
       "bytes": 258109,
-      "path": "fnirs_flow/resources/webui/dist/assets/FlowBuilder-DzePKYgz.js",
-      "sha256": "df46bcc7817996ae8f055ba929cdd83ce840410a97277d3f088c047862421d01",
-      "source": "fnirs_flow/resources/webui/dist/assets/FlowBuilder-DzePKYgz.js"
+      "path": "fnirs_flow/resources/webui/dist/assets/FlowBuilder-BrlwCn6_.js",
+      "sha256": "96a99f3ec7886b3f48eea74e6a16c75ffd4d367383e3773c39bc3cdeb82e77ac",
+      "source": "fnirs_flow/resources/webui/dist/assets/FlowBuilder-BrlwCn6_.js"
     },
     {
       "bytes": 28557,
-      "path": "fnirs_flow/resources/webui/dist/assets/GuidedTask-Cd4dx8rI.js",
-      "sha256": "bb7256b79ab487f8c76bcbf061560ac1d7765f2c902e65ec89c703b902f6ce8a",
-      "source": "fnirs_flow/resources/webui/dist/assets/GuidedTask-Cd4dx8rI.js"
+      "path": "fnirs_flow/resources/webui/dist/assets/GuidedTask-B42knzBu.js",
+      "sha256": "9b0fad9b1e9d17bbf6abfdb25af86966c77947a4729e2486efbcda64d69892a4",
+      "source": "fnirs_flow/resources/webui/dist/assets/GuidedTask-B42knzBu.js"
     },
     {
       "bytes": 1355,
@@ -2937,51 +2937,51 @@
     },
     {
       "bytes": 6756,
-      "path": "fnirs_flow/resources/webui/dist/assets/ImportPackage-D7qypquW.js",
-      "sha256": "f834db8863e608b204df48433d4ac3931f855db23a9471aee12d115fd23f02ea",
-      "source": "fnirs_flow/resources/webui/dist/assets/ImportPackage-D7qypquW.js"
+      "path": "fnirs_flow/resources/webui/dist/assets/ImportPackage-C5NWX7Bg.js",
+      "sha256": "422ca09a9b462cbadcd34a0cf82883996e1473a9ff7606bc5604d9a72a06ca1c",
+      "source": "fnirs_flow/resources/webui/dist/assets/ImportPackage-C5NWX7Bg.js"
     },
     {
       "bytes": 26619,
-      "path": "fnirs_flow/resources/webui/dist/assets/ProjectWorkspace-C9HjyZSZ.js",
-      "sha256": "3568e54bcc3a0042a14405706bfab39301d195d48a6dad0eaf7d80356f390639",
-      "source": "fnirs_flow/resources/webui/dist/assets/ProjectWorkspace-C9HjyZSZ.js"
+      "path": "fnirs_flow/resources/webui/dist/assets/ProjectWorkspace-CauM3US9.js",
+      "sha256": "2104d4127e35e0b99a9904806bf3b5773c1d4594a97cd640760998d8ac5ecf92",
+      "source": "fnirs_flow/resources/webui/dist/assets/ProjectWorkspace-CauM3US9.js"
     },
     {
       "bytes": 51168,
-      "path": "fnirs_flow/resources/webui/dist/assets/ResultsWorkspace-CUJ3g0DH.js",
-      "sha256": "2870c6b20752aae3b7d362b227acabe97dfa8ee67558e1c4c1cf64d2369dcba4",
-      "source": "fnirs_flow/resources/webui/dist/assets/ResultsWorkspace-CUJ3g0DH.js"
+      "path": "fnirs_flow/resources/webui/dist/assets/ResultsWorkspace-DJKjbGnC.js",
+      "sha256": "18d642cf3f90227c72a9e3cb1e3f4c3d1b1a1c7de84dea645f2f6b218a47de2c",
+      "source": "fnirs_flow/resources/webui/dist/assets/ResultsWorkspace-DJKjbGnC.js"
     },
     {
       "bytes": 18974,
-      "path": "fnirs_flow/resources/webui/dist/assets/RunMonitor-5xNnJUQi.js",
-      "sha256": "537d52e9c7fa4273e0641210f148c8185ca51b46e996c1eca0c84e5a4588b59a",
-      "source": "fnirs_flow/resources/webui/dist/assets/RunMonitor-5xNnJUQi.js"
+      "path": "fnirs_flow/resources/webui/dist/assets/RunMonitor-D8MyPpk2.js",
+      "sha256": "8190a4d16bc9c01fdf0e544c0a6afa76e948afa17538c8384a5117b351b93d1f",
+      "source": "fnirs_flow/resources/webui/dist/assets/RunMonitor-D8MyPpk2.js"
     },
     {
       "bytes": 5024,
-      "path": "fnirs_flow/resources/webui/dist/assets/SystemDiagnostics-fkFUZV--.js",
-      "sha256": "214fa0d352ceeff3af09fff71bcc6728364c181851095ac66310950f66ea5540",
-      "source": "fnirs_flow/resources/webui/dist/assets/SystemDiagnostics-fkFUZV--.js"
+      "path": "fnirs_flow/resources/webui/dist/assets/SystemDiagnostics-D8-aE6UM.js",
+      "sha256": "9dc15bc1bebd7a698d5146e527359423c35f43e3d83f237dbacc13b6af8697ba",
+      "source": "fnirs_flow/resources/webui/dist/assets/SystemDiagnostics-D8-aE6UM.js"
     },
     {
       "bytes": 1140,
-      "path": "fnirs_flow/resources/webui/dist/assets/TrustAtomButton-BykqYBeM.js",
-      "sha256": "fcd2e6c7905863bd8a789da74ad833de3689b2a9835b1894db52d2e9ea5250eb",
-      "source": "fnirs_flow/resources/webui/dist/assets/TrustAtomButton-BykqYBeM.js"
+      "path": "fnirs_flow/resources/webui/dist/assets/TrustAtomButton-CPXgyHJA.js",
+      "sha256": "ff54f288924f3477cb6a6d69ff22cafb4af2b730bc41f44244daba6a07025beb",
+      "source": "fnirs_flow/resources/webui/dist/assets/TrustAtomButton-CPXgyHJA.js"
     },
     {
       "bytes": 6824,
-      "path": "fnirs_flow/resources/webui/dist/assets/ValidationDashboard-DGtqcwW7.js",
-      "sha256": "daf7b6e35c6162f9724c99671e3a6d37a23970d9f53b3e54acd97fa4a6b9d6f5",
-      "source": "fnirs_flow/resources/webui/dist/assets/ValidationDashboard-DGtqcwW7.js"
+      "path": "fnirs_flow/resources/webui/dist/assets/ValidationDashboard-CfkT6nq5.js",
+      "sha256": "0993d45f9073a5c0afca4f8eb5831e3f4672462e6209b96f1e3a0489afdd6100",
+      "source": "fnirs_flow/resources/webui/dist/assets/ValidationDashboard-CfkT6nq5.js"
     },
     {
       "bytes": 154,
-      "path": "fnirs_flow/resources/webui/dist/assets/arrow-right-DiSDHzyn.js",
-      "sha256": "d4487bc2e5830d16149995cf7f97b3f46081b10c027eca516b76b7426eff46b3",
-      "source": "fnirs_flow/resources/webui/dist/assets/arrow-right-DiSDHzyn.js"
+      "path": "fnirs_flow/resources/webui/dist/assets/arrow-right-C1heEOi-.js",
+      "sha256": "1a476187df92abdf9747b6c5060178ba73a03d7a50cb460abc514531b4045c17",
+      "source": "fnirs_flow/resources/webui/dist/assets/arrow-right-C1heEOi-.js"
     },
     {
       "bytes": 16394,
@@ -2991,33 +2991,33 @@
     },
     {
       "bytes": 751,
-      "path": "fnirs_flow/resources/webui/dist/assets/atomOrder-C3YkdIKe.js",
-      "sha256": "6bcc8fd9d931114a3103c83cadd17553783225f7b0219dd1c1bf4c7714e2246d",
-      "source": "fnirs_flow/resources/webui/dist/assets/atomOrder-C3YkdIKe.js"
+      "path": "fnirs_flow/resources/webui/dist/assets/atomOrder-DEcUBvPk.js",
+      "sha256": "e52ab4553510c9bed138b80788507a395f3a4d7c04b454e655f47c1123d43f0b",
+      "source": "fnirs_flow/resources/webui/dist/assets/atomOrder-DEcUBvPk.js"
     },
     {
       "bytes": 119,
-      "path": "fnirs_flow/resources/webui/dist/assets/chevron-right-DaxX-K4Y.js",
-      "sha256": "0570fe7ac1632d05bbec3a124b41d4a2b25c44764429397bf4a1d7c67ca505e2",
-      "source": "fnirs_flow/resources/webui/dist/assets/chevron-right-DaxX-K4Y.js"
+      "path": "fnirs_flow/resources/webui/dist/assets/chevron-right-CuIsP4uh.js",
+      "sha256": "ed3b4fa00424c9f287e0a49cfb385c6d62f062fbd27d34d0195f5aefeadbf14a",
+      "source": "fnirs_flow/resources/webui/dist/assets/chevron-right-CuIsP4uh.js"
     },
     {
       "bytes": 196,
-      "path": "fnirs_flow/resources/webui/dist/assets/circle-x-BuoKmZdu.js",
-      "sha256": "a8881c84e24d49ea49ab21e84821d9b193f0f4aa7aab6b7631f3cfe99bd9bb80",
-      "source": "fnirs_flow/resources/webui/dist/assets/circle-x-BuoKmZdu.js"
+      "path": "fnirs_flow/resources/webui/dist/assets/circle-x-DQgX5MZ7.js",
+      "sha256": "c3fec99981656968d286d379e34f6af29055aefded08f64ceb7ef23c83bdcd7e",
+      "source": "fnirs_flow/resources/webui/dist/assets/circle-x-DQgX5MZ7.js"
     },
     {
       "bytes": 358,
-      "path": "fnirs_flow/resources/webui/dist/assets/folder-open-DDy2Dl_D.js",
-      "sha256": "77241ce686870be1c8a3141e41ec76465887ce7fd77fd5395c60d1a933616f8f",
-      "source": "fnirs_flow/resources/webui/dist/assets/folder-open-DDy2Dl_D.js"
+      "path": "fnirs_flow/resources/webui/dist/assets/folder-open-CmEdxLGX.js",
+      "sha256": "43f93388fc51123b78b72da675b9d8e1ed0c9c0e1394e83fc99293cb4f30e868",
+      "source": "fnirs_flow/resources/webui/dist/assets/folder-open-CmEdxLGX.js"
     },
     {
       "bytes": 218,
-      "path": "fnirs_flow/resources/webui/dist/assets/git-branch-DLnJkh60.js",
-      "sha256": "0aa30f6027313d38275fa6630f6db07b34da68b63524b5f22787fbda792eb813",
-      "source": "fnirs_flow/resources/webui/dist/assets/git-branch-DLnJkh60.js"
+      "path": "fnirs_flow/resources/webui/dist/assets/git-branch-DJC7IjY8.js",
+      "sha256": "b2a3e9ca85ddfbd28e91c2bdbca58e3789d542b6a3e445948003ff6a42b6c9d7",
+      "source": "fnirs_flow/resources/webui/dist/assets/git-branch-DJC7IjY8.js"
     },
     {
       "bytes": 92953,
@@ -3026,16 +3026,16 @@
       "source": "fnirs_flow/resources/webui/dist/assets/index-CB1o3IOX.css"
     },
     {
-      "bytes": 298835,
-      "path": "fnirs_flow/resources/webui/dist/assets/index-DgPvPf6W.js",
-      "sha256": "83275e75c1ed5aa294ecc753c27e3d725e82ca0480d4ef09685833b510d9e09e",
-      "source": "fnirs_flow/resources/webui/dist/assets/index-DgPvPf6W.js"
+      "bytes": 311705,
+      "path": "fnirs_flow/resources/webui/dist/assets/index-tS5cqSnh.js",
+      "sha256": "6027d3023d8179b657ddbac50b7a1e67f0ca363b7b03ac16abf51d547c30b26b",
+      "source": "fnirs_flow/resources/webui/dist/assets/index-tS5cqSnh.js"
     },
     {
       "bytes": 193,
-      "path": "fnirs_flow/resources/webui/dist/assets/info-DQDyrloD.js",
-      "sha256": "b65fbcaccdbdedab4f3745208a0878ebf187de9d5e4ec5463ca1b35db00772f6",
-      "source": "fnirs_flow/resources/webui/dist/assets/info-DQDyrloD.js"
+      "path": "fnirs_flow/resources/webui/dist/assets/info-DIp3GYZw.js",
+      "sha256": "da43b15fa7f5af3bad132e2f3dbcb3736616f39cd47de0e60fc9695ccb8347df",
+      "source": "fnirs_flow/resources/webui/dist/assets/info-DIp3GYZw.js"
     },
     {
       "bytes": 813,
@@ -3051,33 +3051,33 @@
     },
     {
       "bytes": 1074,
-      "path": "fnirs_flow/resources/webui/dist/assets/plan-BOzElouh.js",
-      "sha256": "8e2bb038390f73434046ab35c51cf8d10819da35bc7c6c8113377b23b1cd0560",
-      "source": "fnirs_flow/resources/webui/dist/assets/plan-BOzElouh.js"
+      "path": "fnirs_flow/resources/webui/dist/assets/plan-D4hspH1x.js",
+      "sha256": "074fef6eb2fbfe275327b40d59c674cc918667fcf43fb72673f56548843ab390",
+      "source": "fnirs_flow/resources/webui/dist/assets/plan-D4hspH1x.js"
     },
     {
       "bytes": 309,
-      "path": "fnirs_flow/resources/webui/dist/assets/shield-check-m7K3PfVc.js",
-      "sha256": "d54d5cb9c458ba47152fc70271f071c4ae59e739a5aa1afc8f0095fd36222478",
-      "source": "fnirs_flow/resources/webui/dist/assets/shield-check-m7K3PfVc.js"
+      "path": "fnirs_flow/resources/webui/dist/assets/shield-check-DYXYvQeS.js",
+      "sha256": "0de3099bec63cfb1415d8bcef9284459327f5d6bc19e29bae0e65df9ee0006fc",
+      "source": "fnirs_flow/resources/webui/dist/assets/shield-check-DYXYvQeS.js"
     },
     {
       "bytes": 6375,
-      "path": "fnirs_flow/resources/webui/dist/assets/templateSearch-BNr5wKYw.js",
-      "sha256": "dea53f435d6b8ff2de50acce6ef5b7a55140f6ca022c7c4dbda7836174cc8ee8",
-      "source": "fnirs_flow/resources/webui/dist/assets/templateSearch-BNr5wKYw.js"
+      "path": "fnirs_flow/resources/webui/dist/assets/templateSearch-Ci6F-Cjt.js",
+      "sha256": "f30c0bcdce3972f17c737951d6cd690d0485e64b5ff8ae7d9c96c0686d369875",
+      "source": "fnirs_flow/resources/webui/dist/assets/templateSearch-Ci6F-Cjt.js"
     },
     {
       "bytes": 219,
-      "path": "fnirs_flow/resources/webui/dist/assets/upload-CAXlaHcN.js",
-      "sha256": "7d8441dc4f18fbcb295f14266535c7c901212f8a80b0f024f6287248b4766fd6",
-      "source": "fnirs_flow/resources/webui/dist/assets/upload-CAXlaHcN.js"
+      "path": "fnirs_flow/resources/webui/dist/assets/upload-BD8qwaE3.js",
+      "sha256": "69a596d86fc69898d4ce7c450186e191bd3f40038b72140865126cb30ab88cc8",
+      "source": "fnirs_flow/resources/webui/dist/assets/upload-BD8qwaE3.js"
     },
     {
       "bytes": 315,
-      "path": "fnirs_flow/resources/webui/dist/assets/useProjectResults-Dm1s3JzP.js",
-      "sha256": "0d4ec40e2b752552c9723b29324154eca7bff8156dda0a471dec4122d7927db0",
-      "source": "fnirs_flow/resources/webui/dist/assets/useProjectResults-Dm1s3JzP.js"
+      "path": "fnirs_flow/resources/webui/dist/assets/useProjectResults-RyJMxaB3.js",
+      "sha256": "5dfb38034301eb70f4278259853a587056051cd1f71c40e6625e913308dd010e",
+      "source": "fnirs_flow/resources/webui/dist/assets/useProjectResults-RyJMxaB3.js"
     },
     {
       "bytes": 543,
@@ -3094,7 +3094,7 @@
     {
       "bytes": 704,
       "path": "fnirs_flow/resources/webui/dist/index.html",
-      "sha256": "b53b259d19761613f1310acb583f7a1b9cfa1b1f581195c8c35ef1eb429439cb",
+      "sha256": "0b0c90fb98b1f659583821fac840b523176a8ca856caf0a545488340fc6f2b35",
       "source": "fnirs_flow/resources/webui/dist/index.html"
     },
     {
@@ -5624,9 +5624,9 @@
       "source": "webui/index.html"
     },
     {
-      "bytes": 96674,
+      "bytes": 96286,
       "path": "webui/package-lock.json",
-      "sha256": "1563b21f7342d1638862c1da9fad1347c2746dc49378f58d449174dcc33745f3",
+      "sha256": "5fdebce8b43adf793e53b86c8b93105787fec74b61a354f4a0519f4f318d91e5",
       "source": "webui/package-lock.json"
     },
     {

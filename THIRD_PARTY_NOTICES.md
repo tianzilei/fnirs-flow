@@ -69,6 +69,15 @@ the locked WebUI license declarations. See the
 [validation record](CHANGELOG.md#validation-on-public-main) for the checks run
 on that snapshot.
 
+The 2026-12-26 v1.3.4 reissue bundles Axios 1.23.0 (MIT). The updated
+lockfile addresses the Axios advisories for
+[fetch cleanup](https://github.com/advisories/GHSA-6746-99mh-37fc) and
+[URL handling](https://github.com/advisories/GHSA-26pv-57r2-4g6r).
+The Python build environment audit also reported a
+[Pillow ImageMath advisory](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9).
+Pillow came from Matplotlib in that environment. Neither the wheel nor the
+source distribution bundles Pillow.
+
 ## Referenced External Toolboxes and Repositories
 
 The development repository may contain local reference repositories,
