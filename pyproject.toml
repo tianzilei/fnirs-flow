@@ -32,7 +32,7 @@ nimare = [
 api = [
     "fastapi>=0.100,<1.0",
     # FastAPI's telemetry adapter uses the pre-1.46 logging API.
-    "opentelemetry-api>=1.44,<1.46",
+    "opentelemetry-api>=1.44,<1.47",
     "uvicorn>=0.23,<1.0",
     "httpx2>=2.0,<3.0",
     # The API eagerly loads the execution and analysis contracts at startup.
