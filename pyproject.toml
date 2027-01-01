@@ -27,7 +27,7 @@ dependencies = [
 [project.optional-dependencies]
 nimare = [
     "nimare[parquet]==0.22.1",
-    "nilearn>=0.12,<0.14",
+    "nilearn>=0.12,<0.15",
 ]
 api = [
     "fastapi>=0.100,<1.0",
